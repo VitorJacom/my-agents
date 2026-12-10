@@ -1,7 +1,7 @@
 # Arquitetura e Decisões Técnicas do Plugin `my-agents`
 
 > **Cabeçalho de Controle**  
-> **Escopo**: Arquitetura estrutural canônica e registro histórico de ADRs (0001–0018)  
+> **Escopo**: Arquitetura estrutural canônica e registro histórico de ADRs (0001–0019)  
 > **Fonte Canônica**: `docs/ARCHITECTURE.md` (índice executivo em [`System-Architecture`](System-Architecture))  
 > **Navegação**: [`Home`](Home) | [`AIDD-Manifesto`](AIDD-Manifesto) | [`Subagents`](Subagents) | [`Skills-Catalog`](Skills-Catalog) | [`Scripts-Catalog`](Scripts-Catalog) | [`Tests-Catalog`](Tests-Catalog)
 
@@ -451,4 +451,29 @@ Para equilibrar a velocidade e economia de tokens da IA com a visibilidade de ge
   - Visibilidade em tempo real do estado real de engenharia para observadores e stakeholders, sem necessidade de sincronização manual.
   - Desacoplamento entre execução local e automação remota: scripts locais e workflows de CI compartilham a mesma taxonomia e regras idempotentes.
   - Degradação graciosa no ambiente local evita que desenvolvedores e agentes sem tokens com escopo de escrita em projetos corporativos tenham seu fluxo de código bloqueado.
+
+---
+
+### Decisão 0019 (2026-12-10): Modernização do Modo Maestro com `run_workflow` (`parallel`/`pipeline`) e Política de `Workspace` no `invoke_subagent`
+* **Status**: Aprovada
+* **Contexto**:
+  - A especificação original do Modo Maestro (Decisão 0004) dependia exclusivamente de orquestração manual em prompts combinada com o script shell `scripts/pipeline/worktree-manager.sh` para isolamento e enfileiramento de workers.
+  - Com a evolução do Antigravity CLI, foram introduzidas primitivas nativas de orquestração em código Python (`run_workflow` com `parallel()` e `pipeline()`) e três modos explícitos de isolamento de `Workspace` no `invoke_subagent` (`"inherit"`, `"share"` e `"branch"`).
+  - Era necessário modernizar o Fluxo 2 de `skills/issue-pipeline/SKILL.md` para adotar essas primitivas determinísticas sem quebrar a retrocompatibilidade em ambientes ou runtimes onde `run_workflow` ou modos isolados de `Workspace` ainda não estejam disponíveis.
+* **Solução Adotada**:
+  1. **Orquestração Determinística via `run_workflow` (`parallel()` & `pipeline()`)**:
+     - **Execution Waves Concorrentes**: Adoção de `parallel(*wave_worker_tasks)` com teto rígido `len(wave_worker_tasks) <= 3` (`max_concurrency: 3`) e rejeição preventiva com `CONCURRENCY_CAP_EXCEEDED` caso uma onda exceda 3 workers simultâneos.
+     - **Merge Queue Sequencial**: Adoção de `pipeline(rebase_sync, run_accumulated_suite, ff_merge, cleanup_worktree)` garantindo integração estritamente serial na branch intermediária, validação da suíte acumulada e limpeza idempotente.
+  2. **Política Formal dos 3 Modos de `Workspace` no `invoke_subagent`**:
+     - **`"inherit"`** *(padrão)*: Compartilha o workspace do pai — restrito a operações de leitura, pesquisa e auditoria sem mutação concorrente (`research`, `planner`, auditorias read-only).
+     - **`"share"`**: Workspace isolado compartilhando o storage Git do pai — modo recomendado para workers de escrita e build concorrente leve em Execution Waves (análogo nativo a Git worktree).
+     - **`"branch"`**: Workspace isolado clonado/ramificado do pai — indicado para isolamento total de branch/repositório em tarefas de alto risco ou reconciliações complexas.
+  3. **Compatibilidade e Fallback Determinístico (`WORKFLOW_RUNTIME_UNAVAILABLE`)**:
+     - Preservação integral do contrato operacional com `./scripts/pipeline/worktree-manager.sh <create|rebase-sync|remove> <issue_id> [--base <branch>]` sob o backend `worktree_manager_fallback`.
+     - Caso `run_workflow` ou os modos `"share"` / `"branch"` não estejam disponíveis no runtime (`WORKFLOW_RUNTIME_UNAVAILABLE`), o Maestro degrada deterministicamente para o fallback baseado em `worktree-manager.sh` sem perda de isolamento físico nem de travas anti-fraude.
+* **Consequências Técnicas**:
+  - Reduz drasticamente o overhead de orquestração em texto corrido no Control Plane do Maestro, movendo fan-out e encadeamento de Merge Queue para código verificável (`run_workflow`).
+  - Elimina ambiguidade sobre qual modo de `Workspace` utilizar para cada papel de subagente (`"inherit"` vs `"share"` vs `"branch"`).
+  - Mantém 100% de retrocompatibilidade operacional com `scripts/pipeline/worktree-manager.sh` e com todas as suítes de testes existentes.
+
 

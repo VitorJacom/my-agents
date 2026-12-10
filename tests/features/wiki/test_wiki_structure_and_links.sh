@@ -52,6 +52,7 @@ MANDATORY_DOCS=(
   "Tests-Catalog.md"
   "AIDD-Manifesto.md"
   "System-Architecture.md"
+  "Swarm-Guide.md"
   "Troubleshooting.md"
   "ARCHITECTURE.md"
 )

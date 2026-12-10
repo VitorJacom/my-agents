@@ -246,11 +246,23 @@ No ponto de integração (Join Point), o orquestrador unifica os testes constru�
 
 O **Modo Maestro** coordena o ciclo de vida completo de batches de issues ou épicos inteiros, eliminando gargalos de concorrência e garantindo integridade estrita por isolamento físico de workspaces.
 
+### ⚙️ Backends de Execução & Política Explícita de `Workspace`
+O Modo Maestro suporta dois backends determinísticos (`MaestroExecutionBackend: "run_workflow" | "worktree_manager_fallback"`):
+- **Backend Primário (`run_workflow`)**: Orquestração em Python utilizando `parallel(*wave_worker_tasks)` (teto `len(wave_worker_tasks) <= 3`) para Execution Waves concorrentes e `pipeline(rebase_sync, run_accumulated_suite, ff_merge, cleanup_worktree)` para a Merge Queue estritamente sequencial.
+- **Fallback Determinístico (`worktree_manager_fallback` / `WORKFLOW_RUNTIME_UNAVAILABLE`)**: Caso `run_workflow` ou os modos isolados de `Workspace` (`"share"` / `"branch"`) não estejam disponíveis no runtime do CLI, o Maestro aciona automaticamente o fallback determinístico via `./scripts/pipeline/worktree-manager.sh <create|rebase-sync|remove> <issue_id> [--base <branch>]`, preservando 100% de compatibilidade operacional.
+
+**Política de `Workspace` no `invoke_subagent` (`invoke_subagent(agent=<role>, workspace="inherit" | "share" | "branch")`)**:
+| Modo (`WorkspaceMode`) | Comportamento | Uso Recomendado no Modo Maestro |
+| :--- | :--- | :--- |
+| **`"inherit"`** *(padrão)* | Compartilha o workspace do pai | Leitura, pesquisa e auditoria sem mutação concorrente (`research`, `planner`, inspeção de `gatekeeper`). |
+| **`"share"`** | Workspace isolado compartilhando o storage Git do pai | Workers de escrita e build concorrente leve em Execution Waves (análogo nativo a Git worktree). |
+| **`"branch"`** | Workspace isolado clonado/ramificado do pai | Isolamento total de branch/repositório para mutações pesadas, experimentos de alto risco ou reconciliações sensíveis. |
+
 ### 📍 M1. Pre-flight & Wave Partitioning
-Antes de qualquer despacho de código, o Maestro realiza a etapa de **Pre-flight** de `Target Files` e análise de precedências (`depends_on`):
+Antes de qualquer despacho de código, o Maestro realiza a etapa de **Pre-flight** de `Target Files` e análise de precedências (`depends_on`), construindo a configuração de onda (`WaveConfig: { max_concurrency: 3, disjoint_target_files: true, backend }`):
 1. **Mapeamento de Blast Radius**: Para cada issue do lote, inspeciona o escopo pretendido e extrai a lista de `Target Files`.
 2. **Partição em Ondas (Execution Waves)**:
-   - **Regra de Capacidade Máxima**: Cada onda possui teto de no máximo 3 workers simultâneos (concurrency cap <= 3 workers por onda).
+   - **Regra de Capacidade Máxima**: Cada onda possui teto de no máximo 3 workers simultâneos (concurrency cap <= 3 workers por onda; ondas com mais de 3 workers são rejeitadas antes do despacho com `CONCURRENCY_CAP_EXCEEDED`).
    - **Regra de Arquivos Disjuntos**: É obrigatório que haja arquivos disjuntos (`Target Files` com interseção nula / sem sobreposição) entre todas as issues de uma mesma onda.
    - Se `TargetFiles(Issue_A) ∩ TargetFiles(Issue_B) != ∅`, a Issue B é obrigatoriamente alocada em uma onda subsequente (`Wave(B) > Wave(A)`).
 
@@ -259,25 +271,29 @@ O Maestro cria e valida a branch intermediária de integração como base de tod
 - Para batches de issues explícitas: `integration/batch-<timestamp_ou_hash>` (ex.: `integration/batch-20261106`).
 - Para épicos: `epic/issue-<id>-<slug>` (ex.: `epic/issue-10-auth-system`).
 
-### 📍 M3. Despacho Concorrente de Workers Isolados em Worktrees
-Para cada issue pertencente à onda ativa:
-1. O Maestro cria uma worktree estéril com lock exclusivo derivando da branch intermediária:
-   ```bash
-   ./scripts/pipeline/worktree-manager.sh create <id> --base <branch_intermediaria>
-   ```
-2. O Maestro atualiza o status de cada issue da onda para `'In Progress'` via `./scripts/pipeline/project-status-sync.sh "<id>" "In Progress"` e despacha workers isolados realizando delegação via `invoke_subagent 'self'` mandatória (cada issue da onda ativa deve ser despachada para um subagente worker desacoplado).
-3. Cada worker opera com contexto limpo em isolamento estrito, confinado à sua worktree estéril `.worktrees/issue-<id>`, executando seu planejamento, testes (RED), codificação (GREEN) e auditoria local sem interferir na raiz ou em worktrees simultâneas.
+### 📍 M3. Despacho Concorrente de Workers Isolados (`run_workflow` `parallel()` & Fallback Worktrees)
+Para cada onda ativa (`len(wave_worker_tasks) <= 3`):
+1. **Via Backend Primário (`run_workflow` + `parallel()`)**:
+   - O Maestro atualiza o status de cada issue da onda para `'In Progress'` via `./scripts/pipeline/project-status-sync.sh "<id>" "In Progress"`.
+   - Despacha os workers da onda em paralelo via `run_workflow` executando `parallel(*wave_worker_tasks)` (onde cada task invoca `invoke_subagent 'self'` com `workspace="share"` para escrita/build concorrente isolado compartilhando storage Git, ou `workspace="branch"` quando exigido isolamento total clonado/ramificado).
+2. **Via Fallback Determinístico (`WORKFLOW_RUNTIME_UNAVAILABLE` -> `worktree-manager.sh`)**:
+   - Caso o runtime não suporte `run_workflow` ou modos isolados de `Workspace`, o Maestro cria uma worktree estéril com lock exclusivo derivando da branch intermediária:
+     ```bash
+     ./scripts/pipeline/worktree-manager.sh create <id> --base <branch_intermediaria>
+     ```
+   - E despacha workers isolados realizando delegação via `invoke_subagent 'self'` mandatória (cada issue da onda ativa deve ser despachada para um subagente worker desacoplado).
+3. Cada worker opera com contexto limpo em isolamento estrito (workspace isolado ou worktree estéril `.worktrees/issue-<id>`), executando seu planejamento, testes (RED), codificação (GREEN) e auditoria local sem interferir na raiz ou em workers simultâneos.
 
-### 📍 M4 & M5. Merge Queue Sequencial & Validação da Suíte Acumulada
-À medida que os workers concluem suas tarefas, o Maestro gerencia a **Merge Queue** de forma estritamente sequencial:
-1. **Rebase e Sincronização**:
+### 📍 M4 & M5. Merge Queue Sequencial (`pipeline()`) & Validação da Suíte Acumulada
+À medida que os workers concluem suas tarefas, o Maestro gerencia a **Merge Queue** de forma estritamente sequencial via `run_workflow` com `pipeline(rebase_sync, run_accumulated_suite, ff_merge, cleanup_worktree)` (ou executando os mesmos 4 estágios determinísticos no fallback via `worktree-manager.sh`):
+1. **`rebase_sync` (Rebase e Sincronização)**:
    ```bash
    ./scripts/pipeline/worktree-manager.sh rebase-sync <id> --base <branch_intermediaria>
    ```
-2. **Validação da Suíte Acumulada**:
+2. **`run_accumulated_suite` (Validação da Suíte Acumulada)**:
    - Dentro da worktree sincronizada, o Maestro executa toda a suíte de testes acumulada (`tests/core/` + `tests/features/`).
    - Todos os testes legados somados aos testes introduzidos pelas issues anteriores já mescladas devem passar (**GREEN**).
-3. **Auto-Merge na Branch Intermediária**:
+3. **`ff_merge` & `cleanup_worktree` (Auto-Merge na Branch Intermediária e Limpeza)**:
    - Com o teste acumulado verde, o Maestro executa o auto-merge na branch intermediária (`git checkout <branch_intermediaria> && git merge --ff-only feature/issue-<id>`).
    - Realiza a limpeza da worktree de forma idempotente via `./scripts/pipeline/worktree-manager.sh remove <id>`.
 
@@ -334,3 +350,17 @@ O ecossistema AIDD mantém a rastreabilidade contínua do ciclo de desenvolvimen
    - Suporta `--dry-run` para auditoria sem mutações reais.
 3. **Reatividade Orientada a Eventos (`.github/workflows/project-v2-automation.yml`)**:
    - CI/CD no GitHub Actions que reage instantaneamente aos eventos de `issues` e `pull_request`, sincronizando o quadro Kanban sem intervenção manual.
+
+---
+
+## 🔄 Espelhamento de Progresso (update_steps <-> task.md)
+
+Durante a execução de `/run-issue` (Modo Unitário ou Modo Maestro), o orquestrador espelha em tempo real as transições de estado na checklist nativa do Antigravity CLI via `update_steps`, obedecendo ao seguinte contrato determinístico:
+
+- **Fonte de Verdade Persistente**: O arquivo `task.md` permanece como **fonte de verdade persistente** em disco (`source_of_truth: "task.md"`). A chamada `update_steps` opera estritamente como espelho visual em tempo real (`mirror_tool: "update_steps"`) e nunca substitui a gravação em `task.md`.
+- **Mapeamento Determinístico de Estados** (alinhado ao enum real da tool `update_steps`: `pending | in_progress | done | skipped | failed`):
+  - `[ ]` -> `pending`
+  - `[/]` -> `in_progress`
+  - `[x]` -> `done`
+  - Estados condicionais ignorados (ex.: bypass de UI/UX quando `UI_UX_REQUIRED: false`) podem ser refletidos como `skipped`; falhas ou acionamento de Circuit Breaker como `failed`.
+- **Degradação Graciosa (Non-Blocking)**: Caso a tool `update_steps` não esteja disponível no runtime (`TOOL_UNAVAILABLE`), o agente aplica **degradação graciosa** executando um **no-op silencioso e não-bloqueante** (`noop_non_blocking`) e continua operando exclusivamente via `task.md` sem interromper a esteira.

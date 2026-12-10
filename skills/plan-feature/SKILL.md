@@ -241,3 +241,17 @@ O ciclo de vida de desenvolvimento AIDD é refletido diretamente nas colunas do 
    - Caso a vinculação ao GitHub Projects v2 falhe (por exemplo, ausência de escopo `project` no `GITHUB_TOKEN` ou projeto inacessível), o utilitário emite um aviso (`⚠️ [WARN]`) e conclui com status `0`, prevenindo que bloqueios de infraestrutura quebrem o pipeline do desenvolvedor.
 3. **Consistência de Views & Taxonomia**:
    - Assegura visibilidade instantânea nas 3 Views essenciais do GitHub Projects v2 (Kanban Board, Milestone Roadmap e Backlog Table) e consistência com a taxonomia oficial de labels (`type:*`, `status:planned`, `aidd:wave-*`).
+
+---
+
+## 🔄 Espelhamento de Progresso (update_steps <-> task.md)
+
+Durante a execução de `/plan-feature` (ciclo Elephant-Goldfish), o orquestrador espelha em tempo real as transições de estado na checklist nativa do Antigravity CLI via `update_steps`, obedecendo ao seguinte contrato determinístico:
+
+- **Fonte de Verdade Persistente**: O arquivo `task.md` permanece como **fonte de verdade persistente** em disco (`source_of_truth: "task.md"`). A chamada `update_steps` opera estritamente como espelho visual em tempo real (`mirror_tool: "update_steps"`) e nunca substitui a gravação em `task.md`.
+- **Mapeamento Determinístico de Estados** (alinhado ao enum real da tool `update_steps`: `pending | in_progress | done | skipped | failed`):
+  - `[ ]` -> `pending`
+  - `[/]` -> `in_progress`
+  - `[x]` -> `done`
+  - Estados condicionais ignorados (ex.: ESTADO 1.5 de UI/UX quando `UI_UX_REQUIRED: NO`) podem ser refletidos como `skipped`; interrupções de Circuit Breaker como `failed`.
+- **Degradação Graciosa (Non-Blocking)**: Caso a tool `update_steps` não esteja disponível no runtime (`TOOL_UNAVAILABLE`), o agente aplica **degradação graciosa** executando um **no-op silencioso e não-bloqueante** (`noop_non_blocking`) e continua operando exclusivamente via `task.md` sem interromper a esteira.
