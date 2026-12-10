@@ -334,3 +334,17 @@ O ecossistema AIDD mantém a rastreabilidade contínua do ciclo de desenvolvimen
    - Suporta `--dry-run` para auditoria sem mutações reais.
 3. **Reatividade Orientada a Eventos (`.github/workflows/project-v2-automation.yml`)**:
    - CI/CD no GitHub Actions que reage instantaneamente aos eventos de `issues` e `pull_request`, sincronizando o quadro Kanban sem intervenção manual.
+
+---
+
+## 🔄 Espelhamento de Progresso (update_steps <-> task.md)
+
+Durante a execução de `/run-issue` (Modo Unitário ou Modo Maestro), o orquestrador espelha em tempo real as transições de estado na checklist nativa do Antigravity CLI via `update_steps`, obedecendo ao seguinte contrato determinístico:
+
+- **Fonte de Verdade Persistente**: O arquivo `task.md` permanece como **fonte de verdade persistente** em disco (`source_of_truth: "task.md"`). A chamada `update_steps` opera estritamente como espelho visual em tempo real (`mirror_tool: "update_steps"`) e nunca substitui a gravação em `task.md`.
+- **Mapeamento Determinístico de Estados** (alinhado ao enum real da tool `update_steps`: `pending | in_progress | done | skipped | failed`):
+  - `[ ]` -> `pending`
+  - `[/]` -> `in_progress`
+  - `[x]` -> `done`
+  - Estados condicionais ignorados (ex.: bypass de UI/UX quando `UI_UX_REQUIRED: false`) podem ser refletidos como `skipped`; falhas ou acionamento de Circuit Breaker como `failed`.
+- **Degradação Graciosa (Non-Blocking)**: Caso a tool `update_steps` não esteja disponível no runtime (`TOOL_UNAVAILABLE`), o agente aplica **degradação graciosa** executando um **no-op silencioso e não-bloqueante** (`noop_non_blocking`) e continua operando exclusivamente via `task.md` sem interromper a esteira.

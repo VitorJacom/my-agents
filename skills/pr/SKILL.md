@@ -160,3 +160,17 @@ flowchart TD
   - O utilitário executa automaticamente o script de reconciliação de governança (`reconcile-github-governance.sh`) ao final do lote.
 - **Modo Simulação (`--dry-run`)**:
   - Ambos os subcomandos suportam a flag `--dry-run`, permitindo exibir os comandos `gh` formatados e os corpos das mensagens sem realizar chamadas de rede ou alterações remotas no GitHub.
+
+---
+
+## 🔄 Espelhamento de Progresso (update_steps <-> task.md)
+
+Durante a execução de `/pr` (Modo Auditoria Local ou Modo Esteira de Pull Request em 5 fases), o orquestrador espelha em tempo real as transições de estado na checklist nativa do Antigravity CLI via `update_steps`, obedecendo ao seguinte contrato determinístico:
+
+- **Fonte de Verdade Persistente**: O arquivo `task.md` permanece como **fonte de verdade persistente** em disco (`source_of_truth: "task.md"`). A chamada `update_steps` opera estritamente como espelho visual em tempo real (`mirror_tool: "update_steps"`) e nunca substitui a gravação em `task.md`.
+- **Mapeamento Determinístico de Estados** (alinhado ao enum real da tool `update_steps`: `pending | in_progress | done | skipped | failed`):
+  - `[ ]` -> `pending`
+  - `[/]` -> `in_progress`
+  - `[x]` -> `done`
+  - Fases ignoradas por recusa no Gate de Validação Humana podem ser refletidas como `skipped`; violações da Golden Rule (Circuit Breaker) como `failed`.
+- **Degradação Graciosa (Non-Blocking)**: Caso a tool `update_steps` não esteja disponível no runtime (`TOOL_UNAVAILABLE`), o agente aplica **degradação graciosa** executando um **no-op silencioso e não-bloqueante** (`noop_non_blocking`) e continua operando exclusivamente via `task.md` sem interromper a esteira.
