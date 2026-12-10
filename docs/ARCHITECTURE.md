@@ -1,7 +1,7 @@
 # Arquitetura e Decisões Técnicas do Plugin `my-agents`
 
 > **Cabeçalho de Controle**  
-> **Escopo**: Arquitetura estrutural canônica e registro histórico de ADRs (0001–0019)  
+> **Escopo**: Arquitetura estrutural canônica e registro histórico de ADRs (0001–0020)  
 > **Fonte Canônica**: `docs/ARCHITECTURE.md` (índice executivo em [`System-Architecture`](System-Architecture))  
 > **Navegação**: [`Home`](Home) | [`AIDD-Manifesto`](AIDD-Manifesto) | [`Subagents`](Subagents) | [`Skills-Catalog`](Skills-Catalog) | [`Scripts-Catalog`](Scripts-Catalog) | [`Tests-Catalog`](Tests-Catalog)
 
@@ -36,7 +36,11 @@ my-agents/
 │   ├── plan-feature/         # Esteira de planejamento funcional e técnico
 │   ├── issue-pipeline/       # Esteira de execução TDD (Worktree + Fork/Join)
 │   └── ...                   # Outras skills especializadas
-├── scripts/                  # Ferramental operacional e statusline
+├── go.mod                    # Módulo Go (>= 1.22, zero dependências externas)
+├── cmd/aidd/                 # Ponto de entrada do CLI unificado `aidd` (subcomandos)
+├── internal/                 # Pacotes internos de domínio Go (cli, contract, gate, metrics)
+├── scripts/                  # Ferramental operacional, wrappers Strangler Fig e statusline
+│   ├── lib/                  # Bootstrap zero-friction do CLI Go (`aidd-bootstrap.sh`)
 │   ├── hooks/                # Hooks do Antigravity CLI (safety-guard, session-start)
 │   ├── pipeline/             # Esteira AIDD (worktree-manager, metrics, reconcile, sync, audit-token-efficiency)
 │   ├── statusline/           # Statusline CLI (statusline-quota, install, test)
@@ -475,5 +479,33 @@ Para equilibrar a velocidade e economia de tokens da IA com a visibilidade de ge
   - Reduz drasticamente o overhead de orquestração em texto corrido no Control Plane do Maestro, movendo fan-out e encadeamento de Merge Queue para código verificável (`run_workflow`).
   - Elimina ambiguidade sobre qual modo de `Workspace` utilizar para cada papel de subagente (`"inherit"` vs `"share"` vs `"branch"`).
   - Mantém 100% de retrocompatibilidade operacional com `scripts/pipeline/worktree-manager.sh` e com todas as suítes de testes existentes.
+
+---
+
+### Decisão 0020 (2026-12-10): Migração Incremental de Scripts Críticos para o CLI Unificado em Go (`aidd`) via Padrão Strangler Fig
+* **Status**: Aprovada
+* **Contexto**:
+  - Os utilitários determinísticos centrais da esteira AIDD (`validate-interface-contract`, `contract-integration-gate` e `metrics-collector`) evoluíram em Bash e Python, acumulando heterogeneidade de runtimes, parsing ad-hoc de texto/JSON e overhead de inicialização em múltiplos subprocessos.
+  - Era necessário consolidar esses motores críticos em um binário compilado único, tipado, portátil e de alta confiabilidade, sem quebrar nenhum contrato de linha de comando, código de saída ou automação consumidora já integrada aos caminhos históricos em `scripts/pipeline/`.
+  - Simultaneamente, a governança global em `rules/AGENTS.md` deve preservar estritamente o **Princípio da Neutralidade de Domínio**, não acoplando regras globais a detalhes de implementação específicos da linguagem Go.
+* **Solução Adotada**:
+  1. **Topologia Go Canônica com Zero Dependências Externas (`go.mod`, `cmd/aidd/`, `internal/`)**:
+     - Módulo `github.com/VitorJacom/my-agents` em `go.mod` exigindo Go $\ge$ 1.22 estritamente com a biblioteca padrão (proibição determinística de diretivas `require`).
+     - Ponto de entrada unificado em `cmd/aidd/` despachando subcomandos (`version`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`) para pacotes de domínio testáveis em `internal/` (`cli`, `contract`, `gate`, `metrics`).
+     - Invariantes mandatórias auditadas em `tests/core/test_go_cli_governance.sh`: proibição de `exec.Command(` sem `Context` (uso obrigatório de `exec.CommandContext`), `go vet ./...` limpo e cobertura `go test -race -cover ./...` $\ge$ 85.0% em todos os pacotes `internal/...`.
+  2. **Bootstrap Zero-Friction (`scripts/lib/aidd-bootstrap.sh`)**:
+     - Resolvedor e executor determinístico (`--print-path` e `--exec <subcommand> [args...]`) com hierarquia previsível: override explícito via `AIDD_BIN`, build local via `go build` quando `go.mod` + `go` estão disponíveis (`AIDD_PREFER_LOCAL_BUILD`), cache local com instalação atômica (`AIDD_CACHE_DIR`) e download verificado por SHA-256 em releases.
+  3. **Migração Incremental via Padrão Strangler Fig**:
+     - Os pontos de entrada legados em `scripts/pipeline/` permanecem intactos como **wrappers finos** que delegam via `scripts/lib/aidd-bootstrap.sh` ao motor Go `aidd`, preservando 100% de compatibilidade de flags, `stdout`/`stderr` e códigos de saída:
+       - `scripts/pipeline/validate-interface-contract.sh` $\rightarrow$ `aidd validate-interface-contract`
+       - `scripts/pipeline/contract-integration-gate.sh` $\rightarrow$ `aidd contract-integration-gate`
+       - `scripts/pipeline/metrics-collector.py` $\rightarrow$ `aidd metrics-collector`
+  4. **Preservação da Neutralidade de Domínio**:
+     - Toda a governança e documentação técnica específica de Go concentra-se em `PROJECT_CONTEXT.md`, `docs/ARCHITECTURE.md`, `docs/System-Architecture.md`, catálogos de scripts e testes (`tests/core/test_go_cli_governance.sh`, `tests/features/governance/test_go_cli_documentation_governance.sh`), mantendo `rules/AGENTS.md` completamente agnóstico de linguagem (sem referências a `go.mod` ou `cmd/aidd`).
+* **Consequências Técnicas**:
+  - Execução determinística, tipada e rápida dos portões críticos e telemetria da esteira sem dependências externas de runtime em produção.
+  - Transição transparente para subagentes, hooks e workflows de CI existentes graças aos wrappers Strangler Fig.
+  - Governança contínua garantida por testes automatizados tanto para o código Go quanto para a sincronia documental e neutralidade de domínio.
+
 
 
