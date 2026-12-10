@@ -9,9 +9,10 @@
 ---
 
 <details>
-<summary><a href="System-Architecture"><strong>🏛️ Arquitetura & Governança (3)</strong></a></summary>
+<summary><a href="System-Architecture"><strong>🏛️ Arquitetura & Governança (4)</strong></a></summary>
 
 - [Manifesto AIDD](AIDD-Manifesto)
+- [Guia Opcional do `/swarm`](Swarm-Guide)
 - [Especificação & ADRs (ARCHITECTURE)](ARCHITECTURE)
 
 </details>

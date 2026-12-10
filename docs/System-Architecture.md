@@ -115,6 +115,9 @@ sequenceDiagram
 2. **Worktrees Estéreis com Locks Atômicos**: Cada worker opera em `.worktrees/issue-<id>` protegido por arquivo de lock (`.worktrees/.lock-<id>`), evitando colisão de arquivos de trabalho.
 3. **Merge Queue & Auto-Reconciliação**: As entregas são integradas sequencialmente em uma branch intermediária (`integration/batch-<id>`). Se houver divergência semântica ou conflito pós-rebase, o Maestro aciona até 2 iterações de auto-reconciliação estrita com o `coder`.
 
+> [!NOTE]
+> **Fronteira de Orquestração (`invoke_subagent` vs `run_workflow` vs `/swarm`)**: O Maestro e todas as skills determinísticas operam estritamente com primitivas controladas (`invoke_subagent` / `run_workflow`). O uso exploratório de `/swarm` é estritamente opcional e acionado apenas pelo usuário — consulte a matriz de decisão completa e a política anti-autonomia em [`Swarm-Guide`](Swarm-Guide).
+
 ---
 
 ## 🔄 3. Ciclo de Vida Ponta a Ponta de uma Issue
