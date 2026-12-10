@@ -2,14 +2,14 @@
 # =============================================================================
 # scripts/pipeline/validate-interface-contract.sh
 # =============================================================================
-# Wrapper executável para scripts/pipeline/validate-interface-contract.py
-# Valida a conformidade do Interface Contract (Signatures, Types/Interfaces,
-# Inputs, Outputs, Errors) em implementation_plan.md ou propostas de issue.
+# Thin Strangler Fig wrapper delegating to the `aidd` Go CLI via aidd-bootstrap.sh.
+# Validates Interface Contract compliance (Signatures, Types & Interfaces,
+# Inputs, Outputs, Errors) in implementation_plan.md or issue proposals.
 # =============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+BOOTSTRAP="$SCRIPT_DIR/../lib/aidd-bootstrap.sh"
 
-exec "$PYTHON_BIN" "$SCRIPT_DIR/validate-interface-contract.py" "$@"
+exec "$BOOTSTRAP" --exec validate-interface-contract "$@"

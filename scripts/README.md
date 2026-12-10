@@ -8,10 +8,28 @@ Este diretório contém os utilitários de suporte, automação de esteira AIDD,
 
 ```
 scripts/
+├── lib/          # Bootstrap zero-friction e resolução do CLI unificado Go (`aidd`)
 ├── hooks/        # Scripts de ciclo de vida e eventos do Antigravity CLI (hooks.json)
-├── pipeline/     # Orquestração do ciclo AIDD, governança GitHub e isolamento de worktrees
+├── pipeline/     # Orquestração do ciclo AIDD, wrappers Strangler Fig, governança GitHub e worktrees
 ├── statusline/   # Prompt statusline em tempo real e monitoramento de quota da API
 └── migrations/   # Scripts históricos de migração e reclassificação de dados
+```
+
+---
+
+## ⚙️ 0. `scripts/lib/` — Bootstrap do CLI Unificado em Go (`aidd`)
+
+Os motores críticos da esteira AIDD (`validate-interface-contract`, `contract-integration-gate` e `metrics-collector`) foram migrados para o binário unificado em Go **`aidd`** (`cmd/aidd/` e `internal/`, zero dependências externas, formalizado na **ADR-0020**). Os scripts legados em `scripts/pipeline/` operam como **wrappers finos (Strangler Fig)** delegando a execução por meio de [`scripts/lib/aidd-bootstrap.sh`](lib/aidd-bootstrap.sh).
+
+### `scripts/lib/aidd-bootstrap.sh`
+Resolvedor e executor zero-friction do binário `aidd`. Suporta tanto execução direta via CLI quanto `source` (`aidd_resolve_bin` / `aidd_exec`), obedecendo à hierarquia: override explícito (`AIDD_BIN`), build local (`go build` quando `go.mod` + `go` estão disponíveis), cache local atômico (`AIDD_CACHE_DIR`) e download verificado por SHA-256.
+```bash
+# Resolver e imprimir o caminho absoluto do binário aidd
+./scripts/lib/aidd-bootstrap.sh --print-path
+
+# Resolver e executar diretamente um subcomando do CLI aidd
+./scripts/lib/aidd-bootstrap.sh --exec version
+./scripts/lib/aidd-bootstrap.sh --exec validate-interface-contract implementation_plan.md
 ```
 
 ---
@@ -45,7 +63,7 @@ Gerencia o ciclo de vida completo de Git Worktrees para execução concorrente e
 ```
 
 ### 2.2. `metrics-collector.py`
-Analisa os logs dos transcripts (`transcript.jsonl`) e calcula o consumo determinístico de tokens (input/output/cached) e chamadas de ferramentas por issue ou sessão.
+Wrapper fino (**Strangler Fig**) que delega ao motor Go `aidd metrics-collector` via `scripts/lib/aidd-bootstrap.sh`. Analisa os logs dos transcripts (`transcript.jsonl`) e calcula o consumo determinístico de tokens (input/output/cached) e chamadas de ferramentas por issue ou sessão.
 ```bash
 # Coletar métricas dos subagentes da sessão
 ./scripts/pipeline/metrics-collector.py --agents '{"Planner": "<cid>", "QA": "<cid>", "Coder": "<cid>"}'
@@ -92,7 +110,7 @@ Reconcilia issues, Milestones (Épicos) e campos do GitHub Projects v2 (Status, 
 ```
 
 ### 2.6. `validate-interface-contract.sh`
-Valida o **Interface Contract Gate** de forma determinística, garantindo a presença da seção `## Interface Contract` e a integridade de seus 5 pilares (Signatures, Types & Interfaces, Inputs, Outputs, Errors) com assinaturas tipadas e sem ambiguidades.
+Wrapper fino (**Strangler Fig**) que delega ao motor Go `aidd validate-interface-contract` via `scripts/lib/aidd-bootstrap.sh`. Valida o **Interface Contract Gate** de forma determinística, garantindo a presença da seção `## Interface Contract` e a integridade de seus 5 pilares (Signatures, Types & Interfaces, Inputs, Outputs, Errors) com assinaturas tipadas e sem ambiguidades.
 ```bash
 # Validar um arquivo de plano existente
 ./scripts/pipeline/validate-interface-contract.sh implementation_plan.md
@@ -102,7 +120,7 @@ cat planning_proposal.md | ./scripts/pipeline/validate-interface-contract.sh
 ```
 
 ### 2.7. `contract-integration-gate.sh`
-Valida o ponto de convergência (Join Point) entre os testes em `tests/features/` (criados pelo `qa-engineer`) e o código em `src/` (implementado pelo `coder`), gerenciando o loop de reconciliação de até 2 iterações e o fail-safe determinístico (ADR-0005).
+Wrapper fino (**Strangler Fig**) que delega ao motor Go `aidd contract-integration-gate` via `scripts/lib/aidd-bootstrap.sh`. Valida o ponto de convergência (Join Point) entre os testes em `tests/features/` (criados pelo `qa-engineer`) e o código em `src/` (implementado pelo `coder`), gerenciando o loop de reconciliação de até 2 iterações e o fail-safe determinístico (ADR-0005).
 ```bash
 # Executar validação padrão do Join Point com comando explícito e timeout anti-hang (padrão 60s)
 ./scripts/pipeline/contract-integration-gate.sh --test-cmd "./tests/run.sh"

@@ -2,7 +2,7 @@
 
 > **Esteira & Governança AIDD**  
 > **Diretório**: [`scripts/pipeline/`](https://github.com/VitorJacom/my-agents/tree/main/scripts/pipeline)  
-> **Quantidade**: 12 scripts (7 Bash + 5 Python)  
+> **Quantidade**: 12 scripts (7 Bash + 5 Python; 3 wrappers finos Strangler Fig delegando ao motor Go `aidd` via `scripts/lib/aidd-bootstrap.sh`)  
 > **Suítes Relacionadas**: [`Test-pipeline`](Test-pipeline), [`Test-governance`](Test-governance), [`Test-core`](Test-core)
 
 ---
@@ -58,17 +58,17 @@ flowchart TD
 
 | Script | Linguagem | Papel Principal |
 | :--- | :--- | :--- |
-| **`validate-interface-contract.sh`** / **`.py`** | Bash + Python | Portão preliminar do [`planner`](Agent-planner) que valida a presença e concretude da seção `## Interface Contract`. |
-| **`contract-integration-gate.sh`** / **`.py`** | Bash + Python | Portão de convergência (*Join Point*) do *Concurrent Fork* entre [`qa-engineer`](Agent-qa-engineer) e [`coder`](Agent-coder) (ADR-0005). |
+| **`validate-interface-contract.sh`** *(wrapper)* | Go (`aidd`) + Bash wrapper fino | Portão preliminar do [`planner`](Agent-planner) que valida a presença e concretude da seção `## Interface Contract` via motor Go `aidd validate-interface-contract` (Strangler Fig — ADR-0020). |
+| **`contract-integration-gate.sh`** *(wrapper)* | Go (`aidd`) + Bash wrapper fino | Portão de convergência (*Join Point*) do *Concurrent Fork* entre [`qa-engineer`](Agent-qa-engineer) e [`coder`](Agent-coder) via motor Go `aidd contract-integration-gate` (Strangler Fig — ADR-0005 / ADR-0020). |
 | **`promote-core-test.sh`** | Bash | Promove testes aprovados de `tests/features/` para a zona protegida [`tests/core/`](Test-core) com rollback automático (ADR-0015). |
 
-- **`validate-interface-contract.sh`** / **`validate-interface-contract.py`**
-  - **Função**: O `.sh` atua como wrapper `set -euo pipefail` (respeitando `PYTHON_BIN`) para o motor Python. Verifica se a seção `## Interface Contract` existe e contém os **5 pilares obrigatórios**: `Signatures`, `Types & Interfaces`, `Inputs`, `Outputs` e `Errors`. Rejeita placeholders ou termos ambíguos (`TODO`, `TBD`, `a definir`, `n/a`, `placeholder`, `supõe-se`, etc.).
+- **`validate-interface-contract.sh`** *(motor Go `aidd validate-interface-contract` + wrapper fino Strangler Fig)*
+  - **Função**: O `.sh` atua como wrapper fino `set -euo pipefail` (padrão *Strangler Fig*) delegando via `scripts/lib/aidd-bootstrap.sh --exec validate-interface-contract` ao motor Go `aidd` (`internal/contract`). Verifica se a seção `## Interface Contract` existe e contém os **5 pilares obrigatórios**: `Signatures`, `Types & Interfaces`, `Inputs`, `Outputs` e `Errors`. Rejeita placeholders ou termos ambíguos (`TODO`, `TBD`, `a definir`, `n/a`, `placeholder`, `supõe-se`, etc.).
   - **Entradas / Saídas**: Caminho do arquivo de plano (ex.: `implementation_plan.md`) ou `stdin` (`-` ou omitido). Emite `✅ [INTERFACE_CONTRACT_VALID]` em `stdout` ou lista detalhada `❌ [INTERFACE_CONTRACT_ERROR]` em `stderr`.
   - **Códigos de Saída**: `0` (contrato aprovado), `1` (arquivo ausente, seção faltante/vazia, pilar ausente ou conteúdo ambíguo).
 
-- **`contract-integration-gate.sh`** / **`contract-integration-gate.py`**
-  - **Função**: O `.sh` delega ao motor Python que coordena o *Join Point* da esteira: verifica confinamento de escopo (*qa-engineer* proibido em `src/` e `tests/core/`; *coder* proibido em `tests/`), executa a suíte com timeout rígido (anti-hang) e avalia o teto de reconciliação (máximo 2 iterações) com cobertura mínima de `85.0%`. Recusa execução sem `--test-cmd` ou `--test-exit-code` explícito (proibição de fallback pesado silencioso).
+- **`contract-integration-gate.sh`** *(motor Go `aidd contract-integration-gate` + wrapper fino Strangler Fig)*
+  - **Função**: O `.sh` atua como wrapper fino (padrão *Strangler Fig*) delegando via `scripts/lib/aidd-bootstrap.sh --exec contract-integration-gate` ao motor Go `aidd` (`internal/gate`), que coordena o *Join Point* da esteira: verifica confinamento de escopo (*qa-engineer* proibido em `src/` e `tests/core/`; *coder* proibido em `tests/`), executa a suíte com timeout rígido via `exec.CommandContext` (anti-hang) e avalia o teto de reconciliação (máximo 2 iterações) com cobertura mínima de `85.0%`. Recusa execução sem `--test-cmd` ou `--test-exit-code` explícito (proibição de fallback pesado silencioso).
   - **Flags Principais**: `--test-cmd <cmd>`, `--test-timeout <seg>` (padrão `60.0`), `--test-exit-code <int>`, `--iteration <n>` (padrão `1`), `--max-iterations <n>` (padrão `2`), `--coverage <float>`, `--min-coverage <float>` (padrão `85.0`), `--qa-files <csv>`, `--coder-files <csv>`, `--json`.
   - **Entradas / Saídas**: Emite veredito textual (`APPROVED`, `RECONCILE_REQUIRED`, `FAILED_CONTRACT_INTEGRATION`, `ANTI_FRAUD_VIOLATION`) ou payload JSON estruturado quando `--json` é informado. Timeouts internos no subprocesso retornam `124`.
   - **Códigos de Saída**: `0` (`APPROVED`), `1` (`RECONCILE_REQUIRED` ou erro de parâmetros), `2` (`FAILED_CONTRACT_INTEGRATION` — *Circuit Breaker*), `3` (`ANTI_FRAUD_VIOLATION`).
@@ -112,11 +112,12 @@ flowchart TD
 
 | Script | Linguagem | Papel Principal |
 | :--- | :--- | :--- |
-| **`metrics-collector.py`** | Python | Extrai e consolida consumo de tokens (`input`, `output`, `cache_read`) e duração a partir de `transcript.jsonl` dos subagentes. |
+| **`metrics-collector.py`** *(wrapper)* | Go (`aidd`) + Python wrapper fino | Extrai e consolida consumo de tokens (`input`, `output`, `cache_read`) e duração a partir de `transcript.jsonl` dos subagentes via motor Go `aidd metrics-collector` (Strangler Fig — ADR-0020). |
 | **`audit-token-efficiency.py`** | Python | Audita eficiência de tokens por fase AIDD, detecta hotspots/leituras redundantes e aplica *quality gate* por score (`0–100`). |
 | **`update-plugin.sh`** | Bash | Verifica, consulta status e aplica atualizações de tags remotas do plugin `my-agents` com cache em JSON e trava de *dirty tree*. |
 
-- **`metrics-collector.py`**
+- **`metrics-collector.py`** *(motor Go `aidd metrics-collector` + wrapper fino Strangler Fig)*
+  - **Função**: Atua como wrapper fino em Python (padrão *Strangler Fig*) que resolve o binário Go `aidd` via `scripts/lib/aidd-bootstrap.sh --print-path` e delega a execução para `aidd metrics-collector` (`internal/metrics`) via `os.execv`.
   - **Flags Principais**: `--agents '<json>'` (obrigatório; mapa `{"Role": "conversation_id"}`), `--issue <num>`, `--markdown` (formata saída em tabela Markdown para o `walkthrough.md` do [`gatekeeper`](Agent-gatekeeper)).
   - **Entradas / Saídas**: Lê logs em `~/.gemini/antigravity-cli/brain/<cid>/.system_generated/logs/transcript.jsonl` e exibe tabela no terminal ou Markdown.
   - **Códigos de Saída**: `0` (sucesso), `1` (JSON inválido em `--agents`).
