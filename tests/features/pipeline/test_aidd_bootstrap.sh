@@ -228,10 +228,10 @@ import (
 	"strings"
 )
 
-var version = "dev"
+var Version = "dev"
 
 func main() {
-	fmt.Printf("synth-go-aidd:%s:%s\n", version, strings.Join(os.Args[1:], ","))
+	fmt.Printf("synth-go-aidd:%s:%s\n", Version, strings.Join(os.Args[1:], ","))
 }
 EOF
 

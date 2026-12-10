@@ -95,11 +95,13 @@ jobs:
           set -euo pipefail
 
           VERSION="${INPUT_TAG:-${GITHUB_REF_NAME:-dev}}"
+          COMMIT="${GITHUB_SHA:0:7}"
+          COMMIT="${COMMIT:-none}"
           mkdir -p dist
 
-          echo "Building dist/${{ matrix.artifact }} (GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} VERSION=${VERSION})..."
+          echo "Building dist/${{ matrix.artifact }} (GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} VERSION=${VERSION} COMMIT=${COMMIT})..."
           CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
-            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+            go build -trimpath -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" \
             -o "dist/${{ matrix.artifact }}" ./cmd/aidd
 
           chmod +x "dist/${{ matrix.artifact }}"

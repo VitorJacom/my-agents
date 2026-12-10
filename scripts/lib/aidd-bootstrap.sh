@@ -157,10 +157,15 @@ _aidd_local_build() {
   tmp_dir="$(mktemp -d)"
   local tmp_bin="${tmp_dir}/aidd-${target_os}-${target_arch}"
 
+  local commit="none"
+  if command -v git >/dev/null 2>&1 && [[ -d "$repo_root/.git" || -f "$repo_root/.git" ]]; then
+    commit="$(git -C "$repo_root" rev-parse --short HEAD 2>/dev/null || printf 'none')"
+  fi
+
   if ! (
     cd "$repo_root"
     CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" \
-      go build -trimpath -ldflags="-s -w -X main.version=${version}" \
+      go build -trimpath -ldflags="-s -w -X main.Version=${version} -X main.Commit=${commit}" \
       -o "$tmp_bin" "$build_pkg"
   ) >&2; then
     rm -rf "$tmp_dir"
