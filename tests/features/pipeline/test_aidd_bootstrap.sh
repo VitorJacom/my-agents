@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Guarantee hermetic isolation from parent runner environment variables
+unset AIDD_BIN AIDD_VERSION AIDD_CACHE_DIR AIDD_DOWNLOAD_BASE_URL AIDD_PREFER_LOCAL_BUILD AIDD_OS AIDD_ARCH AIDD_REPO_ROOT
+
 # =============================================================================
 # Acceptance Test Suite (TDD): Issue #95
 # Cross-platform Go release workflow & zero-friction aidd-bootstrap.sh library
