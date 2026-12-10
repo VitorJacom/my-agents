@@ -1,0 +1,191 @@
+name: Release aidd CLI
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g., v1.2.0). If omitted, runs build and checksum verification without publishing a GitHub Release.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-aidd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate (go vet, race tests & coverage >= 85%)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go (>= 1.22)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+
+      - name: Run go vet and tests with race detector and coverage gate (>= 85%)
+        run: |
+          set -euo pipefail
+
+          echo "Running go vet..."
+          go vet ./...
+
+          echo "Running go test with -race and coverage profile..."
+          go test -race -coverprofile=coverage.out -covermode=atomic ./...
+
+          TOTAL_COV="$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')"
+          if [[ -z "$TOTAL_COV" ]]; then
+            echo "::error::Failed to parse total coverage from coverage.out"
+            exit 1
+          fi
+
+          echo "Total Go test coverage: ${TOTAL_COV}%"
+          if awk -v cov="$TOTAL_COV" 'BEGIN { exit !(cov + 0 < 85.0) }'; then
+            echo "::error::Code coverage (${TOTAL_COV}%) is below the mandatory 85% threshold."
+            exit 1
+          fi
+
+          echo "Coverage gate passed (${TOTAL_COV}% >= 85%)."
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            artifact: aidd-linux-amd64
+          - goos: linux
+            goarch: arm64
+            artifact: aidd-linux-arm64
+          - goos: darwin
+            goarch: amd64
+            artifact: aidd-darwin-amd64
+          - goos: darwin
+            goarch: arm64
+            artifact: aidd-darwin-arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go (>= 1.22)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+
+      - name: Build static binary (${{ matrix.artifact }})
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          VERSION="${INPUT_TAG:-${GITHUB_REF_NAME:-dev}}"
+          mkdir -p dist
+
+          echo "Building dist/${{ matrix.artifact }} (GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} VERSION=${VERSION})..."
+          CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
+            -o "dist/${{ matrix.artifact }}" ./cmd/aidd
+
+          chmod +x "dist/${{ matrix.artifact }}"
+          ls -lh "dist/${{ matrix.artifact }}"
+
+      - name: Upload built binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          retention-days: 1
+
+  release:
+    name: Checksums & GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums.txt
+        run: |
+          set -euo pipefail
+
+          cd dist
+          for bin in aidd-linux-amd64 aidd-linux-arm64 aidd-darwin-amd64 aidd-darwin-arm64; do
+            if [[ ! -f "$bin" ]]; then
+              echo "::error::Expected binary artifact '$bin' is missing from dist/."
+              exit 1
+            fi
+          done
+
+          sha256sum \
+            aidd-linux-amd64 \
+            aidd-linux-arm64 \
+            aidd-darwin-amd64 \
+            aidd-darwin-arm64 \
+            > checksums.txt
+
+          echo "Generated checksums.txt:"
+          cat checksums.txt
+
+      - name: Publish artifacts to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_TAG=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_TAG:-}" ]]; then
+            RELEASE_TAG="${INPUT_TAG}"
+          fi
+
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "workflow_dispatch executed without a tag input; skipping GitHub Release publication after checksum verification."
+            exit 0
+          fi
+
+          ASSETS=(
+            "dist/aidd-linux-amd64"
+            "dist/aidd-linux-arm64"
+            "dist/aidd-darwin-amd64"
+            "dist/aidd-darwin-arm64"
+            "dist/checksums.txt"
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Updating existing GitHub Release '${RELEASE_TAG}'..."
+            gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
+          else
+            echo "Creating GitHub Release '${RELEASE_TAG}'..."
+            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+              --title "aidd ${RELEASE_TAG}" \
+              --generate-notes
+          fi
+
+          echo "GitHub Release '${RELEASE_TAG}' published successfully."
