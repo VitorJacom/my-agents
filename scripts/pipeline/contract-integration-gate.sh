@@ -2,14 +2,13 @@
 # =============================================================================
 # scripts/pipeline/contract-integration-gate.sh
 # =============================================================================
-# Wrapper executável para scripts/pipeline/contract-integration-gate.py
-# Valida a convergência do Join Point entre testes em tests/features/ e código
-# em src/, gerenciando o loop de reconciliação de até 2 iterações e fail-safe.
+# Strangler Fig thin wrapper delegating to the unified Go CLI (`aidd`)
+# via scripts/lib/aidd-bootstrap.sh.
 # =============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
+BOOTSTRAP="$SCRIPT_DIR/../lib/aidd-bootstrap.sh"
 
-exec "$PYTHON_BIN" "$SCRIPT_DIR/contract-integration-gate.py" "$@"
+exec "$BOOTSTRAP" --exec contract-integration-gate "$@"
