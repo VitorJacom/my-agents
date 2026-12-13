@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -93,13 +94,15 @@ func Dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		stderr = io.Discard
 	}
 
-	if len(args) == 0 {
+	enabled, logPath, cleanArgs := ResolveDevTraceConfig(args, os.Getenv)
+
+	if len(cleanArgs) == 0 {
 		fmt.Fprintln(stderr, "aidd: missing subcommand")
 		printUsage(stderr)
 		return 1
 	}
 
-	name := args[0]
+	name := cleanArgs[0]
 	if name == "--help" || name == "-h" || name == "help" {
 		printUsage(stdout)
 		return 0
@@ -114,7 +117,13 @@ func Dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return 1
 	}
 
-	return cmd.Run(ctx, args[1:], stdin, stdout, stderr)
+	if enabled && name != "trace" {
+		if tracer, err := NewDevTracer(DevTraceConfig{Enabled: true, LogPath: logPath}); err == nil {
+			return tracer.WrapContext(ctx, name, cleanArgs[1:], stdin, stdout, stderr, cmd.Run)
+		}
+	}
+
+	return cmd.Run(ctx, cleanArgs[1:], stdin, stdout, stderr)
 }
 
 func printUsage(w io.Writer) {

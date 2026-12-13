@@ -20,6 +20,7 @@ func TestCompositionRoot_RegisteredCommands(t *testing.T) {
 		"metrics",
 		"metrics-collector",
 		"sandbox",
+		"trace",
 		"validate-interface-contract",
 		"verify",
 		"version",

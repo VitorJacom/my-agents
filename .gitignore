@@ -13,6 +13,7 @@ build/
 # Sandbox / Ambiente de Testes Isolado
 /sandbox/
 .worktrees/
+.aidd/
 
 # Sistema Operacional e IDEs
 .DS_Store
