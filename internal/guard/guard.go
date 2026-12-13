@@ -8,7 +8,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -19,8 +21,9 @@ const (
 	// DefaultTimeout is the strict upper bound for git subprocess invocations.
 	DefaultTimeout = 30 * time.Second
 
-	// DefaultProtectedPrefix is the immutable test directory enforced by the Golden Rule.
-	DefaultProtectedPrefix = "tests/core/"
+	// DefaultProtectedPrefix is the default comma-separated list of immutable test patterns
+	// enforced by the Golden Rule.
+	DefaultProtectedPrefix = "internal/**/*_test.go,*_test.go,tests/core/"
 
 	// ExitCodeOK indicates all guard checks passed.
 	ExitCodeOK = 0
@@ -52,7 +55,7 @@ type ruleSpec struct {
 var commandRules = []ruleSpec{
 	{
 		name:    "destructive-fs",
-		pattern: regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/|~|\$HOME|\*|\.\.)(?:\s|$|[;&|])|rm\s+-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*\s+(?:/|~|\$HOME|\*|\.\.)(?:\s|$|[;&|])|mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|:\(\)\s*\{)`),
+		pattern: regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:mkfs(?:\.[a-z0-9]+)?\b|dd\s+if=|:\(\)\s*\{)`),
 		reason:  "destructive system command detected",
 		hint:    "restrict deletions to project-scoped paths or run manually outside the harness",
 	},
@@ -76,11 +79,41 @@ var commandRules = []ruleSpec{
 	},
 }
 
+var (
+	gitResetHardPattern = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?git(?:\s+(?:-[a-zA-Z]|--[a-z-]+(?:=\S+)?|-C\s+\S+|-c\s+\S+))*\s+reset\b[^\n;&|]*--hard\b`)
+	worktreeFlagPattern = regexp.MustCompile(`(?:^|\s)(?:-C|cd)\s+["']?([^\s"'&;|]*\.worktrees/[^\s"'&;|]+)`)
+	segmentSplitPattern = regexp.MustCompile(`(?:\r?\n|&&|\|\||[;|])`)
+)
+
 // CheckCommand evaluates a shell command string against deterministic safety rules.
+// Empty commands fail closed under the guard policy.
 func CheckCommand(command string) Result {
 	trimmed := strings.TrimSpace(command)
 	if trimmed == "" {
-		return Result{Allowed: true, Rule: "command-safety"}
+		return Result{
+			Allowed: false,
+			Rule:    "empty-input",
+			Reason:  "empty command is rejected under fail-closed guard policy",
+			Hint:    "provide a non-empty shell command via --command or PreToolUse JSON on stdin",
+		}
+	}
+
+	if hasDestructiveRM(trimmed) {
+		return Result{
+			Allowed: false,
+			Rule:    "destructive-fs",
+			Reason:  fmt.Sprintf("destructive rm targeting critical path detected: %q", trimmed),
+			Hint:    "restrict deletions to project-scoped paths or run manually outside the harness",
+		}
+	}
+
+	if gitResetHardPattern.MatchString(trimmed) && !targetsWorktreePath(trimmed) {
+		return Result{
+			Allowed: false,
+			Rule:    "git-reset-hard",
+			Reason:  fmt.Sprintf("git reset --hard is forbidden outside of a worktree: %q", trimmed),
+			Hint:    "run git reset --hard only inside an isolated git worktree or use a non-destructive revert",
+		}
 	}
 
 	for _, rule := range commandRules {
@@ -97,6 +130,223 @@ func CheckCommand(command string) Result {
 	return Result{Allowed: true, Rule: "command-safety"}
 }
 
+// CheckCommandInDir evaluates a shell command string with working-directory context.
+// When workDir is inside a linked git worktree, `git reset --hard` is permitted.
+func CheckCommandInDir(command, workDir string) Result {
+	res := CheckCommand(command)
+	if !res.Allowed && res.Rule == "git-reset-hard" && isGitWorktree(workDir) {
+		return Result{Allowed: true, Rule: "command-safety"}
+	}
+	return res
+}
+
+func targetsWorktreePath(command string) bool {
+	matches := worktreeFlagPattern.FindAllStringSubmatch(command, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	for _, m := range matches {
+		if len(m) > 1 && !strings.Contains(m[1], "..") {
+			return true
+		}
+	}
+	return false
+}
+
+// isGitWorktree reports whether dir (or an ancestor) is a linked git worktree
+// rather than a main repository working tree.
+func isGitWorktree(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	cur := absDir
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, err := os.Stat(dotGit)
+		if err == nil {
+			if info.IsDir() {
+				return false
+			}
+			content, readErr := os.ReadFile(dotGit)
+			if readErr != nil {
+				return false
+			}
+			line := filepath.ToSlash(strings.TrimSpace(string(content)))
+			return strings.HasPrefix(line, "gitdir:") && strings.Contains(line, "/worktrees/")
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+var rmWrapperTokens = map[string]bool{
+	"sudo":    true,
+	"command": true,
+	"env":     true,
+	"exec":    true,
+	"nohup":   true,
+	"nice":    true,
+	"time":    true,
+}
+
+func hasDestructiveRM(command string) bool {
+	segments := segmentSplitPattern.Split(command, -1)
+	for _, seg := range segments {
+		tokens := strings.Fields(seg)
+		if len(tokens) == 0 {
+			continue
+		}
+		idx := 0
+		for idx < len(tokens) {
+			tok := stripQuotes(tokens[idx])
+			if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
+				idx++
+				continue
+			}
+			if rmWrapperTokens[strings.ToLower(tok)] {
+				idx++
+				// Skip wrapper flags (e.g. sudo -u root or env -i).
+				for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
+					idx++
+				}
+				continue
+			}
+			break
+		}
+		if idx >= len(tokens) {
+			continue
+		}
+		cmdToken := strings.ToLower(stripQuotes(tokens[idx]))
+		if cmdToken != "rm" && !strings.HasSuffix(cmdToken, "/rm") {
+			continue
+		}
+
+		var recursive, force, noPreserveRoot, endOfFlags bool
+		var targets []string
+		for _, rawTok := range tokens[idx+1:] {
+			tok := stripQuotes(rawTok)
+			if !endOfFlags && tok == "--" {
+				endOfFlags = true
+				continue
+			}
+			if !endOfFlags && strings.HasPrefix(tok, "--") {
+				switch strings.ToLower(tok) {
+				case "--recursive":
+					recursive = true
+				case "--force":
+					force = true
+				case "--no-preserve-root":
+					noPreserveRoot = true
+				}
+				continue
+			}
+			if !endOfFlags && strings.HasPrefix(tok, "-") && len(tok) > 1 {
+				for _, ch := range tok[1:] {
+					switch ch {
+					case 'r', 'R':
+						recursive = true
+					case 'f':
+						force = true
+					}
+				}
+				continue
+			}
+			targets = append(targets, tok)
+		}
+
+		if (recursive && force) || (recursive && noPreserveRoot) {
+			for _, target := range targets {
+				if isCriticalPath(target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func stripQuotes(s string) string {
+	return strings.Trim(s, `"'`)
+}
+
+var criticalExactPaths = map[string]bool{
+	"/":       true,
+	"/*":      true,
+	"/**":     true,
+	"*":       true,
+	"~":       true,
+	"~/":      true,
+	"~/*":     true,
+	"$HOME":   true,
+	"$HOME/":  true,
+	"$HOME/*": true,
+	"${HOME}": true,
+	"${HOME}/": true,
+	"${HOME}/*": true,
+	".":       true,
+	"./":      true,
+	"./*":     true,
+	"..":      true,
+	"../":     true,
+	"../*":    true,
+}
+
+var criticalSystemDirs = []string{
+	"/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/lib64",
+	"/boot", "/dev", "/proc", "/sys", "/root", "/opt", "/srv",
+	"/run", "/mnt", "/media", "/System", "/Library", "/Applications", "/Windows",
+}
+
+var criticalHomeContainers = []string{"/home", "/Users"}
+
+func isCriticalPath(raw string) bool {
+	p := strings.TrimSpace(stripQuotes(raw))
+	if p == "" {
+		return false
+	}
+	if criticalExactPaths[p] {
+		return true
+	}
+	if strings.HasPrefix(p, "../") {
+		return true
+	}
+	// Collapse repeated leading slashes (e.g. "//" or "///etc").
+	for strings.HasPrefix(p, "//") {
+		p = p[1:]
+	}
+	if p == "/" || p == "/*" {
+		return true
+	}
+
+	cleaned := strings.TrimRight(p, "/")
+	for _, sysDir := range criticalSystemDirs {
+		if cleaned == sysDir || strings.HasPrefix(cleaned, sysDir+"/") {
+			return true
+		}
+	}
+
+	for _, container := range criticalHomeContainers {
+		if cleaned == container || cleaned == container+"/*" {
+			return true
+		}
+		if strings.HasPrefix(cleaned, container+"/") {
+			rest := strings.TrimPrefix(cleaned, container+"/")
+			// Block direct user home directory (e.g. /home/user), allow deeper project subpaths.
+			if rest != "" && !strings.Contains(rest, "/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // hookPayload supports common PreToolUse JSON shapes emitted by agent harnesses.
 type hookPayload struct {
 	CommandLine string `json:"CommandLine"`
@@ -108,10 +358,10 @@ type hookPayload struct {
 }
 
 // ExtractCommandFromHookJSON extracts the shell command from a PreToolUse JSON payload.
-// Empty input returns an empty command without error.
+// Empty or missing input fails closed by returning ErrInvalidInput.
 func ExtractCommandFromHookJSON(r io.Reader) (string, error) {
 	if r == nil {
-		return "", nil
+		return "", fmt.Errorf("%w: empty stdin (nil reader)", ErrInvalidInput)
 	}
 	raw, err := io.ReadAll(r)
 	if err != nil {
@@ -119,7 +369,7 @@ func ExtractCommandFromHookJSON(r io.Reader) (string, error) {
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return "", nil
+		return "", fmt.Errorf("%w: empty hook JSON payload on stdin", ErrInvalidInput)
 	}
 
 	var payload hookPayload
@@ -137,7 +387,7 @@ func ExtractCommandFromHookJSON(r io.Reader) (string, error) {
 			return strings.TrimSpace(candidate), nil
 		}
 	}
-	return "", nil
+	return "", fmt.Errorf("%w: hook JSON payload contains no command field", ErrInvalidInput)
 }
 
 // CheckGoldenRule verifies that no protected files were modified (M) or deleted (D)
@@ -147,8 +397,9 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 	if strings.TrimSpace(repoDir) == "" {
 		return Result{}, fmt.Errorf("%w: repo directory cannot be empty", ErrInvalidInput)
 	}
+	protectedPrefixes = parseProtectedPatterns(protectedPrefixes)
 	if len(protectedPrefixes) == 0 {
-		protectedPrefixes = []string{DefaultProtectedPrefix}
+		protectedPrefixes = parseProtectedPatterns([]string{DefaultProtectedPrefix})
 	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -203,9 +454,21 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 		Allowed:    false,
 		Rule:       "golden-rule",
 		Reason:     fmt.Sprintf("protected files modified or deleted: %s", strings.Join(violations, ", ")),
-		Hint:       "revert changes to protected tests and add new tests under tests/features/ instead",
+		Hint:       "revert modifications/deletions to protected test files; only adding new tests is permitted",
 		Violations: violations,
 	}, nil
+}
+
+func parseProtectedPatterns(raw []string) []string {
+	var patterns []string
+	for _, entry := range raw {
+		for _, part := range strings.Split(entry, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				patterns = append(patterns, trimmed)
+			}
+		}
+	}
+	return patterns
 }
 
 func matchesProtected(file, pattern string) bool {
@@ -276,12 +539,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 
 	if *goldenRule {
-		var prefixes []string
-		for _, p := range strings.Split(*protected, ",") {
-			if trimmed := strings.TrimSpace(p); trimmed != "" {
-				prefixes = append(prefixes, trimmed)
-			}
-		}
+		prefixes := parseProtectedPatterns([]string{*protected})
 		res, err := CheckGoldenRule(ctx, *repoDir, *baseRef, prefixes, time.Duration(*timeoutSec)*time.Second)
 		if err != nil {
 			emitError(stdout, stderr, *asJSON, "golden-rule", err.Error())
@@ -300,7 +558,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		cmdToCheck = extracted
 	}
 
-	res := CheckCommand(cmdToCheck)
+	res := CheckCommandInDir(cmdToCheck, *repoDir)
 	return emitResult(stdout, stderr, *asJSON, res, ExitCodeBlocked)
 }
 
