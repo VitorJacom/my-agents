@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/VitorJacom/my-agents/internal/contract"
 )
 
 // GateStatus represents the deterministic outcome of a Join Point evaluation.
@@ -346,6 +348,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		minCoverage   float64
 		qaFiles       string
 		coderFiles    string
+		contractPath  string
+		repoDir       string
+		baseRef       string
+		hygieneOnly   bool
+		skipHygiene   bool
 		jsonOutput    bool
 	)
 
@@ -358,6 +365,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.Float64Var(&minCoverage, "min-coverage", 85.0, "Cobertura mínima exigida em % (default: 85.0)")
 	fs.StringVar(&qaFiles, "qa-files", "", "Lista separada por vírgulas de arquivos tocados pelo QA")
 	fs.StringVar(&coderFiles, "coder-files", "", "Lista separada por vírgulas de arquivos tocados pelo Coder")
+	fs.StringVar(&contractPath, "contract", "", "Caminho para o contrato JSON da tarefa (target_files, replaces, allowed_naming_exceptions)")
+	fs.StringVar(&repoDir, "repo", ".", "Diretório do repositório/worktree para validação de higiene")
+	fs.StringVar(&baseRef, "base-ref", "", "Ref Git base para diff de higiene (ex: main ou HEAD)")
+	fs.BoolVar(&hygieneOnly, "hygiene-only", false, "Executa apenas as 4 etapas de higiene estática sem rodar a suíte de testes")
+	fs.BoolVar(&skipHygiene, "skip-hygiene", false, "Ignora explicitamente a verificação de higiene estática")
 	fs.BoolVar(&jsonOutput, "json", false, "Emite resultado em formato JSON")
 
 	if err := fs.Parse(args); err != nil {
@@ -378,6 +390,57 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %s\n", msg)
 		}
 		return 1
+	}
+
+	// 0. Static hygiene check (fail-fast before running heavy test suites)
+	runHygiene := hygieneOnly || (!skipHygiene && (strings.TrimSpace(contractPath) != "" || strings.TrimSpace(baseRef) != ""))
+	if runHygiene {
+		var tc contract.TaskContract
+		if strings.TrimSpace(contractPath) != "" {
+			loaded, err := contract.LoadTaskContract(contractPath)
+			if err != nil {
+				if jsonOutput {
+					writeJSON(stdout, errorPayload{Status: "ERROR", Message: err.Error()})
+				} else {
+					fmt.Fprintf(stderr, "❌ [HYGIENE_GATE: ERROR] %v\n", err)
+				}
+				return 1
+			}
+			tc = loaded
+		}
+
+		hygieneReport, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       repoDir,
+			BaseRef:       baseRef,
+			Contract:      tc,
+			StrictOrphans: true,
+		})
+		if err != nil {
+			if jsonOutput {
+				writeJSON(stdout, errorPayload{Status: "ERROR", Message: err.Error()})
+			} else {
+				fmt.Fprintf(stderr, "❌ [HYGIENE_GATE: ERROR] %v\n", err)
+			}
+			return 1
+		}
+
+		if !hygieneReport.Passed {
+			if jsonOutput {
+				writeJSON(stdout, hygieneReport)
+			} else {
+				fmt.Fprint(stderr, FormatHygieneReport(hygieneReport))
+			}
+			return 1
+		}
+
+		if hygieneOnly {
+			if jsonOutput {
+				writeJSON(stdout, hygieneReport)
+			} else {
+				fmt.Fprint(stdout, FormatHygieneReport(hygieneReport))
+			}
+			return 0
+		}
 	}
 
 	// 1. Scope confinement validation (Anti-Fraud)
