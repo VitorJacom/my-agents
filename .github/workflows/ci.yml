@@ -35,6 +35,7 @@ jobs:
       - name: Unit & integration tests with race detector and >= 85% internal coverage
         run: |
           set -euo pipefail
+          go test -race -cover ./...
           go test -race -coverprofile=coverage.out -covermode=atomic ./internal/...
           TOTAL_COV="$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')"
           if [[ -z "$TOTAL_COV" ]]; then

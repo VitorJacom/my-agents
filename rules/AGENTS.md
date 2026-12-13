@@ -14,5 +14,5 @@ Este repositório segue uma separação estrita entre **camada semântica (promp
 
 ## Limites de Escopo
 - **Grounding**: Não invente dependências fora de `go.mod` nem estruturas fora de `PROJECT_CONTEXT.md`.
-- **Neutralidade de Domínio**: Regras de domínio específico (UI/UX, Game Dev, frameworks particulares) não pertencem ao núcleo deste harness.
+- **Neutralidade de Domínio**: Regras de domínio específico (frameworks, stacks ou verticais particulares) não pertencem ao núcleo deste harness.
 - **Anti-Emulação**: Quando um fluxo exigir papéis distintos (`planner`, `system-architect`, `coder`, `qa-engineer`, `gatekeeper`), delegue via subagentes em vez de simular papéis em uma única resposta.
