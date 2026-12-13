@@ -95,7 +95,7 @@ func checkOrphans(
 		if isTestFile(e.Path) || isDocOrConfigFile(e.Path) || isEntrypointFile(e.Path) || entrypoints[e.Path] {
 			continue
 		}
-		if !hasInboundFileConsumer(e.Path, modulePath, activeRaw) {
+		if !hasInboundFileConsumer(e.Path, modulePath, activeRaw, activeSources) {
 			violations = append(violations, HygieneViolation{
 				Code:   ViolationOrphanFile,
 				Target: e.Path,
@@ -172,22 +172,44 @@ func checkOrphans(
 	return violations
 }
 
-func hasInboundFileConsumer(relPath, modulePath string, activeRaw map[string]string) bool {
+func hasInboundFileConsumer(relPath, modulePath string, activeRaw, activeSources map[string]string) bool {
 	if strings.HasSuffix(relPath, ".go") {
 		pkgDir := path.Dir(relPath)
 		importKey := pkgDir
 		if modulePath != "" && pkgDir != "." {
 			importKey = modulePath + "/" + pkgDir
 		}
+
+		raw := activeRaw[relPath]
+		decls := extractGoExportedSymbols(relPath, raw)
+		symbolRegexes := make([]*regexp.Regexp, 0, len(decls))
+		for _, d := range decls {
+			symbolRegexes = append(symbolRegexes, regexp.MustCompile(`\b`+regexp.QuoteMeta(d.Name)+`\b`))
+		}
+
 		for other, content := range activeRaw {
 			if other == relPath {
 				continue
 			}
-			// Same-package Go sibling file referencing symbols or importing the package externally.
-			if path.Dir(other) == pkgDir && strings.HasSuffix(other, ".go") {
-				return true
+			samePkg := path.Dir(other) == pkgDir && strings.HasSuffix(other, ".go")
+			importsPkg := strings.Contains(content, `"`+importKey+`"`)
+			if !samePkg && !importsPkg {
+				continue
 			}
-			if strings.Contains(content, `"`+importKey+`"`) {
+			// A Go file declaring exported symbols is only considered consumed if at least
+			// one exported symbol is actually referenced by another active non-test file.
+			if len(symbolRegexes) > 0 {
+				stripped := activeSources[other]
+				for _, re := range symbolRegexes {
+					if re.MatchString(stripped) {
+						return true
+					}
+				}
+				continue
+			}
+			// When a Go file exports no symbols, only an external package import executing
+			// an init() function counts as a consumer; a same-package sibling alone does not.
+			if importsPkg && !samePkg && hasGoInitFunc(relPath, raw) {
 				return true
 			}
 		}
@@ -201,6 +223,20 @@ func hasInboundFileConsumer(relPath, modulePath string, activeRaw map[string]str
 			continue
 		}
 		if strings.Contains(content, noExt) || (len(base) >= 3 && (strings.Contains(content, "/"+base) || strings.Contains(content, `"`+base+`"`) || strings.Contains(content, `'`+base+`'`) || strings.Contains(content, "import "+base))) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasGoInitFunc(relPath, src string) bool {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, relPath, src, 0)
+	if err != nil {
+		return false
+	}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name != nil && fn.Name.Name == "init" {
 			return true
 		}
 	}
@@ -226,12 +262,25 @@ func extractGoExportedSymbols(relPath, src string) []symbolDecl {
 			}
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
-				if ts, ok := spec.(*ast.TypeSpec); ok && ts.Name != nil && ts.Name.IsExported() {
-					decls = append(decls, symbolDecl{
-						Name: ts.Name.Name,
-						File: relPath,
-						Line: fset.Position(ts.Name.Pos()).Line,
-					})
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if s.Name != nil && s.Name.IsExported() {
+						decls = append(decls, symbolDecl{
+							Name: s.Name.Name,
+							File: relPath,
+							Line: fset.Position(s.Name.Pos()).Line,
+						})
+					}
+				case *ast.ValueSpec:
+					for _, ident := range s.Names {
+						if ident != nil && ident.IsExported() {
+							decls = append(decls, symbolDecl{
+								Name: ident.Name,
+								File: relPath,
+								Line: fset.Position(ident.Pos()).Line,
+							})
+						}
+					}
 				}
 			}
 		}

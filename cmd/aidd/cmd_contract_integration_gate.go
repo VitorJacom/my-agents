@@ -15,6 +15,12 @@ func init() {
 		Usage:   "aidd contract-integration-gate [flags]",
 		Run:     runContractIntegrationGate,
 	})
+	cli.MustRegister(cli.Command{
+		Name:    "gate",
+		Summary: "Alias for contract-integration-gate",
+		Usage:   "aidd gate [flags]",
+		Run:     runContractIntegrationGate,
+	})
 }
 
 func runContractIntegrationGate(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {

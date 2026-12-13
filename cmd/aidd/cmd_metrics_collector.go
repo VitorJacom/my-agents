@@ -15,6 +15,12 @@ func init() {
 		Usage:   "aidd metrics-collector --agents '<json>' [--issue <num>] [--markdown] [--brain-dir <path>]",
 		Run:     runMetricsCollector,
 	})
+	cli.MustRegister(cli.Command{
+		Name:    "metrics",
+		Summary: "Alias for metrics-collector",
+		Usage:   "aidd metrics --agents '<json>' [--issue <num>] [--markdown] [--brain-dir <path>]",
+		Run:     runMetricsCollector,
+	})
 }
 
 func runMetricsCollector(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {

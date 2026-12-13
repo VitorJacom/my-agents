@@ -15,6 +15,12 @@ func init() {
 		Usage:   "aidd validate-interface-contract [file|-]",
 		Run:     runValidateInterfaceContract,
 	})
+	cli.MustRegister(cli.Command{
+		Name:    "contract",
+		Summary: "Alias for validate-interface-contract",
+		Usage:   "aidd contract [file|-]",
+		Run:     runValidateInterfaceContract,
+	})
 }
 
 func runValidateInterfaceContract(_ context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
