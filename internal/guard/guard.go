@@ -165,8 +165,8 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 			if file == "" {
 				continue
 			}
-			for _, prefix := range protectedPrefixes {
-				if strings.HasPrefix(file, prefix) {
+			for _, pattern := range protectedPrefixes {
+				if matchesProtected(file, pattern) {
 					seen[file] = struct{}{}
 				}
 			}
@@ -206,6 +206,33 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 		Hint:       "revert changes to protected tests and add new tests under tests/features/ instead",
 		Violations: violations,
 	}, nil
+}
+
+func matchesProtected(file, pattern string) bool {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return false
+	}
+	// Support recursive glob pattern like "internal/**/*_test.go".
+	if strings.Contains(p, "**") {
+		parts := strings.SplitN(p, "**", 2)
+		prefix := parts[0]
+		suffix := strings.TrimPrefix(parts[1], "/")
+		if prefix != "" && !strings.HasPrefix(file, prefix) {
+			return false
+		}
+		if suffix == "" {
+			return true
+		}
+		if strings.HasPrefix(suffix, "*") {
+			return strings.HasSuffix(file, strings.TrimPrefix(suffix, "*"))
+		}
+		return strings.HasSuffix(file, suffix)
+	}
+	if strings.HasPrefix(p, "*") {
+		return strings.HasSuffix(file, strings.TrimPrefix(p, "*"))
+	}
+	return strings.HasPrefix(file, p)
 }
 
 func runGit(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {

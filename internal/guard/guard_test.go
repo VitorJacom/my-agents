@@ -235,6 +235,18 @@ func TestCheckGoldenRule(t *testing.T) {
 			t.Fatal("expected error for invalid baseRef")
 		}
 	})
+
+	t.Run("recursive glob pattern protects internal tests", func(t *testing.T) {
+		if !matchesProtected("internal/guard/guard_test.go", "internal/**/*_test.go") {
+			t.Fatal("expected internal/guard/guard_test.go to match internal/**/*_test.go")
+		}
+		if matchesProtected("internal/guard/guard.go", "internal/**/*_test.go") {
+			t.Fatal("expected production file not to match *_test.go glob")
+		}
+		if !matchesProtected("foo_test.go", "*_test.go") {
+			t.Fatal("expected *_test.go suffix match")
+		}
+	})
 }
 
 func TestRunCLI(t *testing.T) {

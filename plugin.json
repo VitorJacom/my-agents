@@ -1,10 +1,10 @@
 {
   "name": "my-agents",
-  "version": "1.0.0",
-  "description": "Padrões corporativos de engenharia, governança, segurança e automações para agentes de IA",
+  "version": "2.0.0",
+  "description": "Deterministic Go engineering harness and minimal AGY plugin surface (guard, sandbox, contract, gate, verify)",
   "author": "Vitor",
   "repository": {
     "type": "git",
-    "url": "https://github.com/vitor/my-agents"
+    "url": "https://github.com/VitorJacom/my-agents"
   }
 }

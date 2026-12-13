@@ -1,0 +1,123 @@
+package ctxloader
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultTimeout is the strict upper bound for git metadata commands.
+	DefaultTimeout = 10 * time.Second
+	// DefaultContextFile is the canonical project context markdown filename.
+	DefaultContextFile = "PROJECT_CONTEXT.md"
+)
+
+// Snapshot holds the static project context and live volatile git state.
+type Snapshot struct {
+	ContextFile string `json:"context_file,omitempty"`
+	ContextBody string `json:"context_body,omitempty"`
+	Branch      string `json:"branch"`
+	LastCommit  string `json:"last_commit"`
+	GitStatus   string `json:"git_status"`
+}
+
+// Collect reads PROJECT_CONTEXT.md (if present) and volatile git metadata from repoDir.
+func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapshot, error) {
+	if strings.TrimSpace(repoDir) == "" {
+		return Snapshot{}, errors.New("ctxloader: repo directory cannot be empty")
+	}
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+
+	snap := Snapshot{
+		Branch:     "unknown",
+		LastCommit: "none",
+		GitStatus:  "clean",
+	}
+
+	ctxPath := filepath.Join(repoDir, DefaultContextFile)
+	if data, err := os.ReadFile(ctxPath); err == nil {
+		snap.ContextFile = DefaultContextFile
+		snap.ContextBody = strings.TrimSpace(string(data))
+	}
+
+	if branch, err := runGit(ctx, repoDir, timeout, "branch", "--show-current"); err == nil && strings.TrimSpace(branch) != "" {
+		snap.Branch = strings.TrimSpace(branch)
+	}
+	if commit, err := runGit(ctx, repoDir, timeout, "log", "-1", "--oneline"); err == nil && strings.TrimSpace(commit) != "" {
+		snap.LastCommit = strings.TrimSpace(commit)
+	}
+	if status, err := runGit(ctx, repoDir, timeout, "status", "--short"); err == nil {
+		trimmed := strings.TrimSpace(status)
+		if trimmed != "" {
+			snap.GitStatus = trimmed
+		}
+	}
+
+	return snap, nil
+}
+
+// Render formats the Snapshot into a compact SessionStart text block.
+func Render(snap Snapshot) string {
+	var b strings.Builder
+	if snap.ContextBody != "" {
+		b.WriteString(snap.ContextBody)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("## Live Git State\n")
+	fmt.Fprintf(&b, "- Branch: %s\n", snap.Branch)
+	fmt.Fprintf(&b, "- Last Commit: %s\n", snap.LastCommit)
+	fmt.Fprintf(&b, "- Working Tree: %s\n", snap.GitStatus)
+	return b.String()
+}
+
+func runGit(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
+	tctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(tctx, "git", args...)
+	cmd.Dir = dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	return stdout.String(), nil
+}
+
+// RunCLI executes the `aidd context` subcommand for SessionStart hooks.
+func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("context", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repoDir := fs.String("repo", ".", "Repository directory")
+	timeoutSec := fs.Int("timeout", int(DefaultTimeout.Seconds()), "Git timeout in seconds")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	snap, err := Collect(ctx, *repoDir, time.Duration(*timeoutSec)*time.Second)
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [context]: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		_ = json.NewEncoder(stdout).Encode(snap)
+		return 0
+	}
+	fmt.Fprint(stdout, Render(snap))
+	return 0
+}

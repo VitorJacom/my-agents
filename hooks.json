@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./scripts/hooks/safety-guard.sh"
+            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard; elif command -v aidd >/dev/null 2>&1; then exec aidd guard; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard; else echo \"FAIL [guard]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           }
         ]
       }
@@ -18,7 +18,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "./scripts/hooks/session-start-context.sh"
+        "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context; elif command -v aidd >/dev/null 2>&1; then exec aidd context; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd context; else echo \"FAIL [context]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
       }
     ]
   }
