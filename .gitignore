@@ -2,6 +2,7 @@
 node_modules/
 dist/
 build/
+/bin/
 *.log
 
 # Ambiente e Segredos
@@ -10,7 +11,7 @@ build/
 !.env.example
 
 # Sandbox / Ambiente de Testes Isolado
-sandbox/
+/sandbox/
 .worktrees/
 
 # Sistema Operacional e IDEs
