@@ -117,35 +117,55 @@ func Run(ctx context.Context) (Report, error) {
 	}
 	report.Scenarios = append(report.Scenarios, s2)
 
-	// Scenario 3: Invalid Contract & Golden Rule Violation (aidd contract + aidd guard)
+	// Scenario 3: Invalid Contract, Golden Rule & Hygiene Debt Violation (aidd contract + aidd guard + aidd gate)
 	s3Start := time.Now()
 	badContract := contract.ValidateInterfaceContract(invalidContractSample)
 	protectedFile := filepath.Join(wtA.Path, "internal", "demo", "demo_test.go")
 	_ = os.WriteFile(protectedFile, []byte("package demo // tampered by agent\n"), 0o644)
 	goldenFail, goldenErr := guard.CheckGoldenRule(ctx, wtA.Path, "main", []string{"internal/**/*_test.go"}, 15*time.Second)
+
+	// Inject a lazy _v2 orphan file to prove hygiene gate catches FORBIDDEN_SUFFIX + ORPHAN_FILE.
+	orphanDir := filepath.Join(wtA.Path, "internal", "orphan")
+	_ = os.MkdirAll(orphanDir, 0o755)
+	_ = os.WriteFile(filepath.Join(orphanDir, "service_v2.go"), []byte("package orphan\n\nfunc DeadV2() {}\n"), 0o644)
+	hygieneFail, hygieneErr := gate.CheckHygiene(ctx, gate.HygieneRequest{
+		RepoDir:       wtA.Path,
+		BaseRef:       "main",
+		StrictOrphans: true,
+	})
 	s3 := ScenarioResult{
 		ID:         3,
-		Name:       "Contract & Golden Rule Violation (deterministic FAIL)",
+		Name:       "Contract, Golden Rule & Hygiene Violation (deterministic FAIL)",
 		DurationMs: time.Since(s3Start).Milliseconds(),
 	}
-	if !badContract.Valid && goldenErr == nil && !goldenFail.Allowed && len(goldenFail.Violations) == 1 {
+	if !badContract.Valid && goldenErr == nil && !goldenFail.Allowed && len(goldenFail.Violations) == 1 &&
+		hygieneErr == nil && !hygieneFail.Passed && len(hygieneFail.Violations) >= 2 {
 		s3.Passed = true
-		s3.Detail = fmt.Sprintf("rejected invalid contract (%d errors) and blocked tampering of %s", len(badContract.Errors), goldenFail.Violations[0])
+		s3.Detail = fmt.Sprintf("rejected invalid contract (%d errors), blocked tampering of %s, and caught %d hygiene violations (FORBIDDEN_SUFFIX/ORPHAN)",
+			len(badContract.Errors), goldenFail.Violations[0], len(hygieneFail.Violations))
 	} else {
 		s3.Passed = false
-		s3.Detail = fmt.Sprintf("expected contract+golden-rule rejection (contractValid=%v, goldenErr=%v, goldenRes=%+v)", badContract.Valid, goldenErr, goldenFail)
+		s3.Detail = fmt.Sprintf("expected contract+golden-rule+hygiene rejection (contractValid=%v, goldenErr=%v, hygienePassed=%v, hygieneErr=%v)",
+			badContract.Valid, goldenErr, hygieneFail.Passed, hygieneErr)
 		report.Passed = false
 	}
 	report.Scenarios = append(report.Scenarios, s3)
 
 	// Scenario 4: Compliance, Integration Gate & Cleanup (aidd contract + aidd guard + aidd gate + aidd sandbox)
 	s4Start := time.Now()
-	// Revert tampered protected test and apply valid production edit.
+	// Revert tampered protected test, remove orphan _v2 file, and apply valid production edit.
+	_ = os.RemoveAll(orphanDir)
+	_ = os.Remove(filepath.Join(wtA.Path, "isolated_a.txt"))
 	_ = runGit(ctx, wtA.Path, "checkout", "--", "internal/demo/demo_test.go")
-	_ = os.WriteFile(filepath.Join(wtA.Path, "internal", "demo", "demo.go"), []byte("package demo\nfunc Add(a, b int) int { return a + b }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wtA.Path, "internal", "demo", "demo.go"), []byte("package demo\nfunc add(a, b int) int { return a + b }\n"), 0o644)
 
 	goodContract := contract.ValidateInterfaceContract(validContractSample)
 	goldenPass, goldenPassErr := guard.CheckGoldenRule(ctx, wtA.Path, "main", []string{"internal/**/*_test.go"}, 15*time.Second)
+	hygienePass, hygienePassErr := gate.CheckHygiene(ctx, gate.HygieneRequest{
+		RepoDir:       wtA.Path,
+		BaseRef:       "main",
+		StrictOrphans: true,
+	})
 	cov := 95.0
 	gateVerdict, gateErr := gate.EvaluateJoinPoint(gate.EvaluationInput{
 		TestExitCode:  0,
@@ -164,14 +184,15 @@ func Run(ctx context.Context) (Report, error) {
 		DurationMs: time.Since(s4Start).Milliseconds(),
 	}
 	if goodContract.Valid && goldenPassErr == nil && goldenPass.Allowed &&
+		hygienePassErr == nil && hygienePass.Passed &&
 		gateErr == nil && gateVerdict.Status == gate.StatusApproved &&
 		cleanA == nil && cleanB == nil && len(remaining) == 0 {
 		s4.Passed = true
-		s4.Detail = fmt.Sprintf("contract valid, golden-rule clean, gate=%s (cov=%.1f%%), 2 worktrees cleaned", gateVerdict.Status, cov)
+		s4.Detail = fmt.Sprintf("contract valid, golden-rule clean, hygiene clean, gate=%s (cov=%.1f%%), 2 worktrees cleaned", gateVerdict.Status, cov)
 	} else {
 		s4.Passed = false
-		s4.Detail = fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, gate=%s/%v, clean=%v/%v, rem=%d)",
-			goodContract.Valid, goldenPass.Allowed, goldenPassErr, gateVerdict.Status, gateErr, cleanA, cleanB, len(remaining))
+		s4.Detail = fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, hygiene=%v/%v, gate=%s/%v, clean=%v/%v, rem=%d)",
+			goodContract.Valid, goldenPass.Allowed, goldenPassErr, hygienePass.Passed, hygienePassErr, gateVerdict.Status, gateErr, cleanA, cleanB, len(remaining))
 		report.Passed = false
 	}
 	report.Scenarios = append(report.Scenarios, s4)
