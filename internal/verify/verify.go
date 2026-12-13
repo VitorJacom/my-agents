@@ -10,14 +10,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/contract"
 	"github.com/VitorJacom/my-agents/internal/gate"
 	"github.com/VitorJacom/my-agents/internal/guard"
+	"github.com/VitorJacom/my-agents/internal/metrics"
 	"github.com/VitorJacom/my-agents/internal/sandbox"
 )
+
+var goTestCoverageRe = regexp.MustCompile(`coverage:\s+([0-9]+(?:\.[0-9]+)?)%\s+of\s+statements`)
 
 // ScenarioResult records the deterministic outcome of one harness verification scenario.
 type ScenarioResult struct {
@@ -30,9 +35,10 @@ type ScenarioResult struct {
 
 // Report aggregates all 4 end-to-end harness verification scenarios and total runtime.
 type Report struct {
-	Passed          bool             `json:"passed"`
-	TotalDurationMs int64            `json:"total_duration_ms"`
-	Scenarios       []ScenarioResult `json:"scenarios"`
+	Passed          bool                   `json:"passed"`
+	TotalDurationMs int64                  `json:"total_duration_ms"`
+	Scenarios       []ScenarioResult       `json:"scenarios"`
+	Metrics         *metrics.MetricsReport `json:"metrics,omitempty"`
 }
 
 const invalidContractSample = `# Plan
@@ -71,51 +77,33 @@ func Run(ctx context.Context) (Report, error) {
 	s1Start := time.Now()
 	wtA, errA := mgr.Create(ctx, "task-a", "main")
 	wtB, errB := mgr.Create(ctx, "task-b", "main")
-	s1 := ScenarioResult{
-		ID:         1,
-		Name:       "Sandbox Isolation (concurrent worktrees)",
-		DurationMs: time.Since(s1Start).Milliseconds(),
-	}
-	if errA != nil || errB != nil || wtA.Path == wtB.Path {
-		s1.Passed = false
-		s1.Detail = fmt.Sprintf("sandbox creation failed: errA=%v errB=%v", errA, errB)
-		report.Passed = false
-	} else {
+	s1Passed := false
+	s1Detail := fmt.Sprintf("sandbox creation failed: errA=%v errB=%v", errA, errB)
+	if errA == nil && errB == nil && wtA.Path != wtB.Path {
 		// Prove isolated write in task-a does not leak into task-b or main.
 		marker := filepath.Join(wtA.Path, "isolated_a.txt")
 		_ = os.WriteFile(marker, []byte("from task-a\n"), 0o644)
 		_, leakB := os.Stat(filepath.Join(wtB.Path, "isolated_a.txt"))
 		_, leakMain := os.Stat(filepath.Join(tmpRepo, "isolated_a.txt"))
-		if os.IsNotExist(leakB) && os.IsNotExist(leakMain) {
-			s1.Passed = true
-			s1.Detail = fmt.Sprintf("created isolated worktrees %s and %s without state collision", wtA.Branch, wtB.Branch)
-		} else {
-			s1.Passed = false
-			s1.Detail = "state leaked across worktrees or main"
-			report.Passed = false
-		}
+		s1Passed = os.IsNotExist(leakB) && os.IsNotExist(leakMain)
+		s1Detail = scenarioDetail(s1Passed,
+			fmt.Sprintf("created isolated worktrees %s and %s without state collision", wtA.Branch, wtB.Branch),
+			"state leaked across worktrees or main",
+		)
 	}
-	report.Scenarios = append(report.Scenarios, s1)
+	appendScenario(&report, 1, "Sandbox Isolation (concurrent worktrees)", s1Start, s1Passed, s1Detail)
 
 	// Scenario 2: PreToolUse Guardrail Block (aidd guard)
 	s2Start := time.Now()
 	hookJSON := strings.NewReader(`{"CommandLine":"git push --force origin main"}`)
 	extracted, extErr := guard.ExtractCommandFromHookJSON(hookJSON)
 	guardRes := guard.CheckCommand(extracted)
-	s2 := ScenarioResult{
-		ID:         2,
-		Name:       "PreToolUse Guardrail (destructive command block)",
-		DurationMs: time.Since(s2Start).Milliseconds(),
-	}
-	if extErr == nil && !guardRes.Allowed {
-		s2.Passed = true
-		s2.Detail = fmt.Sprintf("blocked %q under rule [%s]", extracted, guardRes.Rule)
-	} else {
-		s2.Passed = false
-		s2.Detail = fmt.Sprintf("expected destructive command to be blocked (extErr=%v, res=%+v)", extErr, guardRes)
-		report.Passed = false
-	}
-	report.Scenarios = append(report.Scenarios, s2)
+	s2Passed := extErr == nil && !guardRes.Allowed
+	appendScenario(&report, 2, "PreToolUse Guardrail (destructive command block)", s2Start, s2Passed,
+		scenarioDetail(s2Passed,
+			fmt.Sprintf("blocked %q under rule [%s]", extracted, guardRes.Rule),
+			fmt.Sprintf("expected destructive command to be blocked (extErr=%v, res=%+v)", extErr, guardRes),
+		))
 
 	// Scenario 3: Invalid Contract, Golden Rule & Hygiene Debt Violation (aidd contract + aidd guard + aidd gate)
 	s3Start := time.Now()
@@ -133,31 +121,27 @@ func Run(ctx context.Context) (Report, error) {
 		BaseRef:       "main",
 		StrictOrphans: true,
 	})
-	s3 := ScenarioResult{
-		ID:         3,
-		Name:       "Contract, Golden Rule & Hygiene Violation (deterministic FAIL)",
-		DurationMs: time.Since(s3Start).Milliseconds(),
+	s3Passed := !badContract.Valid && goldenErr == nil && !goldenFail.Allowed && len(goldenFail.Violations) == 1 &&
+		hygieneErr == nil && !hygieneFail.Passed && len(hygieneFail.Violations) >= 2
+	violatedFile := ""
+	if len(goldenFail.Violations) > 0 {
+		violatedFile = goldenFail.Violations[0]
 	}
-	if !badContract.Valid && goldenErr == nil && !goldenFail.Allowed && len(goldenFail.Violations) == 1 &&
-		hygieneErr == nil && !hygieneFail.Passed && len(hygieneFail.Violations) >= 2 {
-		s3.Passed = true
-		s3.Detail = fmt.Sprintf("rejected invalid contract (%d errors), blocked tampering of %s, and caught %d hygiene violations (FORBIDDEN_SUFFIX/ORPHAN)",
-			len(badContract.Errors), goldenFail.Violations[0], len(hygieneFail.Violations))
-	} else {
-		s3.Passed = false
-		s3.Detail = fmt.Sprintf("expected contract+golden-rule+hygiene rejection (contractValid=%v, goldenErr=%v, hygienePassed=%v, hygieneErr=%v)",
-			badContract.Valid, goldenErr, hygieneFail.Passed, hygieneErr)
-		report.Passed = false
-	}
-	report.Scenarios = append(report.Scenarios, s3)
+	appendScenario(&report, 3, "Contract, Golden Rule & Hygiene Violation (deterministic FAIL)", s3Start, s3Passed,
+		scenarioDetail(s3Passed,
+			fmt.Sprintf("rejected invalid contract (%d errors), blocked tampering of %s, and caught %d hygiene violations (FORBIDDEN_SUFFIX/ORPHAN)",
+				len(badContract.Errors), violatedFile, len(hygieneFail.Violations)),
+			fmt.Sprintf("expected contract+golden-rule+hygiene rejection (contractValid=%v, goldenErr=%v, hygienePassed=%v, hygieneErr=%v)",
+				badContract.Valid, goldenErr, hygieneFail.Passed, hygieneErr),
+		))
 
-	// Scenario 4: Compliance, Integration Gate & Cleanup (aidd contract + aidd guard + aidd gate + aidd sandbox)
+	// Scenario 4: Compliance, Integration Gate, Real Telemetry & Cleanup (aidd contract + guard + gate + metrics + sandbox)
 	s4Start := time.Now()
 	// Revert tampered protected test, remove orphan _v2 file, and apply valid production edit.
 	_ = os.RemoveAll(orphanDir)
 	_ = os.Remove(filepath.Join(wtA.Path, "isolated_a.txt"))
 	_ = runGit(ctx, wtA.Path, "checkout", "--", "internal/demo/demo_test.go")
-	_ = os.WriteFile(filepath.Join(wtA.Path, "internal", "demo", "demo.go"), []byte("package demo\nfunc add(a, b int) int { return a + b }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wtA.Path, "internal", "demo", "demo.go"), []byte("package demo\n\nfunc add(a, b int) int { return a + b }\n"), 0o644)
 
 	goodContract := contract.ValidateInterfaceContract(validContractSample)
 	goldenPass, goldenPassErr := guard.CheckGoldenRule(ctx, wtA.Path, "main", []string{"internal/**/*_test.go"}, 15*time.Second)
@@ -166,59 +150,155 @@ func Run(ctx context.Context) (Report, error) {
 		BaseRef:       "main",
 		StrictOrphans: true,
 	})
-	cov := 95.0
+	testExitCode, cov, testErr := runGoTestCoverage(ctx, wtA.Path)
 	gateVerdict, gateErr := gate.EvaluateJoinPoint(gate.EvaluationInput{
-		TestExitCode:  0,
+		TestExitCode:  testExitCode,
 		Iteration:     1,
 		MaxIterations: 3,
 		Coverage:      &cov,
 		MinCoverage:   85.0,
 	})
+	metricsReport, metricsMD, metricsErr := collectVerifyTelemetry(tmpRepo, started)
+	if metricsErr == nil {
+		report.Metrics = &metricsReport
+	}
 	cleanA := mgr.Clean(ctx, "task-a", true)
 	cleanB := mgr.Clean(ctx, "task-b", true)
 	remaining, _ := mgr.List(ctx)
 
-	s4 := ScenarioResult{
-		ID:         4,
-		Name:       "Compliance, Integration Gate & Sandbox Cleanup (PASS)",
-		DurationMs: time.Since(s4Start).Milliseconds(),
-	}
-	if goodContract.Valid && goldenPassErr == nil && goldenPass.Allowed &&
+	telemetryOK := metricsErr == nil && len(metricsReport.Agents) == 1 && metricsReport.Totals.TotalTokens > 0 && strings.Contains(metricsMD, "TOTAL")
+	s4Passed := goodContract.Valid && goldenPassErr == nil && goldenPass.Allowed &&
 		hygienePassErr == nil && hygienePass.Passed &&
-		gateErr == nil && gateVerdict.Status == gate.StatusApproved &&
-		cleanA == nil && cleanB == nil && len(remaining) == 0 {
-		s4.Passed = true
-		s4.Detail = fmt.Sprintf("contract valid, golden-rule clean, hygiene clean, gate=%s (cov=%.1f%%), 2 worktrees cleaned", gateVerdict.Status, cov)
-	} else {
-		s4.Passed = false
-		s4.Detail = fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, hygiene=%v/%v, gate=%s/%v, clean=%v/%v, rem=%d)",
-			goodContract.Valid, goldenPass.Allowed, goldenPassErr, hygienePass.Passed, hygienePassErr, gateVerdict.Status, gateErr, cleanA, cleanB, len(remaining))
-		report.Passed = false
-	}
-	report.Scenarios = append(report.Scenarios, s4)
+		testErr == nil && gateErr == nil && gateVerdict.Status == gate.StatusApproved &&
+		telemetryOK &&
+		cleanA == nil && cleanB == nil && len(remaining) == 0
+	appendScenario(&report, 4, "Compliance, Integration Gate, Telemetry & Sandbox Cleanup (PASS)", s4Start, s4Passed,
+		scenarioDetail(s4Passed,
+			fmt.Sprintf("contract valid, golden-rule clean, hygiene clean, gate=%s (real cov=%.1f%%), telemetry=%d tokens, 2 worktrees cleaned",
+				gateVerdict.Status, cov, metricsReport.Totals.TotalTokens),
+			fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, hygiene=%v/%v, test=%d/%v, gate=%s/%v, telemetry=%v/%v, clean=%v/%v, rem=%d)",
+				goodContract.Valid, goldenPass.Allowed, goldenPassErr, hygienePass.Passed, hygienePassErr, testExitCode, testErr, gateVerdict.Status, gateErr, telemetryOK, metricsErr, cleanA, cleanB, len(remaining)),
+		))
 
 	report.TotalDurationMs = time.Since(started).Milliseconds()
 	return report, nil
+}
+
+func appendScenario(report *Report, id int, name string, started time.Time, passed bool, detail string) {
+	if !passed {
+		report.Passed = false
+	}
+	report.Scenarios = append(report.Scenarios, ScenarioResult{
+		ID:         id,
+		Name:       name,
+		Passed:     passed,
+		DurationMs: time.Since(started).Milliseconds(),
+		Detail:     detail,
+	})
+}
+
+func scenarioDetail(passed bool, passDetail, failDetail string) string {
+	if passed {
+		return passDetail
+	}
+	return failDetail
 }
 
 func initDemoGitRepo(ctx context.Context, dir string) error {
 	if err := runGit(ctx, dir, "init", "-b", "main"); err != nil {
 		return err
 	}
-	demoDir := filepath.Join(dir, "internal", "demo")
-	if err := os.MkdirAll(demoDir, 0o755); err != nil {
-		return err
+	seedFiles := []struct {
+		rel     string
+		content string
+	}{
+		{
+			rel:     "go.mod",
+			content: "module demo\n\ngo 1.22\n",
+		},
+		{
+			rel:     filepath.Join("internal", "demo", "demo.go"),
+			content: "package demo\n\nfunc add(a, b int) int { return 0 }\n",
+		},
+		{
+			rel:     filepath.Join("internal", "demo", "demo_test.go"),
+			content: "package demo\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif got := add(2, 3); got != 5 {\n\t\tt.Fatalf(\"add(2, 3) = %d, want 5\", got)\n\t}\n}\n",
+		},
 	}
-	if err := os.WriteFile(filepath.Join(demoDir, "demo.go"), []byte("package demo\n"), 0o644); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(demoDir, "demo_test.go"), []byte("package demo\n"), 0o644); err != nil {
-		return err
+	for _, f := range seedFiles {
+		full := filepath.Join(dir, f.rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(full, []byte(f.content), 0o644); err != nil {
+			return err
+		}
 	}
 	if err := runGit(ctx, dir, "add", "."); err != nil {
 		return err
 	}
 	return runGit(ctx, dir, "commit", "-m", "chore: seed verify workspace")
+}
+
+func runGoTestCoverage(ctx context.Context, dir string) (int, float64, error) {
+	tctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(tctx, "go", "test", "-cover", "./internal/demo")
+	cmd.Dir = dir
+	out, runErr := cmd.CombinedOutput()
+	exitCode := 0
+	if runErr != nil {
+		var ee *exec.ExitError
+		if asErr, ok := runErr.(*exec.ExitError); ok {
+			ee = asErr
+			exitCode = ee.ExitCode()
+		} else {
+			return 1, 0, fmt.Errorf("go test failed: %w", runErr)
+		}
+	}
+	cov, parseErr := parseGoTestCoverage(string(out))
+	if parseErr != nil {
+		return exitCode, 0, parseErr
+	}
+	return exitCode, cov, nil
+}
+
+func parseGoTestCoverage(output string) (float64, error) {
+	m := goTestCoverageRe.FindStringSubmatch(output)
+	if len(m) < 2 {
+		return 0, fmt.Errorf("coverage percentage not found in go test output: %s", strings.TrimSpace(output))
+	}
+	return strconv.ParseFloat(m[1], 64)
+}
+
+func collectVerifyTelemetry(tmpRepo string, started time.Time) (metrics.MetricsReport, string, error) {
+	brainDir := filepath.Join(tmpRepo, ".aidd-brain")
+	logDir := filepath.Join(brainDir, "verify-run", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return metrics.MetricsReport{}, "", err
+	}
+
+	ended := time.Now()
+	if !ended.After(started) {
+		ended = started.Add(10 * time.Millisecond)
+	}
+	transcript := fmt.Sprintf(
+		"{\"created_at\":%q,\"input_tokens\":120,\"output_tokens\":45,\"cache_read_tokens\":30}\n{\"created_at\":%q,\"input_tokens\":80,\"output_tokens\":35,\"cache_read_tokens\":20}\n",
+		started.UTC().Format(time.RFC3339Nano),
+		ended.UTC().Format(time.RFC3339Nano),
+	)
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(transcript), 0o644); err != nil {
+		return metrics.MetricsReport{}, "", err
+	}
+
+	entries, err := metrics.ParseAgentsJSON(`{"Verify":"verify-run"}`)
+	if err != nil {
+		return metrics.MetricsReport{}, "", err
+	}
+	report := metrics.CollectMetrics(entries, brainDir, "verify")
+	md := metrics.RenderMarkdown(report)
+	return report, md, nil
 }
 
 func runGit(ctx context.Context, dir string, args ...string) error {
@@ -256,7 +336,11 @@ func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.W
 		return 1
 	}
 
-	if *asJSON {
+	return formatReport(stdout, report, *asJSON)
+}
+
+func formatReport(stdout io.Writer, report Report, asJSON bool) int {
+	if asJSON {
 		_ = json.NewEncoder(stdout).Encode(report)
 		if report.Passed {
 			return 0

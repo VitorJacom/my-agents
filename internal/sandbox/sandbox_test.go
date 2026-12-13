@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func initTempRepo(t *testing.T) string {
@@ -271,5 +272,115 @@ func TestManagerEmptyRepoAndDefaults(t *testing.T) {
 	mgr := &Manager{RepoDir: emptyRepo}
 	if _, err := mgr.Create(ctx, "x", ""); err == nil {
 		t.Fatal("expected error creating sandbox in repo without commits")
+	}
+	// Default worktreesDir() resolution when WorktreesDir is unset.
+	items, err := mgr.List(ctx)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("expected empty list for default WorktreesDir, got (%+v, %v)", items, err)
+	}
+}
+
+func TestManagerListEdgeCasesAndDetached(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTempRepo(t)
+	mgr := NewManager(repo)
+
+	wtB, err := mgr.Create(ctx, "zeta", "main")
+	if err != nil {
+		t.Fatalf("Create zeta failed: %v", err)
+	}
+	wtA, err := mgr.Create(ctx, "alpha", "main")
+	if err != nil {
+		t.Fatalf("Create alpha failed: %v", err)
+	}
+
+	// Detach HEAD in alpha to exercise detached branch detection in both List and idempotent Create.
+	detach := exec.Command("git", "checkout", "--detach", "HEAD")
+	detach.Dir = wtA.Path
+	if out, err := detach.CombinedOutput(); err != nil {
+		t.Fatalf("git checkout --detach failed: %v\n%s", err, string(out))
+	}
+
+	// Idempotent Create on detached worktree falls back to expected branch name.
+	reused, err := mgr.Create(ctx, "alpha", "main")
+	if err != nil {
+		t.Fatalf("idempotent Create on detached worktree failed: %v", err)
+	}
+	if reused.Branch != "sandbox/alpha" {
+		t.Fatalf("expected fallback branch sandbox/alpha, got %q", reused.Branch)
+	}
+
+	// Place a regular file, a hidden dir, and a non-git stray dir inside .worktrees.
+	if err := os.WriteFile(filepath.Join(mgr.WorktreesDir, "README.tmp"), []byte("ignore\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(mgr.WorktreesDir, ".hidden"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	strayDir := filepath.Join(mgr.WorktreesDir, "mid-stray")
+	if err := os.MkdirAll(strayDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write an invalid .git pointer so git does not walk up to the parent repo.
+	if err := os.WriteFile(filepath.Join(strayDir, ".git"), []byte("gitdir: /nonexistent/worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := mgr.List(ctx)
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected 3 sorted entries (alpha, mid-stray, zeta), got %+v", items)
+	}
+	if items[0].Name != "alpha" || items[0].Branch != "detached" {
+		t.Fatalf("unexpected alpha entry: %+v", items[0])
+	}
+	if items[1].Name != "mid-stray" || items[1].Branch != "detached" {
+		t.Fatalf("unexpected mid-stray entry: %+v", items[1])
+	}
+	if items[2].Name != "zeta" || items[2].Branch != "sandbox/zeta" || items[2].Path != wtB.Path {
+		t.Fatalf("unexpected zeta entry: %+v", items[2])
+	}
+
+	// Clean on stray non-git dir exercises os.RemoveAll fallback when git worktree remove fails.
+	if err := mgr.Clean(ctx, "mid-stray", false); err != nil {
+		t.Fatalf("Clean stray dir failed: %v", err)
+	}
+	if _, err := os.Stat(strayDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stray dir to be removed, stat err=%v", err)
+	}
+}
+
+func TestManagerWorktreesDirFileErrorAndTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTempRepo(t)
+
+	// Block .worktrees with a regular file so MkdirAll and ReadDir fail deterministically.
+	blocker := filepath.Join(repo, DefaultWorktreesSubdir)
+	if err := os.WriteFile(blocker, []byte("not a dir\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager(repo)
+	if _, err := mgr.Create(ctx, "blocked", "main"); err == nil {
+		t.Fatal("expected Create to fail when .worktrees is a regular file")
+	}
+	if _, err := mgr.List(ctx); err == nil {
+		t.Fatal("expected List to fail when .worktrees is a regular file")
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := RunCLI(ctx, []string{"list", "--repo", repo}, nil, &out, &errBuf); code != 1 {
+		t.Fatalf("expected CLI list exit 1 when .worktrees is a file, got %d", code)
+	}
+
+	// Expired deadline exercises the timeout error path in runGit.
+	expiredCtx, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	if _, err := mgr.runGit(expiredCtx, repo, "status"); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error from runGit, got %v", err)
 	}
 }
