@@ -20,15 +20,15 @@ Saída real medida de `make demo` (`./bin/aidd verify`):
 
 ```text
 === AIDD Harness Verification Loop ===
-[PASS] 1. Sandbox Isolation (concurrent worktrees) (34ms)
+[PASS] 1. Sandbox Isolation (concurrent worktrees) (33ms)
     created isolated worktrees sandbox/task-a and sandbox/task-b without state collision
 [PASS] 2. PreToolUse Guardrail (destructive command block) (0ms)
     blocked "git push --force origin main" under rule [git-force-push]
 [PASS] 3. Contract, Golden Rule & Hygiene Violation (deterministic FAIL) (24ms)
     rejected invalid contract (5 errors), blocked tampering of internal/demo/demo_test.go, and caught 3 hygiene violations (FORBIDDEN_SUFFIX/ORPHAN)
-[PASS] 4. Compliance, Integration Gate & Sandbox Cleanup (PASS) (54ms)
-    contract valid, golden-rule clean, hygiene clean, gate=APPROVED (cov=95.0%), 2 worktrees cleaned
-=== Verdict: PASS (total: 128ms) ===
+[PASS] 4. Compliance, Integration Gate, Telemetry & Sandbox Cleanup (PASS) (349ms)
+    contract valid, golden-rule clean, hygiene clean, gate=APPROVED (real cov=100.0%), telemetry=280 tokens, 2 worktrees cleaned
+=== Verdict: PASS (total: 426ms) ===
 ```
 
 O comando `make demo` (`./bin/aidd verify`) cria um repositório Git temporário isolado, sem rede e sem `gh`, e prova 4 cenários em sequência:
