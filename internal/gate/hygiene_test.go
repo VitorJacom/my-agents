@@ -209,6 +209,129 @@ func TestHygieneStage3_OrphanFilesAndSymbols(t *testing.T) {
 		}
 	})
 
+	t.Run("detects orphan Go file added in same package as existing sibling", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		// Same package as internal/auth/legacy_handler.go, and cmd/api/main.go already imports internal/auth.
+		// Mentioning the symbol only in a comment in the sibling must NOT count as consumption.
+		writeFile(t, dir, "internal/auth/legacy_handler.go", "package auth\n\n// SiblingOrphan is only mentioned in a comment.\nfunc LegacyAuth() string { return \"old\" }\n")
+		writeFile(t, dir, "internal/auth/orphan_sibling.go", "package auth\n\nfunc SiblingOrphan() string { return \"dead\" }\n")
+
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		if !hasViolation(rep, ViolationOrphanFile) {
+			t.Fatalf("expected ORPHAN_FILE for unreferenced same-package Go file, got %+v", rep.Violations)
+		}
+		if !hasViolation(rep, ViolationOrphanSymbol) {
+			t.Fatalf("expected ORPHAN_SYMBOL for SiblingOrphan, got %+v", rep.Violations)
+		}
+	})
+
+	t.Run("passes when same-package Go file exported symbol is referenced by sibling", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		writeFile(t, dir, "internal/auth/defaults.go", "package auth\n\nconst DefaultRealm = \"api\"\n")
+		writeFile(t, dir, "internal/auth/legacy_handler.go", "package auth\n\nfunc LegacyAuth() string { return DefaultRealm }\n")
+
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		if !rep.Passed {
+			t.Fatalf("expected PASS when sibling consumes exported const, got %+v", rep.Violations)
+		}
+	})
+
+	t.Run("detects orphan same-package Go file with only unexported symbols", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		writeFile(t, dir, "internal/auth/unexported_dead.go", "package auth\n\nfunc privateHelper() int { return 1 }\n")
+
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		if !hasViolation(rep, ViolationOrphanFile) {
+			t.Fatalf("expected ORPHAN_FILE for unexported-only Go file, got %+v", rep.Violations)
+		}
+	})
+
+	t.Run("allows Go file with init() when package is blank-imported externally", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		writeFile(t, dir, "internal/driver/register.go", "package driver\n\nfunc init() {}\n")
+		writeFile(t, dir, "cmd/api/main.go", "package main\n\nimport (\n\t\"example.com/demo/internal/auth\"\n\t_ \"example.com/demo/internal/driver\"\n)\n\nfunc main() { _ = auth.LegacyAuth() }\n")
+
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		if !rep.Passed {
+			t.Fatalf("expected PASS for blank-imported init() file, got %+v", rep.Violations)
+		}
+	})
+
+	t.Run("detects unused exported var, const, and type added in modified Go file", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		runGitTest(t, dir, "checkout", "-b", "feat/add-vars-consts")
+		writeFile(t, dir, "internal/auth/legacy_handler.go", `package auth
+
+type UnusedConfig struct {
+	Timeout int
+}
+
+const (
+	UnusedConst = "x"
+	hiddenConst = "y"
+)
+
+var UnusedVar, PublicOutputVar = 1, 2
+
+func LegacyAuth() string { return "old" }
+`)
+		runGitTest(t, dir, "add", ".")
+		runGitTest(t, dir, "commit", "-m", "feat: add exported type, var, const")
+
+		tc := contract.TaskContract{
+			PublicOutputs: []string{"PublicOutputVar"},
+		}
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			Contract:      tc,
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		joined := FormatHygieneReport(rep)
+		for _, expected := range []string{"UnusedConfig", "UnusedConst", "UnusedVar"} {
+			if !strings.Contains(joined, expected) {
+				t.Fatalf("expected ORPHAN_SYMBOL for %q in report:\n%s", expected, joined)
+			}
+		}
+		if strings.Contains(joined, "PublicOutputVar") {
+			t.Fatalf("did not expect violation for declared PublicOutputVar:\n%s", joined)
+		}
+		if strings.Contains(joined, "hiddenConst") {
+			t.Fatalf("did not expect violation for unexported hiddenConst:\n%s", joined)
+		}
+	})
+
 	t.Run("detects orphan non-Go file and generic exported function", func(t *testing.T) {
 		dir := initHygieneRepo(t)
 		writeFile(t, dir, "web/utils/parser.ts", "export function parsePayload(x: string) { return x }\n")
@@ -223,6 +346,105 @@ func TestHygieneStage3_OrphanFilesAndSymbols(t *testing.T) {
 		}
 		if !hasViolation(rep, ViolationOrphanFile) || !hasViolation(rep, ViolationOrphanSymbol) {
 			t.Fatalf("expected ORPHAN_FILE and ORPHAN_SYMBOL for TS file, got %+v", rep.Violations)
+		}
+	})
+
+	t.Run("passes when non-Go file is imported and symbol is consumed", func(t *testing.T) {
+		dir := initHygieneRepo(t)
+		writeFile(t, dir, "web/utils/parser.ts", "export function parsePayload(x: string) { return x }\n")
+		writeFile(t, dir, "web/index.ts", "import { parsePayload } from './utils/parser'\nexport const out = parsePayload('ok')\n")
+
+		rep, err := CheckHygiene(ctx, HygieneRequest{
+			RepoDir:       dir,
+			BaseRef:       "main",
+			StrictOrphans: true,
+		})
+		if err != nil {
+			t.Fatalf("CheckHygiene error: %v", err)
+		}
+		if !rep.Passed {
+			t.Fatalf("expected PASS for consumed TS file, got %+v", rep.Violations)
+		}
+	})
+}
+
+func TestHygieneOrphanHelpers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("extractGoExportedSymbols extracts func, type, var, and const", func(t *testing.T) {
+		src := `package demo
+
+type ExportedType struct{}
+type unexportedType struct{}
+
+const ExportedConst = 1
+const (
+	GroupedConstA = iota
+	groupedConstB
+)
+
+var ExportedVar = "a"
+var (
+	MultiVarA, multiVarB, MultiVarC = 1, 2, 3
+)
+
+func ExportedFunc() {}
+func unexportedFunc() {}
+`
+		decls := extractGoExportedSymbols("demo.go", src)
+		got := make(map[string]bool, len(decls))
+		for _, d := range decls {
+			got[d.Name] = true
+		}
+		for _, want := range []string{"ExportedType", "ExportedConst", "GroupedConstA", "ExportedVar", "MultiVarA", "MultiVarC", "ExportedFunc"} {
+			if !got[want] {
+				t.Fatalf("expected exported symbol %q, got %+v", want, decls)
+			}
+		}
+		for _, unwanted := range []string{"unexportedType", "groupedConstB", "multiVarB", "unexportedFunc"} {
+			if got[unwanted] {
+				t.Fatalf("unexpected unexported symbol %q in %+v", unwanted, decls)
+			}
+		}
+	})
+
+	t.Run("extractGoExportedSymbols and hasGoInitFunc handle invalid Go syntax", func(t *testing.T) {
+		if decls := extractGoExportedSymbols("broken.go", "package {{{"); decls != nil {
+			t.Fatalf("expected nil on syntax error, got %+v", decls)
+		}
+		if hasGoInitFunc("broken.go", "package {{{") {
+			t.Fatal("expected false on syntax error")
+		}
+	})
+
+	t.Run("readGoModulePath handles missing and module-less go.mod", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		if mod := readGoModulePath(emptyDir); mod != "" {
+			t.Fatalf("expected empty module path when go.mod missing, got %q", mod)
+		}
+		writeFile(t, emptyDir, "go.mod", "go 1.22\n")
+		if mod := readGoModulePath(emptyDir); mod != "" {
+			t.Fatalf("expected empty module path when module directive missing, got %q", mod)
+		}
+	})
+
+	t.Run("matchesAnyTarget supports exact, glob, and recursive patterns", func(t *testing.T) {
+		targets := []string{"cmd/aidd/main.go", "internal/gate/**", "internal/cli/**/*.go", "pkg/*.go"}
+		cases := []struct {
+			path string
+			want bool
+		}{
+			{"cmd/aidd/main.go", true},
+			{"internal/gate/sub/deep.go", true},
+			{"internal/cli/sub/registry.go", true},
+			{"internal/cli/sub/notes.txt", false},
+			{"pkg/foo.go", true},
+			{"other/bar.go", false},
+		}
+		for _, tc := range cases {
+			if got := matchesAnyTarget(tc.path, targets); got != tc.want {
+				t.Fatalf("matchesAnyTarget(%q) = %v, want %v", tc.path, got, tc.want)
+			}
 		}
 	})
 }
