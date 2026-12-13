@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -399,9 +400,16 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 	if strings.TrimSpace(repoDir) == "" {
 		return Result{}, fmt.Errorf("%w: repo directory cannot be empty", ErrInvalidInput)
 	}
-	protectedPrefixes = parseProtectedPatterns(protectedPrefixes)
-	if len(protectedPrefixes) == 0 {
-		protectedPrefixes = parseProtectedPatterns([]string{DefaultProtectedPrefix})
+	prefixes, bypassReason, err := resolveGoldenRulePolicy(repoDir, protectedPrefixes)
+	if err != nil {
+		return Result{}, err
+	}
+	if bypassReason != "" {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  bypassReason,
+		}, nil
 	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -433,7 +441,7 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 			if file == "" {
 				continue
 			}
-			for _, pattern := range protectedPrefixes {
+			for _, pattern := range prefixes {
 				if matchesProtected(file, pattern) {
 					seen[file] = struct{}{}
 				}
@@ -489,30 +497,59 @@ func parseProtectedPatterns(raw []string) []string {
 }
 
 func matchesProtected(file, pattern string) bool {
-	p := strings.TrimSpace(pattern)
+	p := filepath.ToSlash(strings.TrimSpace(pattern))
 	if p == "" {
 		return false
 	}
-	// Support recursive glob pattern like "internal/**/*_test.go".
+	f := filepath.ToSlash(strings.TrimSpace(file))
+	// Support recursive glob patterns like "internal/**/*_test.go" or "src/**/test_*.py".
 	if strings.Contains(p, "**") {
 		parts := strings.SplitN(p, "**", 2)
 		prefix := parts[0]
 		suffix := strings.TrimPrefix(parts[1], "/")
-		if prefix != "" && !strings.HasPrefix(file, prefix) {
+		if prefix != "" && !strings.HasPrefix(f, prefix) {
 			return false
 		}
 		if suffix == "" {
 			return true
 		}
-		if strings.HasPrefix(suffix, "*") {
-			return strings.HasSuffix(file, strings.TrimPrefix(suffix, "*"))
+		rest := strings.TrimPrefix(f, prefix)
+		if !strings.Contains(suffix, "/") {
+			if matched, err := path.Match(suffix, path.Base(f)); err == nil && matched {
+				return true
+			}
+		} else {
+			for cur := rest; cur != ""; {
+				if matched, err := path.Match(suffix, cur); err == nil && matched {
+					return true
+				}
+				idx := strings.IndexByte(cur, '/')
+				if idx < 0 {
+					break
+				}
+				cur = cur[idx+1:]
+			}
 		}
-		return strings.HasSuffix(file, suffix)
+		if strings.HasPrefix(suffix, "*") {
+			return strings.HasSuffix(f, strings.TrimPrefix(suffix, "*"))
+		}
+		return strings.HasSuffix(f, suffix)
 	}
-	if strings.HasPrefix(p, "*") {
-		return strings.HasSuffix(file, strings.TrimPrefix(p, "*"))
+	if strings.Contains(p, "*") {
+		if matched, err := path.Match(p, f); err == nil && matched {
+			return true
+		}
+		if !strings.Contains(p, "/") {
+			if matched, err := path.Match(p, path.Base(f)); err == nil && matched {
+				return true
+			}
+		}
+		if strings.HasPrefix(p, "*") && !strings.Contains(p[1:], "*") {
+			return strings.HasSuffix(f, strings.TrimPrefix(p, "*"))
+		}
+		return false
 	}
-	return strings.HasPrefix(file, p)
+	return strings.HasPrefix(f, p)
 }
 
 // CheckProtectedFileEdit verifies that a file-edit operation does not modify
@@ -526,9 +563,16 @@ func CheckProtectedFileEdit(ctx context.Context, repoDir, targetPath string, pro
 	if targetPath == "" {
 		return Result{}, fmt.Errorf("%w: target path cannot be empty", ErrInvalidInput)
 	}
-	protectedPrefixes = parseProtectedPatterns(protectedPrefixes)
-	if len(protectedPrefixes) == 0 {
-		protectedPrefixes = parseProtectedPatterns([]string{DefaultProtectedPrefix})
+	prefixes, bypassReason, err := resolveGoldenRulePolicy(repoDir, protectedPrefixes)
+	if err != nil {
+		return Result{}, err
+	}
+	if bypassReason != "" {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  bypassReason,
+		}, nil
 	}
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -573,7 +617,7 @@ func CheckProtectedFileEdit(ctx context.Context, repoDir, targetPath string, pro
 	}
 
 	matched := false
-	for _, pattern := range protectedPrefixes {
+	for _, pattern := range prefixes {
 		if matchesProtected(relPath, pattern) {
 			matched = true
 			break

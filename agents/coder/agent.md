@@ -25,7 +25,7 @@ Implementar a lógica de produção dentro da worktree isolada designada, respei
 
 ## Comando de Saída (Gate Determinístico)
 ```bash
-aidd guard --golden-rule --repo <worktree> --base main --protected "internal/**/*_test.go"
-go test -race -cover ./...
+aidd guard --golden-rule --repo <worktree> --base main
+<comando-de-teste-da-stack>
 ```
 Se qualquer comando retornar `FAIL`, corrija com base no diagnóstico e re-execute até obter `PASS`.

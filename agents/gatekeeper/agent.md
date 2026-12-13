@@ -28,7 +28,7 @@ Executar os portões determinísticos finais sobre a worktree/branch candidata e
 ## Comandos de Saída (Gates Determinísticos)
 ```bash
 aidd validate-interface-contract <caminho-do-plano.md>
-aidd guard --golden-rule --repo <worktree> --base main --protected "internal/**/*_test.go"
-aidd contract-integration-gate --base-ref main --test-cmd "go test -race -cover ./..." --min-coverage 85
+aidd guard --golden-rule --repo <worktree> --base main
+aidd contract-integration-gate --base-ref main --test-cmd "<comando-de-teste-da-stack>" --min-coverage 85
 ```
 Apenas aprove a integração quando todos os comandos retornarem exit code `0`.

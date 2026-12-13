@@ -103,6 +103,28 @@ agy plugin list
 
 ---
 
+## Configuração por Projeto (`.aidd.json`) & Bypass Controlado
+
+Cada repositório pode customizar os padrões de testes protegidos pela Golden Rule criando um arquivo `.aidd.json` na raiz do projeto:
+
+```json
+{
+  "protected_tests": [
+    "**/*.test.ts",
+    "**/*.spec.ts",
+    "tests/**/test_*.py",
+    "internal/**/*_test.go"
+  ],
+  "disable_golden_rule": false
+}
+```
+
+- `protected_tests`: lista de padrões glob para os testes protegidos da stack do projeto (TypeScript, Python, Go, etc.).
+- `disable_golden_rule`: quando `true`, desativa a checagem da Golden Rule neste repositório.
+- **Bypass explícito para refatorações intencionais de testes**: defina `AIDD_ALLOW_TEST_EDIT=1` no ambiente ao executar edições planejadas de testes (ex.: `AIDD_ALLOW_TEST_EDIT=1 aidd guard --golden-rule --base main`).
+
+---
+
 ## Superfície do Plugin AGY (4 Pontos de Acoplamento)
 
 - `hooks.json` ➔ dispara `aidd guard` (`PreToolUse`) e `aidd context` (`SessionStart`) com política **fail-closed** (`./bin/aidd` ➔ `aidd` ➔ `go run ./cmd/aidd` ➔ erro explícito instruindo `make build`).

@@ -25,6 +25,6 @@ Traduzir o `## Interface Contract` em testes automatizados determinísticos, gar
 
 ## Comando de Saída (Gate Determinístico)
 ```bash
-go test -race -cover ./...
+<comando-de-teste-da-stack>
 ```
 Reporte falhas com reprodução objetiva para o `coder` corrigir até o gate aprovar.

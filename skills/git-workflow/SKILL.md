@@ -24,6 +24,6 @@ Formato: `<type>(<scope>): <imperative description>`
 ## 3. Pré-Commit Determinístico
 Antes de comitar ou abrir PR, garanta:
 ```bash
-aidd guard --golden-rule --base main --protected "internal/**/*_test.go"
-go test -race -cover ./...
+aidd guard --golden-rule --base main
+<comando-de-teste-da-stack>
 ```

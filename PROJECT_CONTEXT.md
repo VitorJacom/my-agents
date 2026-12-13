@@ -3,7 +3,7 @@
 ## Stack & Invariants
 - **Harness CLI (`aidd`)**: Go `>= 1.22` (`go.mod`), **stdlib-only** (zero external runtime dependencies).
 - **Single Source of Truth for Tests**: `go test -race -cover ./...` (minimum `>= 85%` coverage across `internal/`).
-- **Golden Rule**: Protected test files (`internal/**/*_test.go`) must not be tampered with during feature work (`aidd guard --golden-rule`).
+- **Golden Rule**: Protected test files (`internal/**/*_test.go` by default, or customized per project via `.aidd.json`) must not be tampered with during feature work (`aidd guard --golden-rule`); intentional test refactors can use the explicit `AIDD_ALLOW_TEST_EDIT=1` bypass.
 - **Invariant**: Do not add external Go dependencies, bash wrapper duplicates, or domain-specific rules to the harness core.
 
 ## Canonical Directory Structure

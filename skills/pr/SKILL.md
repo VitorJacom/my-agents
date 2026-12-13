@@ -8,9 +8,9 @@ description: Checklist técnico objetivo e auditoria determinística para revis�
 ## 1. Inspeção de Integridade (Obrigatória)
 Antes de aprovar ou abrir um PR, execute os gates locais:
 ```bash
-aidd guard --golden-rule --base main --protected "internal/**/*_test.go"
-go vet ./...
-go test -race -cover ./...
+aidd guard --golden-rule --base main
+<linter/typecheck-da-stack>
+<comando-de-teste-da-stack>
 ```
 
 ## 2. Auditoria Técnica do Diff

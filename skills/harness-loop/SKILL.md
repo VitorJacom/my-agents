@@ -27,10 +27,10 @@ Acione esta skill ao executar qualquer tarefa de engenharia sob o harness `aidd`
 
 4. **Rodar os gates determinísticos e auto-corrigir até `PASS`**
    ```bash
-   aidd guard --golden-rule --repo .worktrees/<task-id> --base main --protected "internal/**/*_test.go"
-   aidd contract-integration-gate --test-cmd "go test -race -cover ./..." --min-coverage 85
+   aidd guard --golden-rule --repo .worktrees/<task-id> --base main
+   aidd contract-integration-gate --base-ref main --test-cmd "<comando-de-teste-da-stack>" --min-coverage 85
    ```
-   Se retornar `FAIL`, leia o diagnóstico no `stderr`, corrija o código e repita o passo 4 até exit code `0`.
+   Os padrões de testes protegidos pela Golden Rule podem ser customizados por projeto via `.aidd.json`. Se retornar `FAIL`, leia o diagnóstico no `stderr`, corrija o código e repita o passo 4 até exit code `0`.
 
 5. **Integrar e limpar sandbox**
    Após merge/commit aprovado, limpe a worktree:
