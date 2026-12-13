@@ -1,0 +1,8 @@
+{
+  "hookEventName": "SessionStart",
+  "cwd": "/workspace/my-agents",
+  "workspacePaths": [
+    "/workspace/my-agents",
+    "/workspace/other"
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "go test -race ./internal/adapter"
+  },
+  "cwd": "/workspace/my-agents",
+  "model": "gpt-5-codex",
+  "turn_id": "turn_safe_001"
+}

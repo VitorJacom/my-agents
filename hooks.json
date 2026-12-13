@@ -7,11 +7,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard; elif command -v aidd >/dev/null 2>&1; then exec aidd guard; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard; else echo \"FAIL [guard]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --runtime agy; else echo \"FAIL [guard]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           },
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           }
         ]
       }
@@ -22,7 +22,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context; elif command -v aidd >/dev/null 2>&1; then exec aidd context; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd context; else echo \"FAIL [context]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+        "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd context --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd context --runtime agy; else echo \"FAIL [context]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
       }
     ]
   }

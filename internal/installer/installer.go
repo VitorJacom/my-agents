@@ -1,0 +1,452 @@
+package installer
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/VitorJacom/my-agents/internal/adapter"
+)
+
+// ErrInvalidInstallOptions is returned when required install options are missing or invalid.
+var ErrInvalidInstallOptions = errors.New("installer: invalid install options")
+
+// InstallOptions configures a runtime asset installation.
+type InstallOptions struct {
+	Runtime    string // "agy" | "codex"
+	SourceDir  string // repository root containing canonical assets
+	TargetDir  string // destination root (e.g. ~/.gemini/config/plugins/my-agents or <project>/.codex)
+	BinaryPath string // optional explicit path to aidd binary
+	DryRun     bool
+}
+
+// InstallReport summarizes files updated and unmanaged fields preserved during installation.
+type InstallReport struct {
+	Runtime         string   `json:"runtime"`
+	TargetDir       string   `json:"target_dir"`
+	UpdatedFiles    []string `json:"updated_files"`
+	PreservedFields []string `json:"preserved_fields,omitempty"`
+}
+
+// Install projects canonical harness assets and merges hooks.json for the selected runtime.
+func Install(opts InstallOptions) (InstallReport, error) {
+	runtime := strings.ToLower(strings.TrimSpace(opts.Runtime))
+	if runtime != "agy" && runtime != "codex" {
+		return InstallReport{}, fmt.Errorf("%w: unsupported runtime %q (expected one of: %s)", ErrInvalidInstallOptions, opts.Runtime, strings.Join(adapter.SupportedRuntimes(), ", "))
+	}
+	if strings.TrimSpace(opts.SourceDir) == "" || strings.TrimSpace(opts.TargetDir) == "" {
+		return InstallReport{}, fmt.Errorf("%w: source and target directories are required", ErrInvalidInstallOptions)
+	}
+
+	sourceDir := filepath.Clean(opts.SourceDir)
+	targetDir := filepath.Clean(opts.TargetDir)
+
+	info, err := os.Stat(sourceDir)
+	if err != nil {
+		return InstallReport{}, fmt.Errorf("%w: source directory %q: %v", ErrInvalidInstallOptions, sourceDir, err)
+	}
+	if !info.IsDir() {
+		return InstallReport{}, fmt.Errorf("%w: source path %q is not a directory", ErrInvalidInstallOptions, sourceDir)
+	}
+
+	report := InstallReport{
+		Runtime:      runtime,
+		TargetDir:    targetDir,
+		UpdatedFiles: []string{},
+	}
+
+	switch runtime {
+	case "agy":
+		if err := installAGY(sourceDir, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+			return InstallReport{}, err
+		}
+	case "codex":
+		if err := installCodex(sourceDir, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+			return InstallReport{}, err
+		}
+	}
+
+	return report, nil
+}
+
+func installAGY(sourceDir, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
+	srcHooksPath := filepath.Join(sourceDir, "hooks.json")
+	srcHooks, err := readJSONObject(srcHooksPath)
+	if err != nil {
+		return fmt.Errorf("installer: read source hooks %q: %w", srcHooksPath, err)
+	}
+	if binaryPath != "" {
+		replaceBinaryPath(srcHooks, binaryPath)
+	}
+
+	targetHooksPath := filepath.Join(targetDir, "hooks.json")
+	merged := make(map[string]any, len(srcHooks))
+
+	if existing, ok, err := readOptionalJSONObject(targetHooksPath); err != nil {
+		return fmt.Errorf("installer: read existing hooks %q: %w", targetHooksPath, err)
+	} else if ok {
+		var preserved []string
+		for k, v := range existing {
+			merged[k] = v
+			if _, isManaged := srcHooks[k]; !isManaged {
+				preserved = append(preserved, k)
+			}
+		}
+		sort.Strings(preserved)
+		report.PreservedFields = preserved
+	}
+
+	for k, v := range srcHooks {
+		merged[k] = v
+	}
+
+	if err := writeJSONFile(targetHooksPath, merged, dryRun); err != nil {
+		return err
+	}
+	report.UpdatedFiles = append(report.UpdatedFiles, "hooks.json")
+
+	if err := copyOptionalFile(filepath.Join(sourceDir, "plugin.json"), filepath.Join(targetDir, "plugin.json"), "plugin.json", dryRun, report); err != nil {
+		return err
+	}
+	return copyCanonicalAssets(sourceDir, targetDir, dryRun, report)
+}
+
+func installCodex(sourceDir, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
+	srcHooksPath := filepath.Join(sourceDir, "adapters", "codex", "hooks.json")
+	srcDoc, err := readJSONObject(srcHooksPath)
+	if err != nil {
+		return fmt.Errorf("installer: read codex source hooks %q: %w", srcHooksPath, err)
+	}
+	srcHooksRaw, ok := srcDoc["hooks"]
+	if !ok {
+		return fmt.Errorf("installer: codex source hooks %q missing top-level \"hooks\" object", srcHooksPath)
+	}
+	srcHooks, ok := srcHooksRaw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("installer: codex source hooks %q \"hooks\" field must be a JSON object", srcHooksPath)
+	}
+	if binaryPath != "" {
+		replaceBinaryPath(srcHooks, binaryPath)
+	}
+
+	targetHooksPath := filepath.Join(targetDir, "hooks.json")
+	mergedDoc := make(map[string]any)
+	existingHooks := make(map[string]any)
+	preservedSet := make(map[string]struct{})
+
+	if existingDoc, exists, err := readOptionalJSONObject(targetHooksPath); err != nil {
+		return fmt.Errorf("installer: read existing codex hooks %q: %w", targetHooksPath, err)
+	} else if exists {
+		for k, v := range existingDoc {
+			if k == "hooks" {
+				continue
+			}
+			mergedDoc[k] = v
+			preservedSet[k] = struct{}{}
+		}
+		if rawHooks, hasHooks := existingDoc["hooks"]; hasHooks && rawHooks != nil {
+			parsedHooks, ok := rawHooks.(map[string]any)
+			if !ok {
+				return fmt.Errorf("installer: existing codex hooks %q \"hooks\" field must be a JSON object", targetHooksPath)
+			}
+			existingHooks = parsedHooks
+		}
+	}
+
+	mergedHooks := make(map[string]any, len(existingHooks)+len(srcHooks))
+
+	// Preserve unmanaged events and filter managed handlers out of managed events.
+	for eventName, existingVal := range existingHooks {
+		if _, isManagedEvent := srcHooks[eventName]; !isManagedEvent {
+			mergedHooks[eventName] = existingVal
+			preservedSet[eventName] = struct{}{}
+			continue
+		}
+
+		existingEntries, ok := existingVal.([]any)
+		if !ok {
+			mergedHooks[eventName] = existingVal
+			preservedSet[eventName] = struct{}{}
+			continue
+		}
+
+		kept, preservedLabels := filterUnmanagedCodexEntries(eventName, existingEntries)
+		for _, label := range preservedLabels {
+			preservedSet[label] = struct{}{}
+		}
+		mergedHooks[eventName] = kept
+	}
+
+	// Append fresh managed entries for every event defined in source codex hooks.json.
+	for eventName, srcVal := range srcHooks {
+		srcEntries, ok := srcVal.([]any)
+		if !ok {
+			mergedHooks[eventName] = srcVal
+			continue
+		}
+		var combined []any
+		if existingKept, ok := mergedHooks[eventName].([]any); ok {
+			combined = append(combined, existingKept...)
+		}
+		combined = append(combined, srcEntries...)
+		mergedHooks[eventName] = combined
+	}
+
+	if len(preservedSet) > 0 {
+		preserved := make([]string, 0, len(preservedSet))
+		for k := range preservedSet {
+			preserved = append(preserved, k)
+		}
+		sort.Strings(preserved)
+		report.PreservedFields = preserved
+	}
+
+	mergedDoc["hooks"] = mergedHooks
+	if err := writeJSONFile(targetHooksPath, mergedDoc, dryRun); err != nil {
+		return err
+	}
+	report.UpdatedFiles = append(report.UpdatedFiles, "hooks.json")
+
+	return copyCanonicalAssets(sourceDir, targetDir, dryRun, report)
+}
+
+// filterUnmanagedCodexEntries strips aidd-managed Codex hook handlers from an event slice
+// while preserving all third-party matcher groups and handlers.
+func filterUnmanagedCodexEntries(eventName string, entries []any) ([]any, []string) {
+	kept := make([]any, 0, len(entries))
+	var preserved []string
+
+	for _, entry := range entries {
+		entryMap, ok := entry.(map[string]any)
+		if !ok {
+			kept = append(kept, entry)
+			preserved = append(preserved, eventName)
+			continue
+		}
+
+		if rawHandlers, hasNested := entryMap["hooks"]; hasNested {
+			handlers, ok := rawHandlers.([]any)
+			if !ok {
+				kept = append(kept, entryMap)
+				preserved = append(preserved, codexPreservedLabel(eventName, entryMap))
+				continue
+			}
+
+			var unmanagedHandlers []any
+			for _, h := range handlers {
+				hMap, ok := h.(map[string]any)
+				if ok && isManagedCodexHandler(hMap) {
+					continue
+				}
+				unmanagedHandlers = append(unmanagedHandlers, h)
+			}
+
+			if len(unmanagedHandlers) > 0 {
+				cloned := make(map[string]any, len(entryMap))
+				for k, v := range entryMap {
+					cloned[k] = v
+				}
+				cloned["hooks"] = unmanagedHandlers
+				kept = append(kept, cloned)
+				preserved = append(preserved, codexPreservedLabel(eventName, entryMap))
+			}
+			continue
+		}
+
+		if !isManagedCodexHandler(entryMap) {
+			kept = append(kept, entryMap)
+			preserved = append(preserved, codexPreservedLabel(eventName, entryMap))
+		}
+	}
+
+	return kept, preserved
+}
+
+func codexPreservedLabel(eventName string, entry map[string]any) string {
+	if matcher, ok := entry["matcher"].(string); ok && strings.TrimSpace(matcher) != "" {
+		return eventName + ":" + strings.TrimSpace(matcher)
+	}
+	return eventName
+}
+
+func isManagedCodexHandler(handler map[string]any) bool {
+	cmd, ok := handler["command"].(string)
+	if !ok {
+		return false
+	}
+	return strings.Contains(cmd, "aidd ") && strings.Contains(cmd, "--runtime codex")
+}
+
+// replaceBinaryPath recursively replaces "./bin/aidd" with binaryPath in command fields.
+func replaceBinaryPath(node any, binaryPath string) {
+	switch v := node.(type) {
+	case map[string]any:
+		for k, val := range v {
+			if k == "command" {
+				if cmd, ok := val.(string); ok {
+					v[k] = strings.ReplaceAll(cmd, "./bin/aidd", binaryPath)
+					continue
+				}
+			}
+			replaceBinaryPath(val, binaryPath)
+		}
+	case []any:
+		for _, elem := range v {
+			replaceBinaryPath(elem, binaryPath)
+		}
+	}
+}
+
+func copyCanonicalAssets(sourceDir, targetDir string, dryRun bool, report *InstallReport) error {
+	rulesSrc := filepath.Join(sourceDir, "rules", "AGENTS.md")
+	rulesDst := filepath.Join(targetDir, "rules", "AGENTS.md")
+	if err := copyOptionalFile(rulesSrc, rulesDst, "rules/AGENTS.md", dryRun, report); err != nil {
+		return err
+	}
+
+	skillsDir := filepath.Join(sourceDir, "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("installer: read skills directory %q: %w", skillsDir, err)
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		skillName := entry.Name()
+		srcSkill := filepath.Join(skillsDir, skillName, "SKILL.md")
+		dstSkill := filepath.Join(targetDir, "skills", skillName, "SKILL.md")
+		relPath := filepath.ToSlash(filepath.Join("skills", skillName, "SKILL.md"))
+		if err := copyOptionalFile(srcSkill, dstSkill, relPath, dryRun, report); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func copyOptionalFile(srcPath, dstPath, relPath string, dryRun bool, report *InstallReport) error {
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("installer: read %q: %w", srcPath, err)
+	}
+
+	if !dryRun {
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+			return fmt.Errorf("installer: create directory for %q: %w", dstPath, err)
+		}
+		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
+			return fmt.Errorf("installer: write %q: %w", dstPath, err)
+		}
+	}
+
+	report.UpdatedFiles = append(report.UpdatedFiles, relPath)
+	return nil
+}
+
+func readJSONObject(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("JSON root must be an object")
+	}
+	return out, nil
+}
+
+func readOptionalJSONObject(path string) (map[string]any, bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, false, err
+	}
+	if out == nil {
+		return nil, false, errors.New("JSON root must be an object")
+	}
+	return out, true, nil
+}
+
+func writeJSONFile(path string, payload any, dryRun bool) error {
+	encoded, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return fmt.Errorf("installer: encode JSON for %q: %w", path, err)
+	}
+	encoded = append(encoded, '\n')
+
+	if dryRun {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("installer: create directory for %q: %w", path, err)
+	}
+	if err := os.WriteFile(path, encoded, 0o644); err != nil {
+		return fmt.Errorf("installer: write %q: %w", path, err)
+	}
+	return nil
+}
+
+// RunCLI executes the `aidd install` subcommand.
+func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+
+	runtimeFlag := fs.String("runtime", "", fmt.Sprintf("Target runtime adapter (%s)", strings.Join(adapter.SupportedRuntimes(), ", ")))
+	sourceFlag := fs.String("source", ".", "Source repository directory containing canonical assets")
+	targetFlag := fs.String("target", "", "Destination installation directory")
+	binaryFlag := fs.String("binary", "", "Optional explicit path to the aidd binary")
+	dryRun := fs.Bool("dry-run", false, "Preview installation without writing files")
+	asJSON := fs.Bool("json", false, "Emit structured JSON report")
+
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+
+	report, err := Install(InstallOptions{
+		Runtime:    *runtimeFlag,
+		SourceDir:  *sourceFlag,
+		TargetDir:  *targetFlag,
+		BinaryPath: *binaryFlag,
+		DryRun:     *dryRun,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
+		return 1
+	}
+
+	if *asJSON {
+		_ = json.NewEncoder(stdout).Encode(report)
+		return 0
+	}
+
+	mode := ""
+	if *dryRun {
+		mode = " (dry-run)"
+	}
+	fmt.Fprintf(stdout, "PASS [install/%s]%s: %d file(s) updated in %s\n", report.Runtime, mode, len(report.UpdatedFiles), report.TargetDir)
+	return 0
+}

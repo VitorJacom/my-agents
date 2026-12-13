@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/VitorJacom/my-agents/internal/adapter"
 )
 
 const (
@@ -533,9 +535,27 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	protected := fs.String("protected", DefaultProtectedPrefix, "Comma-separated list of protected path prefixes")
 	timeoutSec := fs.Int("timeout", int(DefaultTimeout.Seconds()), "Timeout in seconds for git operations")
 	asJSON := fs.Bool("json", false, "Emit structured JSON verdict")
+	runtimeFlag := fs.String("runtime", "cli", "Hook runtime protocol (cli, agy, codex)")
 
 	if err := fs.Parse(args); err != nil {
 		return ExitCodeBlocked
+	}
+
+	runtimeName := strings.ToLower(strings.TrimSpace(*runtimeFlag))
+	if runtimeName != "" && runtimeName != "cli" {
+		return runRuntimeGuard(
+			ctx,
+			runtimeName,
+			*commandFlag,
+			*goldenRule,
+			*repoDir,
+			*baseRef,
+			*protected,
+			time.Duration(*timeoutSec)*time.Second,
+			stdin,
+			stdout,
+			stderr,
+		)
 	}
 
 	if *goldenRule {
@@ -591,4 +611,112 @@ func emitError(stdout, stderr io.Writer, asJSON bool, rule, msg string) {
 		return
 	}
 	fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", rule, msg)
+}
+
+func runRuntimeGuard(
+	ctx context.Context,
+	runtimeName string,
+	commandFlag string,
+	goldenRule bool,
+	repoDir string,
+	baseRef string,
+	protected string,
+	timeout time.Duration,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+) int {
+	adp, err := adapter.Get(runtimeName)
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", err)
+		return ExitCodeBlocked
+	}
+
+	input, err := adp.DecodePreToolUse(stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [guard/hook-input]: %v\n", err)
+		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+			Allowed: false,
+			Rule:    "hook-input",
+			Reason:  err.Error(),
+		})
+		if encErr != nil {
+			fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+			return ExitCodeBlocked
+		}
+		return exitCode
+	}
+
+	workDir := repoDir
+	if strings.TrimSpace(input.CWD) != "" && repoDir == "." {
+		workDir = strings.TrimSpace(input.CWD)
+	}
+
+	if goldenRule {
+		prefixes := parseProtectedPatterns([]string{protected})
+		res, err := CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [guard/golden-rule]: %v\n", err)
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+				Allowed: false,
+				Rule:    "golden-rule",
+				Reason:  err.Error(),
+			})
+			if encErr != nil {
+				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+				return ExitCodeBlocked
+			}
+			return exitCode
+		}
+		if !res.Allowed {
+			fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", res.Rule, res.Reason)
+			if res.Hint != "" {
+				fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
+			}
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+				Allowed: false,
+				Rule:    res.Rule,
+				Reason:  res.Reason,
+				Hint:    res.Hint,
+			})
+			if encErr != nil {
+				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+				return ExitCodeBlocked
+			}
+			return exitCode
+		}
+		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+			Allowed: true,
+			Rule:    res.Rule,
+		})
+		if encErr != nil {
+			fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+			return ExitCodeBlocked
+		}
+		return exitCode
+	}
+
+	cmdToCheck := strings.TrimSpace(commandFlag)
+	if cmdToCheck == "" {
+		cmdToCheck = input.Command
+	}
+
+	res := CheckCommandInDir(cmdToCheck, workDir)
+	if !res.Allowed {
+		fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", res.Rule, res.Reason)
+		if res.Hint != "" {
+			fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
+		}
+	}
+
+	exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+		Allowed: res.Allowed,
+		Rule:    res.Rule,
+		Reason:  res.Reason,
+		Hint:    res.Hint,
+	})
+	if encErr != nil {
+		fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+		return ExitCodeBlocked
+	}
+	return exitCode
 }

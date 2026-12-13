@@ -1,0 +1,131 @@
+package adapter
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// CodexAdapter translates OpenAI Codex CLI snake_case JSON hook payloads and responses.
+type CodexAdapter struct{}
+
+// Name returns the canonical runtime identifier for Codex.
+func (c *CodexAdapter) Name() string {
+	return "codex"
+}
+
+type codexPreToolUsePayload struct {
+	ToolName  string         `json:"tool_name"`
+	ToolInput codexToolInput `json:"tool_input"`
+	CWD       string         `json:"cwd"`
+	Model     string         `json:"model"`
+	TurnID    string         `json:"turn_id"`
+}
+
+type codexToolInput struct {
+	Command string `json:"command"`
+}
+
+type codexPreToolUseResponse struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+type codexSessionStartPayload struct {
+	Source        string `json:"source"`
+	Model         string `json:"model"`
+	CWD           string `json:"cwd"`
+	SessionID     string `json:"session_id"`
+	HookEventName string `json:"hook_event_name"`
+}
+
+type codexSessionStartResponse struct {
+	HookSpecificOutput codexHookSpecificOutput `json:"hookSpecificOutput"`
+}
+
+type codexHookSpecificOutput struct {
+	HookEventName     string `json:"hookEventName"`
+	AdditionalContext string `json:"additionalContext"`
+}
+
+// DecodePreToolUse decodes a Codex PreToolUse JSON payload into PreToolUseInput.
+func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
+	data, err := readPayload(r)
+	if err != nil {
+		return PreToolUseInput{}, err
+	}
+
+	var payload codexPreToolUsePayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return PreToolUseInput{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+
+	cmd := strings.TrimSpace(payload.ToolInput.Command)
+	if cmd == "" {
+		return PreToolUseInput{}, fmt.Errorf("%w: missing command in tool_input", ErrInvalidPayload)
+	}
+
+	return PreToolUseInput{
+		ToolName: strings.TrimSpace(payload.ToolName),
+		Command:  cmd,
+		CWD:      strings.TrimSpace(payload.CWD),
+	}, nil
+}
+
+// EncodePreToolUse encodes a HookDecision for Codex.
+// When allowed, writes nothing and returns exit code 0.
+// When denied, writes a block decision JSON and returns exit code 2.
+func (c *CodexAdapter) EncodePreToolUse(w io.Writer, decision HookDecision) (int, error) {
+	if decision.Allowed {
+		return 0, nil
+	}
+
+	resp := codexPreToolUseResponse{
+		Decision: "block",
+		Reason:   formatDenyReason(decision),
+	}
+	if err := writeJSONLine(w, resp); err != nil {
+		return 2, err
+	}
+	return 2, nil
+}
+
+// DecodeSessionStart decodes a Codex SessionStart JSON payload into SessionStartInput.
+func (c *CodexAdapter) DecodeSessionStart(r io.Reader) (SessionStartInput, error) {
+	data, err := readPayload(r)
+	if err != nil {
+		return SessionStartInput{}, err
+	}
+
+	var payload codexSessionStartPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return SessionStartInput{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+
+	return SessionStartInput{
+		CWD:    strings.TrimSpace(payload.CWD),
+		Source: strings.TrimSpace(payload.Source),
+	}, nil
+}
+
+// EncodeSessionStart encodes ContextInjection as a Codex hookSpecificOutput JSON response.
+func (c *CodexAdapter) EncodeSessionStart(w io.Writer, injection ContextInjection) (int, error) {
+	if strings.TrimSpace(injection.Content) == "" {
+		if err := writeJSONLine(w, struct{}{}); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+
+	resp := codexSessionStartResponse{
+		HookSpecificOutput: codexHookSpecificOutput{
+			HookEventName:     "SessionStart",
+			AdditionalContext: injection.Content,
+		},
+	}
+	if err := writeJSONLine(w, resp); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}

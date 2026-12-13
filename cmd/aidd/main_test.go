@@ -16,6 +16,7 @@ func TestCompositionRoot_RegisteredCommands(t *testing.T) {
 		"contract-integration-gate",
 		"gate",
 		"guard",
+		"install",
 		"metrics",
 		"metrics-collector",
 		"sandbox",

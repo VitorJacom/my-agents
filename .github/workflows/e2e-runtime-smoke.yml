@@ -1,0 +1,65 @@
+name: E2E Runtime Smoke
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      codex_version:
+        description: 'Pinned @openai/codex npm version to install'
+        required: false
+        default: '0.177.4'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-runtime-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e-smoke:
+    name: Real Runtime Binary Smoke (Codex / AGY)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install pinned @openai/codex
+        env:
+          CODEX_VERSION: ${{ inputs.codex_version || '0.177.4' }}
+        run: |
+          set -euo pipefail
+          npm install -g "@openai/codex@${CODEX_VERSION}"
+          codex --version
+
+      - name: Check agy availability (optional)
+        run: |
+          if command -v agy >/dev/null 2>&1; then
+            agy --version
+          else
+            echo "agy binary not present on runner; agy subtest will be skipped."
+          fi
+
+      - name: Build aidd binary
+        run: |
+          set -euo pipefail
+          make build
+
+      - name: Run E2E runtime smoke tests
+        run: |
+          set -euo pipefail
+          go test -tags=e2e -v ./cmd/aidd -run TestE2E

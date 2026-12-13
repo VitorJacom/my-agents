@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/VitorJacom/my-agents/internal/adapter"
 )
 
 const (
@@ -98,14 +100,49 @@ func runGit(ctx context.Context, dir string, timeout time.Duration, args ...stri
 }
 
 // RunCLI executes the `aidd context` subcommand for SessionStart hooks.
-func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
+func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("context", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo", ".", "Repository directory")
 	timeoutSec := fs.Int("timeout", int(DefaultTimeout.Seconds()), "Git timeout in seconds")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
+	runtimeFlag := fs.String("runtime", "cli", "Hook runtime protocol (cli, agy, codex)")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+
+	runtimeName := strings.ToLower(strings.TrimSpace(*runtimeFlag))
+	if runtimeName != "" && runtimeName != "cli" {
+		adp, err := adapter.Get(runtimeName)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [context/runtime]: %v\n", err)
+			return 1
+		}
+
+		input, err := adp.DecodeSessionStart(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [context/hook-input]: %v\n", err)
+			return 1
+		}
+
+		effectiveDir := *repoDir
+		if effectiveDir == "." {
+			effectiveDir = adapter.ResolveWorkspaceDir(input, *repoDir)
+		}
+
+		snap, err := Collect(ctx, effectiveDir, time.Duration(*timeoutSec)*time.Second)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [context]: %v\n", err)
+			return 1
+		}
+
+		rendered := Render(snap)
+		exitCode, err := adp.EncodeSessionStart(stdout, adapter.ContextInjection{Content: rendered})
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [context/runtime]: %v\n", err)
+			return 1
+		}
+		return exitCode
 	}
 
 	snap, err := Collect(ctx, *repoDir, time.Duration(*timeoutSec)*time.Second)

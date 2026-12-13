@@ -1,0 +1,157 @@
+package adapter
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// AGYAdapter translates Antigravity (AGY) protojson hook payloads and responses.
+type AGYAdapter struct{}
+
+// Name returns the canonical runtime identifier for AGY.
+func (a *AGYAdapter) Name() string {
+	return "agy"
+}
+
+type agyPreToolUsePayload struct {
+	HookEventName  string      `json:"hookEventName"`
+	CWD            string      `json:"cwd"`
+	WorkspacePaths []string    `json:"workspacePaths"`
+	ToolCall       agyToolCall `json:"toolCall"`
+}
+
+type agyToolCall struct {
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args agyToolCallArgs `json:"args"`
+}
+
+type agyToolCallArgs struct {
+	CommandLine string `json:"CommandLine"`
+	Command     string `json:"command"`
+}
+
+type agyPreToolUseResponse struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type agySessionStartPayload struct {
+	HookEventName  string   `json:"hookEventName"`
+	CWD            string   `json:"cwd"`
+	WorkspacePaths []string `json:"workspacePaths"`
+	Source         string   `json:"source"`
+}
+
+type agySessionStartResponse struct {
+	InjectSteps []agyInjectStep `json:"injectSteps,omitempty"`
+}
+
+type agyInjectStep struct {
+	SystemMessage *agySystemMessage `json:"systemMessage,omitempty"`
+}
+
+type agySystemMessage struct {
+	SystemMessage string `json:"systemMessage"`
+}
+
+// DecodePreToolUse decodes an AGY PreToolUse protojson payload into PreToolUseInput.
+func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
+	data, err := readPayload(r)
+	if err != nil {
+		return PreToolUseInput{}, err
+	}
+
+	var payload agyPreToolUsePayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return PreToolUseInput{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+
+	cmd := strings.TrimSpace(payload.ToolCall.Args.CommandLine)
+	if cmd == "" {
+		cmd = strings.TrimSpace(payload.ToolCall.Args.Command)
+	}
+	if cmd == "" {
+		return PreToolUseInput{}, fmt.Errorf("%w: missing command in toolCall.args", ErrInvalidPayload)
+	}
+
+	cwd := strings.TrimSpace(payload.CWD)
+	if cwd == "" {
+		for _, p := range payload.WorkspacePaths {
+			if trimmed := strings.TrimSpace(p); trimmed != "" {
+				cwd = trimmed
+				break
+			}
+		}
+	}
+
+	return PreToolUseInput{
+		ToolName: strings.TrimSpace(payload.ToolCall.Name),
+		Command:  cmd,
+		CWD:      cwd,
+	}, nil
+}
+
+// EncodePreToolUse encodes a HookDecision as AGY protojson and returns exit code 0.
+// AGY requires exit code 0 with a valid JSON decision to avoid fail-open behavior.
+func (a *AGYAdapter) EncodePreToolUse(w io.Writer, decision HookDecision) (int, error) {
+	resp := agyPreToolUseResponse{Decision: "allow"}
+	if !decision.Allowed {
+		resp.Decision = "deny"
+		resp.Reason = formatDenyReason(decision)
+	}
+	if err := writeJSONLine(w, resp); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}
+
+// DecodeSessionStart decodes an AGY SessionStart protojson payload into SessionStartInput.
+func (a *AGYAdapter) DecodeSessionStart(r io.Reader) (SessionStartInput, error) {
+	data, err := readPayload(r)
+	if err != nil {
+		return SessionStartInput{}, err
+	}
+
+	var payload agySessionStartPayload
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return SessionStartInput{}, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
+	}
+
+	source := strings.TrimSpace(payload.Source)
+	if source == "" {
+		source = strings.TrimSpace(payload.HookEventName)
+	}
+
+	return SessionStartInput{
+		CWD:            strings.TrimSpace(payload.CWD),
+		WorkspacePaths: payload.WorkspacePaths,
+		Source:         source,
+	}, nil
+}
+
+// EncodeSessionStart encodes ContextInjection as an AGY injectSteps protojson response.
+func (a *AGYAdapter) EncodeSessionStart(w io.Writer, injection ContextInjection) (int, error) {
+	if strings.TrimSpace(injection.Content) == "" {
+		if err := writeJSONLine(w, struct{}{}); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+
+	resp := agySessionStartResponse{
+		InjectSteps: []agyInjectStep{
+			{
+				SystemMessage: &agySystemMessage{
+					SystemMessage: injection.Content,
+				},
+			},
+		},
+	}
+	if err := writeJSONLine(w, resp); err != nil {
+		return 0, err
+	}
+	return 0, nil
+}

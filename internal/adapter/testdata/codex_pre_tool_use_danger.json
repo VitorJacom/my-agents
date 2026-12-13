@@ -1,0 +1,9 @@
+{
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "rm -rf /"
+  },
+  "cwd": "/workspace/my-agents",
+  "model": "gpt-5-codex",
+  "turn_id": "turn_danger_001"
+}

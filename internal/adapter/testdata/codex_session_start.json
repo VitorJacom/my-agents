@@ -1,0 +1,7 @@
+{
+  "source": "startup",
+  "model": "gpt-5-codex",
+  "cwd": "/workspace/my-agents",
+  "session_id": "sess_codex_001",
+  "hook_event_name": "SessionStart"
+}

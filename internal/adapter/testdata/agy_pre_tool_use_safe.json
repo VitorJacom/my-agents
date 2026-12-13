@@ -1,0 +1,14 @@
+{
+  "hookEventName": "PreToolUse",
+  "cwd": "/workspace/my-agents",
+  "workspacePaths": [
+    "/workspace/my-agents"
+  ],
+  "toolCall": {
+    "id": "call_agy_safe_001",
+    "name": "run_command",
+    "args": {
+      "CommandLine": "go test -race ./internal/adapter"
+    }
+  }
+}
