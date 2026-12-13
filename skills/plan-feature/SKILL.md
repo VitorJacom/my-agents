@@ -23,6 +23,7 @@ Acione esta skill antes de implementar uma nova funcionalidade ou refatoração 
 
 3. **Definir Execution Waves Paralelas**
    - Quebre a entrega em sub-tasks atômicas com `Target Files` disjuntos.
+   - Mudanças estruturais (adição/remoção de pacotes ou diretórios de topo), novos subcomandos CLI, flags públicas ou variáveis de ambiente devem incluir `PROJECT_CONTEXT.md` e/ou `README.md` em `target_files` do `task_contract.json` (ou `doc_exempt: true` quando justificado) para garantir aprovação no Doc Drift Guard (`DOC_DRIFT`).
    - Indique o comando de isolamento para cada sub-task: `aidd sandbox create <task-id>`.
    - Liste cenários de teste explícitos (*Happy Path* e *Edge Cases / Failure Modes*).
 

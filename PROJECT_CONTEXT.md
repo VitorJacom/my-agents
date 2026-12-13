@@ -7,8 +7,9 @@
 - **Invariant**: Do not add external Go dependencies, bash wrapper duplicates, or domain-specific rules to the harness core.
 
 ## Canonical Directory Structure
-- `cmd/aidd/` — Single CLI entrypoint (`guard`, `sandbox`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `version`).
-- `internal/` — Pure Go deterministic engine (`cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `metrics/`, `sandbox/`, `verify/`).
+- `cmd/aidd/` — Single CLI entrypoint (`guard`, `sandbox`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `install`, `trace`, `version`).
+- `internal/` — Pure Go deterministic engine (`adapter/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`).
+- `adapters/codex/hooks.json` — Native Codex CLI hook configuration.
 - `agents/` — Domain-agnostic engineering roles (`planner`, `system-architect`, `coder`, `qa-engineer`, `gatekeeper`).
 - `skills/` — Universal engineering skills (`harness-loop`, `plan-feature`, `git-workflow`, `pr`).
 - `rules/AGENTS.md` — Minimal cognitive workflow rules (~1.5 KB).

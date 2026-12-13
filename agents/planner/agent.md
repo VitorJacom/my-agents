@@ -19,6 +19,7 @@ Analisar o requisito, decompor o trabalho em sub-tasks atômicas agrupadas em **
 
 ## Saídas Obrigatórias
 1. **Execution Waves**: lista de ondas com sub-tasks paralelizáveis, indicando explicitamente `Target Files` disjuntos e o comando de isolamento `aidd sandbox create <task-id>` para cada sub-task.
+   - **Sincronização de Documentação**: sempre que uma tarefa adicionar ou remover pacotes, diretórios de topo, subcomandos CLI, flags públicas ou variáveis de ambiente, inclua obrigatoriamente `PROJECT_CONTEXT.md` e/ou `README.md` em `target_files` do `task_contract.json` (ou defina explicitamente `doc_exempt: true` quando houver justificativa).
 2. **Seção `## Interface Contract`** contendo os 5 pilares obrigatórios:
    - `Signatures`
    - `Types & Interfaces`

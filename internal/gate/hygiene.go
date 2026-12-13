@@ -26,6 +26,7 @@ const (
 	ViolationForbiddenSuffix     ViolationCode = "FORBIDDEN_SUFFIX"
 	ViolationOrphanFile          ViolationCode = "ORPHAN_FILE"
 	ViolationOrphanSymbol        ViolationCode = "ORPHAN_SYMBOL"
+	ViolationDocDrift            ViolationCode = "DOC_DRIFT"
 	defaultHygieneGitTimeout                   = 30 * time.Second
 )
 
@@ -36,7 +37,7 @@ type HygieneViolation struct {
 	Action string        `json:"action"`
 }
 
-// HygieneReport aggregates the deterministic outcome of all 4 hygiene stages.
+// HygieneReport aggregates the deterministic outcome of all 5 hygiene stages.
 type HygieneReport struct {
 	Passed     bool               `json:"passed"`
 	Violations []HygieneViolation `json:"violations"`
@@ -57,11 +58,12 @@ type diffEntry struct {
 	OldPath string // populated for renames
 }
 
-// CheckHygiene executes all 4 sequential hygiene checks over the repository diff:
+// CheckHygiene executes all 5 sequential hygiene checks over the repository diff:
 // 1. Contract replacements & dangling references
 // 2. Forbidden lazy-duplication naming suffixes
 // 3. Orphan files & orphan public symbols (when StrictOrphans is true)
 // 4. Diff scope boundaries against target_files
+// 5. Doc drift guard against tracked documentation files
 func CheckHygiene(ctx context.Context, req HygieneRequest) (HygieneReport, error) {
 	if strings.TrimSpace(req.RepoDir) == "" {
 		return HygieneReport{}, errors.New("hygiene: repo directory cannot be empty")
@@ -95,6 +97,13 @@ func CheckHygiene(ctx context.Context, req HygieneRequest) (HygieneReport, error
 
 	// Stage 4: Scope hygiene against declared target_files
 	violations = append(violations, checkScopeBoundaries(entries, req.Contract.TargetFiles)...)
+
+	// Stage 5: Doc drift guard
+	docViolations, err := checkDocDrift(ctx, req.RepoDir, req.BaseRef, req.Timeout, entries, &req.Contract)
+	if err != nil {
+		return HygieneReport{}, err
+	}
+	violations = append(violations, docViolations...)
 
 	if violations == nil {
 		violations = []HygieneViolation{}

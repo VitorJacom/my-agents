@@ -18,6 +18,7 @@ Revise o diff (`git diff main...HEAD`) verificando:
 - **Segurança**: ausência de segredos, injection, path traversal ou comandos sem timeout.
 - **Contratos & Design**: aderência às interfaces públicas, baixo acoplamento, tratamento explícito de erros.
 - **Testabilidade**: presença real de *Happy Path* e *Edge Cases / Failure Modes* (sem testes tautológicos).
+- **Sincronização de Documentação**: verificar se novos subcomandos CLI, flags públicas, variáveis de ambiente ou pacotes/diretórios estão refletidos em `PROJECT_CONTEXT.md` e/ou `README.md`.
 
 ## 3. Formato da Entrega / Revisão
 - **Veredito**: `APPROVE` ou `REQUEST CHANGES`.

@@ -21,6 +21,8 @@ type TaskContract struct {
 	AllowedNamingExceptions []string `json:"allowed_naming_exceptions,omitempty"`
 	Entrypoints             []string `json:"entrypoints,omitempty"`
 	PublicOutputs           []string `json:"public_outputs,omitempty"`
+	DocExempt               bool     `json:"doc_exempt,omitempty"`
+	TrackedDocs             []string `json:"tracked_docs,omitempty"`
 }
 
 // ParseTaskContract parses and validates a JSON task contract from raw bytes.
@@ -68,6 +70,23 @@ func ParseTaskContract(data []byte) (TaskContract, error) {
 	}
 	tc.PublicOutputs = cleanedOutputs
 
+	cleanedTrackedDocs := make([]string, 0, len(tc.TrackedDocs))
+	for _, raw := range tc.TrackedDocs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if !isSafeRelativeDocPath(trimmed) {
+			return TaskContract{}, fmt.Errorf("%w: tracked_docs entry %q must be a safe relative path", ErrInvalidTaskContract, raw)
+		}
+		norm := normalizeRelPath(trimmed)
+		if norm == "" || strings.HasPrefix(norm, "/") || norm == ".." || strings.HasPrefix(norm, "../") {
+			return TaskContract{}, fmt.Errorf("%w: tracked_docs entry %q must be a safe relative path", ErrInvalidTaskContract, raw)
+		}
+		cleanedTrackedDocs = append(cleanedTrackedDocs, norm)
+	}
+	tc.TrackedDocs = cleanedTrackedDocs
+
 	return tc, nil
 }
 
@@ -105,4 +124,20 @@ func normalizeRelPath(p string) string {
 		return ""
 	}
 	return cleaned
+}
+
+func isSafeRelativeDocPath(raw string) bool {
+	if strings.Contains(raw, "..") {
+		return false
+	}
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) {
+		return false
+	}
+	if len(raw) >= 2 && ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) && raw[1] == ':' {
+		return false
+	}
+	if strings.ContainsAny(raw, "*?[") {
+		return false
+	}
+	return true
 }
