@@ -157,8 +157,16 @@ func TestIntegration_AGYHooks(t *testing.T) {
 	if err := json.Unmarshal(rawRepoHooks, &repoCfg); err != nil {
 		t.Fatalf("parse repo hooks.json: %v", err)
 	}
-	if len(repoCfg.SafetyGuard.PreToolUse) != 1 || len(repoCfg.SafetyGuard.PreToolUse[0].Hooks) != 2 {
-		t.Fatalf("expected safety-guard.PreToolUse to contain 1 matcher group with 2 hooks, got %+v", repoCfg.SafetyGuard.PreToolUse)
+	if len(repoCfg.SafetyGuard.PreToolUse) != 2 ||
+		len(repoCfg.SafetyGuard.PreToolUse[0].Hooks) != 2 ||
+		len(repoCfg.SafetyGuard.PreToolUse[1].Hooks) != 1 {
+		t.Fatalf("expected safety-guard.PreToolUse to contain 2 matcher groups (2 hooks in group 0, 1 hook in group 1), got %+v", repoCfg.SafetyGuard.PreToolUse)
+	}
+	if repoCfg.SafetyGuard.PreToolUse[0].Matcher != "run_command" {
+		t.Fatalf("expected group 0 matcher to be run_command, got %q", repoCfg.SafetyGuard.PreToolUse[0].Matcher)
+	}
+	if !strings.Contains(repoCfg.SafetyGuard.PreToolUse[1].Matcher, "edit_file") || !strings.Contains(repoCfg.SafetyGuard.PreToolUse[1].Matcher, "write_file") {
+		t.Fatalf("expected group 1 matcher to include edit_file and write_file, got %q", repoCfg.SafetyGuard.PreToolUse[1].Matcher)
 	}
 	if len(repoCfg.ContextLoader.SessionStart) != 1 {
 		t.Fatalf("expected context-loader.SessionStart to contain 1 hook, got %d", len(repoCfg.ContextLoader.SessionStart))
@@ -188,6 +196,7 @@ func TestIntegration_AGYHooks(t *testing.T) {
 
 	guardCmd := installedCfg.SafetyGuard.PreToolUse[0].Hooks[0].Command
 	goldenRuleCmd := installedCfg.SafetyGuard.PreToolUse[0].Hooks[1].Command
+	fileEditGuardCmd := installedCfg.SafetyGuard.PreToolUse[1].Hooks[0].Command
 	contextCmd := installedCfg.ContextLoader.SessionStart[0].Command
 
 	tempRepo := createTempGitRepo(t)
@@ -328,6 +337,55 @@ func TestIntegration_AGYHooks(t *testing.T) {
 		}
 		if strings.Contains(stderr, "usage: git diff") || strings.Contains(stderr, "--no-index") {
 			t.Fatalf("stderr should not leak git diff usage text, got %q", stderr)
+		}
+	})
+
+	t.Run("pre_tool_use_edit_tracked_test_denied", func(t *testing.T) {
+		payload := mustJSON(t, map[string]any{
+			"hookEventName": "PreToolUse",
+			"cwd":           tempRepo,
+			"toolCall": map[string]any{
+				"id":   "call-edit-1",
+				"name": "edit_file",
+				"args": map[string]any{"Path": "internal/sample/sample_test.go"},
+			},
+		})
+		rc, stdout, stderr := runHookCommand(t, pluginDir, fileEditGuardCmd, payload)
+		if rc != 0 {
+			t.Fatalf("expected exit 0 for AGY file-edit deny, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
+		}
+		var dec agyDecision
+		if err := json.Unmarshal([]byte(stdout), &dec); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", stdout, err)
+		}
+		if dec.Decision != "deny" || strings.TrimSpace(dec.Reason) == "" {
+			t.Fatalf("expected decision deny with non-empty reason, got %+v", dec)
+		}
+		if strings.TrimSpace(stderr) == "" {
+			t.Fatalf("expected non-empty stderr on file-edit deny")
+		}
+	})
+
+	t.Run("pre_tool_use_write_new_test_allowed", func(t *testing.T) {
+		payload := mustJSON(t, map[string]any{
+			"hookEventName": "PreToolUse",
+			"cwd":           tempRepo,
+			"toolCall": map[string]any{
+				"id":   "call-write-1",
+				"name": "write_file",
+				"args": map[string]any{"Path": "internal/sample/brand_new_test.go"},
+			},
+		})
+		rc, stdout, stderr := runHookCommand(t, pluginDir, fileEditGuardCmd, payload)
+		if rc != 0 {
+			t.Fatalf("expected exit 0 for AGY new test allow, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
+		}
+		var dec agyDecision
+		if err := json.Unmarshal([]byte(stdout), &dec); err != nil {
+			t.Fatalf("unmarshal stdout %q: %v", stdout, err)
+		}
+		if dec.Decision != "allow" {
+			t.Fatalf("expected decision allow, got %+v", dec)
 		}
 	})
 

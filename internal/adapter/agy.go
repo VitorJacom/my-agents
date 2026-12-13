@@ -31,6 +31,10 @@ type agyToolCall struct {
 type agyToolCallArgs struct {
 	CommandLine string `json:"CommandLine"`
 	Command     string `json:"command"`
+	Path        string `json:"Path"`
+	TargetFile  string `json:"TargetFile"`
+	FilePath    string `json:"file_path"`
+	LowerPath   string `json:"path"`
 }
 
 type agyPreToolUseResponse struct {
@@ -73,8 +77,22 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	if cmd == "" {
 		cmd = strings.TrimSpace(payload.ToolCall.Args.Command)
 	}
-	if cmd == "" {
-		return PreToolUseInput{}, fmt.Errorf("%w: missing command in toolCall.args", ErrInvalidPayload)
+
+	var targetPath string
+	for _, candidate := range []string{
+		payload.ToolCall.Args.Path,
+		payload.ToolCall.Args.TargetFile,
+		payload.ToolCall.Args.FilePath,
+		payload.ToolCall.Args.LowerPath,
+	} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			targetPath = trimmed
+			break
+		}
+	}
+
+	if cmd == "" && targetPath == "" {
+		return PreToolUseInput{}, fmt.Errorf("%w: missing command or target path in toolCall.args", ErrInvalidPayload)
 	}
 
 	cwd := strings.TrimSpace(payload.CWD)
@@ -88,9 +106,10 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	}
 
 	return PreToolUseInput{
-		ToolName: strings.TrimSpace(payload.ToolCall.Name),
-		Command:  cmd,
-		CWD:      cwd,
+		ToolName:   strings.TrimSpace(payload.ToolCall.Name),
+		Command:    cmd,
+		TargetPath: targetPath,
+		CWD:        cwd,
 	}, nil
 }
 

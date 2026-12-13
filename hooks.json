@@ -14,6 +14,15 @@
             "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           }
         ]
+      },
+      {
+        "matcher": "edit_file|write_file|replace_file_content|write_to_file|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+          }
+        ]
       }
     ]
   },

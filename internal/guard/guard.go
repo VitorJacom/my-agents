@@ -414,6 +414,13 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 			Reason:  "directory is not a git repository; skipping golden-rule check",
 		}, nil
 	}
+	if !hasGitHead(ctx, repoDir, timeout) {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  "git repository has no HEAD commit yet; skipping golden-rule check",
+		}, nil
+	}
 
 	seen := make(map[string]struct{})
 	collect := func(args ...string) error {
@@ -508,9 +515,95 @@ func matchesProtected(file, pattern string) bool {
 	return strings.HasPrefix(file, p)
 }
 
+// CheckProtectedFileEdit verifies that a file-edit operation does not modify
+// an already-tracked protected test file. Creating brand-new untracked test
+// files under protected prefixes is permitted.
+func CheckProtectedFileEdit(ctx context.Context, repoDir, targetPath string, protectedPrefixes []string, timeout time.Duration) (Result, error) {
+	if strings.TrimSpace(repoDir) == "" {
+		return Result{}, fmt.Errorf("%w: repo directory cannot be empty", ErrInvalidInput)
+	}
+	targetPath = strings.TrimSpace(targetPath)
+	if targetPath == "" {
+		return Result{}, fmt.Errorf("%w: target path cannot be empty", ErrInvalidInput)
+	}
+	protectedPrefixes = parseProtectedPatterns(protectedPrefixes)
+	if len(protectedPrefixes) == 0 {
+		protectedPrefixes = parseProtectedPatterns([]string{DefaultProtectedPrefix})
+	}
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+
+	if !isInsideGitRepo(ctx, repoDir, timeout) {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  "directory is not a git repository; skipping golden-rule check",
+		}, nil
+	}
+	if !hasGitHead(ctx, repoDir, timeout) {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  "git repository has no HEAD commit yet; skipping golden-rule check",
+		}, nil
+	}
+
+	var relPath string
+	if filepath.IsAbs(targetPath) {
+		absRepoDir, err := filepath.Abs(repoDir)
+		if err != nil {
+			return Result{}, fmt.Errorf("guard: failed to resolve repo dir: %w", err)
+		}
+		rel, err := filepath.Rel(absRepoDir, filepath.Clean(targetPath))
+		if err != nil {
+			return Result{Allowed: true, Rule: "golden-rule"}, nil
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == ".." || strings.HasPrefix(rel, "../") {
+			return Result{Allowed: true, Rule: "golden-rule"}, nil
+		}
+		relPath = strings.TrimPrefix(rel, "./")
+	} else {
+		rel := filepath.ToSlash(filepath.Clean(targetPath))
+		if rel == ".." || strings.HasPrefix(rel, "../") {
+			return Result{Allowed: true, Rule: "golden-rule"}, nil
+		}
+		relPath = strings.TrimPrefix(rel, "./")
+	}
+
+	matched := false
+	for _, pattern := range protectedPrefixes {
+		if matchesProtected(relPath, pattern) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return Result{Allowed: true, Rule: "golden-rule"}, nil
+	}
+
+	if _, err := runGit(ctx, repoDir, timeout, "ls-files", "--error-unmatch", "--", relPath); err == nil {
+		return Result{
+			Allowed:    false,
+			Rule:       "golden-rule",
+			Reason:     fmt.Sprintf("cannot modify protected test file: %s", relPath),
+			Hint:       "do not modify existing protected tests; only adding new tests is permitted",
+			Violations: []string{relPath},
+		}, nil
+	}
+
+	return Result{Allowed: true, Rule: "golden-rule"}, nil
+}
+
 func isInsideGitRepo(ctx context.Context, dir string, timeout time.Duration) bool {
 	out, err := runGit(ctx, dir, timeout, "rev-parse", "--is-inside-work-tree")
 	return err == nil && strings.TrimSpace(out) == "true"
+}
+
+func hasGitHead(ctx context.Context, dir string, timeout time.Duration) bool {
+	_, err := runGit(ctx, dir, timeout, "rev-parse", "--verify", "HEAD")
+	return err == nil
 }
 
 func runGit(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
@@ -669,7 +762,15 @@ func runRuntimeGuard(
 
 	if goldenRule {
 		prefixes := parseProtectedPatterns([]string{protected})
-		res, err := CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
+		var (
+			res Result
+			err error
+		)
+		if strings.TrimSpace(input.TargetPath) != "" {
+			res, err = CheckProtectedFileEdit(ctx, workDir, input.TargetPath, prefixes, timeout)
+		} else {
+			res, err = CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL [guard/golden-rule]: %v\n", err)
 			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{

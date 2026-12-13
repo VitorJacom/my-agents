@@ -18,9 +18,10 @@ var (
 
 // PreToolUseInput is the normalized representation of a PreToolUse hook payload.
 type PreToolUseInput struct {
-	ToolName string
-	Command  string
-	CWD      string
+	ToolName   string
+	Command    string
+	TargetPath string
+	CWD        string
 }
 
 // HookDecision is the runtime-agnostic guard decision returned by the harness.

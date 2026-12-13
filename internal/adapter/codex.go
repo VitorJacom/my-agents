@@ -24,7 +24,10 @@ type codexPreToolUsePayload struct {
 }
 
 type codexToolInput struct {
-	Command string `json:"command"`
+	Command    string `json:"command"`
+	Path       string `json:"path"`
+	FilePath   string `json:"file_path"`
+	TargetFile string `json:"target_file"`
 }
 
 type codexPreToolUseResponse struct {
@@ -62,14 +65,28 @@ func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	}
 
 	cmd := strings.TrimSpace(payload.ToolInput.Command)
-	if cmd == "" {
-		return PreToolUseInput{}, fmt.Errorf("%w: missing command in tool_input", ErrInvalidPayload)
+
+	var targetPath string
+	for _, candidate := range []string{
+		payload.ToolInput.Path,
+		payload.ToolInput.FilePath,
+		payload.ToolInput.TargetFile,
+	} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			targetPath = trimmed
+			break
+		}
+	}
+
+	if cmd == "" && targetPath == "" {
+		return PreToolUseInput{}, fmt.Errorf("%w: missing command or target path in tool_input", ErrInvalidPayload)
 	}
 
 	return PreToolUseInput{
-		ToolName: strings.TrimSpace(payload.ToolName),
-		Command:  cmd,
-		CWD:      strings.TrimSpace(payload.CWD),
+		ToolName:   strings.TrimSpace(payload.ToolName),
+		Command:    cmd,
+		TargetPath: targetPath,
+		CWD:        strings.TrimSpace(payload.CWD),
 	}, nil
 }
 

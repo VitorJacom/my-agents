@@ -153,7 +153,16 @@ func installAGY(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *
 	if err := copyOptionalFileFromFS(srcFS, "plugin.json", filepath.Join(targetDir, "plugin.json"), "plugin.json", dryRun, report); err != nil {
 		return err
 	}
-	return copyCanonicalAssets(srcFS, targetDir, dryRun, report)
+	if err := copyCanonicalAssets(srcFS, targetDir, dryRun, report); err != nil {
+		return err
+	}
+	agentFiles, err := copyAgentFiles(srcFS, targetDir, dryRun)
+	if err != nil {
+		return err
+	}
+	report.UpdatedFiles = append(report.UpdatedFiles, agentFiles...)
+	sort.Strings(report.UpdatedFiles)
+	return nil
 }
 
 func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
@@ -252,7 +261,16 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, "hooks.json")
 
-	return copyCanonicalAssets(srcFS, targetDir, dryRun, report)
+	if err := copyCanonicalAssets(srcFS, targetDir, dryRun, report); err != nil {
+		return err
+	}
+	agentFiles, err := copyAgentFiles(srcFS, targetDir, dryRun)
+	if err != nil {
+		return err
+	}
+	report.UpdatedFiles = append(report.UpdatedFiles, agentFiles...)
+	sort.Strings(report.UpdatedFiles)
+	return nil
 }
 
 // filterUnmanagedCodexEntries strips aidd-managed Codex hook handlers from an event slice
@@ -369,6 +387,45 @@ func copyCanonicalAssets(srcFS fs.FS, targetDir string, dryRun bool, report *Ins
 	}
 
 	return nil
+}
+
+func copyAgentFiles(srcFS fs.FS, targetDir string, dryRun bool) ([]string, error) {
+	entries, err := fs.ReadDir(srcFS, "agents")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("installer: read agents directory: %w", err)
+	}
+
+	var updated []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		agentName := entry.Name()
+		srcAgent := path.Join("agents", agentName, "agent.md")
+		data, err := fs.ReadFile(srcFS, srcAgent)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("installer: read %q: %w", srcAgent, err)
+		}
+
+		dstAgent := filepath.Join(targetDir, "agents", agentName, "agent.md")
+		if !dryRun {
+			if err := os.MkdirAll(filepath.Dir(dstAgent), 0o755); err != nil {
+				return nil, fmt.Errorf("installer: create directory for %q: %w", dstAgent, err)
+			}
+			if err := os.WriteFile(dstAgent, data, 0o644); err != nil {
+				return nil, fmt.Errorf("installer: write %q: %w", dstAgent, err)
+			}
+		}
+		updated = append(updated, srcAgent)
+	}
+
+	return updated, nil
 }
 
 func copyOptionalFileFromFS(srcFS fs.FS, srcPath, dstPath, relPath string, dryRun bool, report *InstallReport) error {
