@@ -370,13 +370,15 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 
 	var (
 		agentsRaw string
+		taskID    string
 		issueNum  string
 		markdown  bool
 		brainDir  string
 	)
 
 	fs.StringVar(&agentsRaw, "agents", "", `JSON object mapping agent roles to conversation IDs (e.g. '{"Planner":"c1","Coder":"c2"}')`)
-	fs.StringVar(&issueNum, "issue", "", "Optional issue number")
+	fs.StringVar(&taskID, "task", "", "Optional task identifier (canonical)")
+	fs.StringVar(&issueNum, "issue", "", "Optional issue number (legacy alias for --task)")
 	fs.BoolVar(&markdown, "markdown", false, "Render report as GitHub-Flavored Markdown")
 	fs.StringVar(&brainDir, "brain-dir", "", "Override Antigravity CLI brain directory")
 
@@ -398,8 +400,13 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	resolvedTaskID := issueNum
+	if strings.TrimSpace(taskID) != "" {
+		resolvedTaskID = taskID
+	}
+
 	resolvedBrainDir := resolveBrainDir(brainDir)
-	report := CollectMetrics(entries, resolvedBrainDir, issueNum)
+	report := CollectMetrics(entries, resolvedBrainDir, resolvedTaskID)
 
 	if markdown {
 		fmt.Fprintln(stdout, RenderMarkdown(report))

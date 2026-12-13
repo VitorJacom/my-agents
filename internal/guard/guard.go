@@ -23,7 +23,7 @@ const (
 
 	// DefaultProtectedPrefix is the default comma-separated list of immutable test patterns
 	// enforced by the Golden Rule.
-	DefaultProtectedPrefix = "internal/**/*_test.go,*_test.go,tests/core/"
+	DefaultProtectedPrefix = "internal/**/*_test.go,*_test.go"
 
 	// ExitCodeOK indicates all guard checks passed.
 	ExitCodeOK = 0

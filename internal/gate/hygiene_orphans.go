@@ -187,6 +187,12 @@ func hasInboundFileConsumer(relPath, modulePath string, activeRaw, activeSources
 			symbolRegexes = append(symbolRegexes, regexp.MustCompile(`\b`+regexp.QuoteMeta(d.Name)+`\b`))
 		}
 
+		unexportedDecls := extractGoUnexportedSymbols(relPath, raw)
+		unexportedRegexes := make([]*regexp.Regexp, 0, len(unexportedDecls))
+		for _, d := range unexportedDecls {
+			unexportedRegexes = append(unexportedRegexes, regexp.MustCompile(`\b`+regexp.QuoteMeta(d.Name)+`\b`))
+		}
+
 		for other, content := range activeRaw {
 			if other == relPath {
 				continue
@@ -196,7 +202,7 @@ func hasInboundFileConsumer(relPath, modulePath string, activeRaw, activeSources
 			if !samePkg && !importsPkg {
 				continue
 			}
-			// A Go file declaring exported symbols is only considered consumed if at least
+			// A Go file declaring exported symbols is considered consumed if at least
 			// one exported symbol is actually referenced by another active non-test file.
 			if len(symbolRegexes) > 0 {
 				stripped := activeSources[other]
@@ -205,11 +211,20 @@ func hasInboundFileConsumer(relPath, modulePath string, activeRaw, activeSources
 						return true
 					}
 				}
-				continue
+			}
+			// Package-internal helpers (unexported top-level symbols) count as consumed
+			// when referenced by another same-package non-test .go file.
+			if samePkg && len(unexportedRegexes) > 0 {
+				stripped := activeSources[other]
+				for _, re := range unexportedRegexes {
+					if re.MatchString(stripped) {
+						return true
+					}
+				}
 			}
 			// When a Go file exports no symbols, only an external package import executing
 			// an init() function counts as a consumer; a same-package sibling alone does not.
-			if importsPkg && !samePkg && hasGoInitFunc(relPath, raw) {
+			if len(symbolRegexes) == 0 && importsPkg && !samePkg && hasGoInitFunc(relPath, raw) {
 				return true
 			}
 		}
@@ -274,6 +289,51 @@ func extractGoExportedSymbols(relPath, src string) []symbolDecl {
 				case *ast.ValueSpec:
 					for _, ident := range s.Names {
 						if ident != nil && ident.IsExported() {
+							decls = append(decls, symbolDecl{
+								Name: ident.Name,
+								File: relPath,
+								Line: fset.Position(ident.Pos()).Line,
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+	return decls
+}
+
+func extractGoUnexportedSymbols(relPath, src string) []symbolDecl {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, relPath, src, 0)
+	if err != nil {
+		return nil
+	}
+	var decls []symbolDecl
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			if d.Name != nil && !d.Name.IsExported() && d.Name.Name != "init" && d.Name.Name != "_" {
+				decls = append(decls, symbolDecl{
+					Name: d.Name.Name,
+					File: relPath,
+					Line: fset.Position(d.Name.Pos()).Line,
+				})
+			}
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					if s.Name != nil && !s.Name.IsExported() && s.Name.Name != "_" {
+						decls = append(decls, symbolDecl{
+							Name: s.Name.Name,
+							File: relPath,
+							Line: fset.Position(s.Name.Pos()).Line,
+						})
+					}
+				case *ast.ValueSpec:
+					for _, ident := range s.Names {
+						if ident != nil && !ident.IsExported() && ident.Name != "_" {
 							decls = append(decls, symbolDecl{
 								Name: ident.Name,
 								File: relPath,

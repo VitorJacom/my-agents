@@ -5,7 +5,7 @@ Este repositório segue uma separação estrita entre **camada semântica (promp
 ## Fluxo Cognitivo Obrigatório
 1. **Entender & Especificar**: Antes de escrever código de produção, defina o `## Interface Contract` (Signatures, Types & Interfaces, Inputs, Outputs, Errors) e valide com `aidd validate-interface-contract`.
 2. **Isolar**: Trabalhe sempre em branch/worktree isolada. Nunca dê push direto na `main`.
-3. **Implementar & Testar**: Escreva código de produção e testes cobrindo **Happy Path** e **Edge Cases / Failure Modes**. Nunca modifique ou remova testes protegidos em `tests/core/`.
+3. **Implementar & Testar**: Escreva código de produção e testes cobrindo **Happy Path** e **Edge Cases / Failure Modes**. Nunca modifique ou remova testes protegidos em `internal/**/*_test.go`.
 4. **Validar no Gate**: Execute `aidd contract-integration-gate` (ou `go test -race -cover ./...`). Se o harness retornar `FAIL`, leia o diagnóstico curto, corrija o código e re-execute até obter `PASS`.
 
 ## Idioma & Convenções

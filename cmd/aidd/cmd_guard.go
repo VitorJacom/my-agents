@@ -8,7 +8,7 @@ import (
 func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "guard",
-		Summary: "Enforce PreToolUse command safety and Golden Rule (tests/core immutability)",
+		Summary: "Enforce PreToolUse command safety and Golden Rule (protected test immutability)",
 		Usage:   "aidd guard [--command <cmd>] [--golden-rule --repo <dir> --base <ref>] [--json]",
 		Run:     guard.RunCLI,
 	})

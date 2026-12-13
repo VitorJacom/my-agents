@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/contract"
@@ -77,7 +76,7 @@ type errorPayload struct {
 	Message string `json:"message"`
 }
 
-var canonicalPathRe = regexp.MustCompile(`(?:^|/)(src/.*|tests/.*)$`)
+var canonicalPathRe = regexp.MustCompile(`(?:^|/)(src/.*|tests/.*|internal/.*|cmd/.*)$`)
 
 // EvaluateJoinPoint evaluates the Join Point state considering test exit code,
 // reconciliation iteration count, and measured code coverage.
@@ -157,7 +156,7 @@ func EvaluateJoinPoint(input EvaluationInput) (JoinPointResult, error) {
 }
 
 // NormalizeCanonicalPath strips leading whitespace and extracts the canonical
-// src/ or tests/ suffix even from absolute paths or paths with parent directories.
+// src/, tests/, internal/, or cmd/ suffix even from absolute paths or paths with parent directories.
 func NormalizeCanonicalPath(path string) string {
 	p := strings.TrimSpace(path)
 	if match := canonicalPathRe.FindStringSubmatch(p); len(match) > 1 {
@@ -167,8 +166,8 @@ func NormalizeCanonicalPath(path string) string {
 }
 
 // VerifyPersonaConfinement enforces anti-fraud scope boundaries:
-//   - qa-engineer cannot modify src/ or tests/core/
-//   - coder cannot modify tests/
+//   - qa-engineer cannot modify production files (src/, non-test internal/ or cmd/) or tests/core/
+//   - coder cannot modify tests/ or any test files (*_test.go, *.test.*, *.spec.*, /__tests__/)
 func VerifyPersonaConfinement(qaFiles []string, coderFiles []string) (bool, string) {
 	var violations []string
 
@@ -178,6 +177,8 @@ func VerifyPersonaConfinement(qaFiles []string, coderFiles []string) (bool, stri
 			violations = append(violations, fmt.Sprintf("qa-engineer modificou arquivo de produção proibido: '%s'", clean))
 		} else if strings.HasPrefix(clean, "tests/core/") {
 			violations = append(violations, fmt.Sprintf("qa-engineer violou a Golden Rule em tests/core/: '%s'", clean))
+		} else if (strings.HasPrefix(clean, "internal/") || strings.HasPrefix(clean, "cmd/")) && !isTestFile(clean) {
+			violations = append(violations, fmt.Sprintf("qa-engineer modificou arquivo de produção proibido: '%s'", clean))
 		}
 	}
 
@@ -185,6 +186,8 @@ func VerifyPersonaConfinement(qaFiles []string, coderFiles []string) (bool, stri
 		clean := NormalizeCanonicalPath(path)
 		if strings.HasPrefix(clean, "tests/") {
 			violations = append(violations, fmt.Sprintf("coder violou a Trava Anti-Fraude ao modificar arquivo em tests/: '%s'", clean))
+		} else if isTestFile(clean) {
+			violations = append(violations, fmt.Sprintf("coder violou a Trava Anti-Fraude ao modificar arquivo de teste: '%s'", clean))
 		}
 	}
 
@@ -194,8 +197,8 @@ func VerifyPersonaConfinement(qaFiles []string, coderFiles []string) (bool, stri
 	return true, "Confinamento de escopo validado com sucesso (zero violação anti-fraude)."
 }
 
-// RunTestCommand executes cmd via "sh -c" in its own process group with a strict timeout.
-// On timeout, the entire process group is terminated with SIGKILL and (124, "TIMEOUT: ...") is returned.
+// RunTestCommand executes cmd via the platform shell with a strict timeout.
+// On timeout, the command (and process group on Unix) is terminated and (124, "TIMEOUT: ...") is returned.
 func RunTestCommand(ctx context.Context, cmd string, timeout time.Duration) (int, string) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -208,15 +211,7 @@ func RunTestCommand(ctx context.Context, cmd string, timeout time.Duration) (int
 		defer cancel()
 	}
 
-	c := exec.CommandContext(runCtx, "sh", "-c", cmd)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	c.Cancel = func() error {
-		if c.Process != nil {
-			return syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
-	c.WaitDelay = 200 * time.Millisecond
+	c := newTestCommand(runCtx, cmd)
 
 	out, err := c.CombinedOutput()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {

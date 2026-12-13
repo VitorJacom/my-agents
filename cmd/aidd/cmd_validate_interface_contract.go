@@ -11,7 +11,7 @@ import (
 func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "validate-interface-contract",
-		Summary: "Validate the standardized Interface Contract section in plans and issues",
+		Summary: "Validate the standardized Interface Contract section in plans and specs",
 		Usage:   "aidd validate-interface-contract [file|-]",
 		Run:     runValidateInterfaceContract,
 	})
