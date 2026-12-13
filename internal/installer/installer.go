@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -18,11 +20,36 @@ import (
 // ErrInvalidInstallOptions is returned when required install options are missing or invalid.
 var ErrInvalidInstallOptions = errors.New("installer: invalid install options")
 
+var defaultSourceFS fs.FS
+
+// SetDefaultSourceFS configures the fallback filesystem (typically embedded assets)
+// used when InstallOptions.SourceDir and SourceFS are both empty.
+func SetDefaultSourceFS(fsys fs.FS) {
+	defaultSourceFS = fsys
+}
+
+// DefaultTargetDir returns the canonical global installation directory for a runtime.
+func DefaultTargetDir(runtimeName string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("installer: resolve user home directory: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(runtimeName)) {
+	case "agy":
+		return filepath.Join(home, ".gemini", "config", "plugins", "my-agents"), nil
+	case "codex":
+		return filepath.Join(home, ".codex"), nil
+	default:
+		return "", fmt.Errorf("%w: unsupported runtime %q (expected one of: %s)", ErrInvalidInstallOptions, runtimeName, strings.Join(adapter.SupportedRuntimes(), ", "))
+	}
+}
+
 // InstallOptions configures a runtime asset installation.
 type InstallOptions struct {
 	Runtime    string // "agy" | "codex"
-	SourceDir  string // repository root containing canonical assets
-	TargetDir  string // destination root (e.g. ~/.gemini/config/plugins/my-agents or <project>/.codex)
+	SourceDir  string // repository root containing canonical assets (takes precedence over SourceFS)
+	SourceFS   fs.FS  // optional filesystem containing canonical assets (used when SourceDir is empty)
+	TargetDir  string // destination root (e.g. ~/.gemini/config/plugins/my-agents or ~/.codex)
 	BinaryPath string // optional explicit path to aidd binary
 	DryRun     bool
 }
@@ -41,20 +68,30 @@ func Install(opts InstallOptions) (InstallReport, error) {
 	if runtime != "agy" && runtime != "codex" {
 		return InstallReport{}, fmt.Errorf("%w: unsupported runtime %q (expected one of: %s)", ErrInvalidInstallOptions, opts.Runtime, strings.Join(adapter.SupportedRuntimes(), ", "))
 	}
-	if strings.TrimSpace(opts.SourceDir) == "" || strings.TrimSpace(opts.TargetDir) == "" {
-		return InstallReport{}, fmt.Errorf("%w: source and target directories are required", ErrInvalidInstallOptions)
+	if strings.TrimSpace(opts.TargetDir) == "" {
+		return InstallReport{}, fmt.Errorf("%w: target directory is required", ErrInvalidInstallOptions)
 	}
 
-	sourceDir := filepath.Clean(opts.SourceDir)
+	var srcFS fs.FS
+	if strings.TrimSpace(opts.SourceDir) != "" {
+		sourceDir := filepath.Clean(opts.SourceDir)
+		info, err := os.Stat(sourceDir)
+		if err != nil {
+			return InstallReport{}, fmt.Errorf("%w: source directory %q: %v", ErrInvalidInstallOptions, sourceDir, err)
+		}
+		if !info.IsDir() {
+			return InstallReport{}, fmt.Errorf("%w: source path %q is not a directory", ErrInvalidInstallOptions, sourceDir)
+		}
+		srcFS = os.DirFS(sourceDir)
+	} else if opts.SourceFS != nil {
+		srcFS = opts.SourceFS
+	} else if defaultSourceFS != nil {
+		srcFS = defaultSourceFS
+	} else {
+		return InstallReport{}, fmt.Errorf("%w: source directory or embedded assets required", ErrInvalidInstallOptions)
+	}
+
 	targetDir := filepath.Clean(opts.TargetDir)
-
-	info, err := os.Stat(sourceDir)
-	if err != nil {
-		return InstallReport{}, fmt.Errorf("%w: source directory %q: %v", ErrInvalidInstallOptions, sourceDir, err)
-	}
-	if !info.IsDir() {
-		return InstallReport{}, fmt.Errorf("%w: source path %q is not a directory", ErrInvalidInstallOptions, sourceDir)
-	}
 
 	report := InstallReport{
 		Runtime:      runtime,
@@ -64,11 +101,11 @@ func Install(opts InstallOptions) (InstallReport, error) {
 
 	switch runtime {
 	case "agy":
-		if err := installAGY(sourceDir, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+		if err := installAGY(srcFS, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
 			return InstallReport{}, err
 		}
 	case "codex":
-		if err := installCodex(sourceDir, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+		if err := installCodex(srcFS, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
 			return InstallReport{}, err
 		}
 	}
@@ -76,9 +113,9 @@ func Install(opts InstallOptions) (InstallReport, error) {
 	return report, nil
 }
 
-func installAGY(sourceDir, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
-	srcHooksPath := filepath.Join(sourceDir, "hooks.json")
-	srcHooks, err := readJSONObject(srcHooksPath)
+func installAGY(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
+	const srcHooksPath = "hooks.json"
+	srcHooks, err := readJSONObjectFromFS(srcFS, srcHooksPath)
 	if err != nil {
 		return fmt.Errorf("installer: read source hooks %q: %w", srcHooksPath, err)
 	}
@@ -112,15 +149,15 @@ func installAGY(sourceDir, targetDir, binaryPath string, dryRun bool, report *In
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, "hooks.json")
 
-	if err := copyOptionalFile(filepath.Join(sourceDir, "plugin.json"), filepath.Join(targetDir, "plugin.json"), "plugin.json", dryRun, report); err != nil {
+	if err := copyOptionalFileFromFS(srcFS, "plugin.json", filepath.Join(targetDir, "plugin.json"), "plugin.json", dryRun, report); err != nil {
 		return err
 	}
-	return copyCanonicalAssets(sourceDir, targetDir, dryRun, report)
+	return copyCanonicalAssets(srcFS, targetDir, dryRun, report)
 }
 
-func installCodex(sourceDir, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
-	srcHooksPath := filepath.Join(sourceDir, "adapters", "codex", "hooks.json")
-	srcDoc, err := readJSONObject(srcHooksPath)
+func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
+	const srcHooksPath = "adapters/codex/hooks.json"
+	srcDoc, err := readJSONObjectFromFS(srcFS, srcHooksPath)
 	if err != nil {
 		return fmt.Errorf("installer: read codex source hooks %q: %w", srcHooksPath, err)
 	}
@@ -214,7 +251,7 @@ func installCodex(sourceDir, targetDir, binaryPath string, dryRun bool, report *
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, "hooks.json")
 
-	return copyCanonicalAssets(sourceDir, targetDir, dryRun, report)
+	return copyCanonicalAssets(srcFS, targetDir, dryRun, report)
 }
 
 // filterUnmanagedCodexEntries strips aidd-managed Codex hook handlers from an event slice
@@ -304,20 +341,18 @@ func replaceBinaryPath(node any, binaryPath string) {
 	}
 }
 
-func copyCanonicalAssets(sourceDir, targetDir string, dryRun bool, report *InstallReport) error {
-	rulesSrc := filepath.Join(sourceDir, "rules", "AGENTS.md")
+func copyCanonicalAssets(srcFS fs.FS, targetDir string, dryRun bool, report *InstallReport) error {
 	rulesDst := filepath.Join(targetDir, "rules", "AGENTS.md")
-	if err := copyOptionalFile(rulesSrc, rulesDst, "rules/AGENTS.md", dryRun, report); err != nil {
+	if err := copyOptionalFileFromFS(srcFS, "rules/AGENTS.md", rulesDst, "rules/AGENTS.md", dryRun, report); err != nil {
 		return err
 	}
 
-	skillsDir := filepath.Join(sourceDir, "skills")
-	entries, err := os.ReadDir(skillsDir)
+	entries, err := fs.ReadDir(srcFS, "skills")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("installer: read skills directory %q: %w", skillsDir, err)
+		return fmt.Errorf("installer: read skills directory: %w", err)
 	}
 
 	for _, entry := range entries {
@@ -325,10 +360,9 @@ func copyCanonicalAssets(sourceDir, targetDir string, dryRun bool, report *Insta
 			continue
 		}
 		skillName := entry.Name()
-		srcSkill := filepath.Join(skillsDir, skillName, "SKILL.md")
+		srcSkill := path.Join("skills", skillName, "SKILL.md")
 		dstSkill := filepath.Join(targetDir, "skills", skillName, "SKILL.md")
-		relPath := filepath.ToSlash(filepath.Join("skills", skillName, "SKILL.md"))
-		if err := copyOptionalFile(srcSkill, dstSkill, relPath, dryRun, report); err != nil {
+		if err := copyOptionalFileFromFS(srcFS, srcSkill, dstSkill, srcSkill, dryRun, report); err != nil {
 			return err
 		}
 	}
@@ -336,10 +370,10 @@ func copyCanonicalAssets(sourceDir, targetDir string, dryRun bool, report *Insta
 	return nil
 }
 
-func copyOptionalFile(srcPath, dstPath, relPath string, dryRun bool, report *InstallReport) error {
-	data, err := os.ReadFile(srcPath)
+func copyOptionalFileFromFS(srcFS fs.FS, srcPath, dstPath, relPath string, dryRun bool, report *InstallReport) error {
+	data, err := fs.ReadFile(srcFS, srcPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return fmt.Errorf("installer: read %q: %w", srcPath, err)
@@ -358,8 +392,8 @@ func copyOptionalFile(srcPath, dstPath, relPath string, dryRun bool, report *Ins
 	return nil
 }
 
-func readJSONObject(path string) (map[string]any, error) {
-	data, err := os.ReadFile(path)
+func readJSONObjectFromFS(srcFS fs.FS, name string) (map[string]any, error) {
+	data, err := fs.ReadFile(srcFS, name)
 	if err != nil {
 		return nil, err
 	}
@@ -416,8 +450,8 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	fs.SetOutput(stderr)
 
 	runtimeFlag := fs.String("runtime", "", fmt.Sprintf("Target runtime adapter (%s)", strings.Join(adapter.SupportedRuntimes(), ", ")))
-	sourceFlag := fs.String("source", ".", "Source repository directory containing canonical assets")
-	targetFlag := fs.String("target", "", "Destination installation directory")
+	sourceFlag := fs.String("source", "", "Repository root directory (default: embedded assets)")
+	targetFlag := fs.String("target", "", "Destination directory (default: ~/.gemini/config/plugins/my-agents for agy, ~/.codex for codex)")
 	binaryFlag := fs.String("binary", "", "Optional explicit path to the aidd binary")
 	dryRun := fs.Bool("dry-run", false, "Preview installation without writing files")
 	asJSON := fs.Bool("json", false, "Emit structured JSON report")
@@ -426,10 +460,21 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		return 1
 	}
 
+	sourceDir := strings.TrimSpace(*sourceFlag)
+	targetDir := strings.TrimSpace(*targetFlag)
+	if targetDir == "" && sourceDir == "" && defaultSourceFS != nil {
+		resolvedTarget, err := DefaultTargetDir(*runtimeFlag)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
+			return 1
+		}
+		targetDir = resolvedTarget
+	}
+
 	report, err := Install(InstallOptions{
 		Runtime:    *runtimeFlag,
-		SourceDir:  *sourceFlag,
-		TargetDir:  *targetFlag,
+		SourceDir:  sourceDir,
+		TargetDir:  targetDir,
 		BinaryPath: *binaryFlag,
 		DryRun:     *dryRun,
 	})

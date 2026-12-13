@@ -39,9 +39,30 @@ O comando `make demo` (`./bin/aidd verify`) cria um repositório Git temporário
 
 ---
 
-## Instalação no Antigravity (AGY)
+## Instalação (Antigravity AGY e OpenAI Codex CLI)
 
-Pré-requisitos: Go `>= 1.22`, Git e Antigravity CLI (`agy`).
+Pré-requisitos: Go `>= 1.22` e Git.
+
+### Opção 1 — Instalação Online (Recomendada, sem `git clone`)
+
+O binário `aidd` embute os assets canônicos (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md` e `adapters/codex/hooks.json`) via `//go:embed`, permitindo instalar o harness em qualquer máquina sem clonar o repositório:
+
+```bash
+go install github.com/VitorJacom/my-agents/cmd/aidd@latest
+
+# Instalar no Antigravity (AGY) — cria plugin global em ~/.gemini/config/plugins/my-agents
+aidd install --runtime agy
+
+# Instalar no OpenAI Codex CLI — faz merge idempotente em ~/.codex (preservando hooks existentes)
+aidd install --runtime codex
+```
+
+> **Notas:**
+> - Certifique-se de que `$(go env GOPATH)/bin` esteja no seu `$PATH`.
+> - No **AGY**, o comando registra os assets como plugin nativo global (`~/.gemini/config/plugins/my-agents`). No **Codex CLI**, faz merge idempotente em `~/.codex/hooks.json` preservando hooks de terceiros (aceite o prompt de confiança de hooks uma vez na TUI interativa do `codex`).
+> - Todo novo terminal em qualquer projeto herda automaticamente `SessionStart` (`aidd context`) e `PreToolUse` (`aidd guard` + `--golden-rule`).
+
+### Opção 2 — Instalação Local via `git clone` (Desenvolvimento / Customização)
 
 ```bash
 # 1. Clonar o repositório e compilar o binário do harness
@@ -52,9 +73,13 @@ make build
 # 2. (Opcional) Instalar o binário aidd no PATH para uso em qualquer projeto
 cp bin/aidd ~/.local/bin/aidd
 
-# 3. Registrar e validar o plugin no Antigravity (AGY)
+# 3. Registrar o plugin no Antigravity (AGY) ou instalar a partir do checkout local
 agy plugin install "$(pwd)"
 agy plugin list
+
+# Ou instalar explicitamente a partir do diretório local:
+./bin/aidd install --runtime agy --source . --target ~/.gemini/config/plugins/my-agents
+./bin/aidd install --runtime codex --source . --target ~/.codex
 ```
 
 > Os hooks em `hooks.json` operam em modo **fail-closed**: resolvem `./bin/aidd` ➔ `aidd` no `PATH` ➔ `go run ./cmd/aidd`, falhando explicitamente caso o harness não esteja disponível.
@@ -72,6 +97,8 @@ agy plugin list
 | `aidd context` | Hook `SessionStart`: carrega `PROJECT_CONTEXT.md` + estado volátil do Git |
 | `aidd metrics-collector` | Coleta telemetria estruturada de execuções |
 | `aidd verify` | Loop fechado de prova ponta a ponta (4 cenários auto-limpantes) |
+| `aidd install` | Instala e faz merge idempotente de hooks, regras e skills para `agy` ou `codex` (usando assets embutidos ou `--source`) |
+| `aidd trace` | Inspeciona o log de rastreamento de execuções do harness (Dev Mode) |
 | `aidd version` | Imprime versão e commit do binário |
 
 ---

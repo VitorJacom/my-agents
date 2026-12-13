@@ -8,6 +8,7 @@
 
 ## Canonical Directory Structure
 - `cmd/aidd/` — Single CLI entrypoint (`guard`, `sandbox`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `install`, `trace`, `version`).
+- `assets.go` — `//go:embed` canonical runtime assets (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md`, `adapters/codex/hooks.json`) bundled into the `aidd` binary.
 - `internal/` — Pure Go deterministic engine (`adapter/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`).
 - `adapters/codex/hooks.json` — Native Codex CLI hook configuration.
 - `agents/` — Domain-agnostic engineering roles (`planner`, `system-architect`, `coder`, `qa-engineer`, `gatekeeper`).
