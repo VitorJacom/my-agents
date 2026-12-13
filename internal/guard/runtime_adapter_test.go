@@ -236,39 +236,43 @@ func TestRunCLI_RuntimeAdapter_GoldenRuleWithCWD(t *testing.T) {
 		}
 	})
 
-	t.Run("agy_non_git_dir_fails_closed", func(t *testing.T) {
+	t.Run("agy_non_git_dir_skips_with_warning", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := RunCLI(context.Background(), []string{"--golden-rule", "--runtime", "agy"}, strings.NewReader(agyPayload(nonGitDir)), &stdout, &stderr)
 		if code != 0 {
-			t.Fatalf("expected exit 0 for AGY fail-closed deny, got %d", code)
+			t.Fatalf("expected exit 0 for AGY non-git skip, got %d (stderr=%q)", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "FAIL [guard/golden-rule]") {
-			t.Fatalf("expected golden-rule error on stderr, got %q", stderr.String())
+		errOut := stderr.String()
+		if !strings.Contains(errOut, "WARN [guard/golden-rule]") || !strings.Contains(errOut, "not a git repository") {
+			t.Fatalf("expected concise non-git warning on stderr, got %q", errOut)
+		}
+		if strings.Contains(errOut, "usage: git diff") || strings.Contains(errOut, "--no-index") {
+			t.Fatalf("stderr should not leak git diff usage text, got %q", errOut)
 		}
 		var resp map[string]string
 		if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
 			t.Fatalf("invalid JSON stdout %q: %v", stdout.String(), err)
 		}
-		if resp["decision"] != "deny" {
-			t.Fatalf("expected decision=deny, got %+v", resp)
+		if resp["decision"] != "allow" {
+			t.Fatalf("expected decision=allow, got %+v", resp)
 		}
 	})
 
-	t.Run("codex_non_git_dir_fails_closed", func(t *testing.T) {
+	t.Run("codex_non_git_dir_skips_with_warning", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		code := RunCLI(context.Background(), []string{"--golden-rule", "--runtime", "codex"}, strings.NewReader(codexPayload(nonGitDir)), &stdout, &stderr)
-		if code != 2 {
-			t.Fatalf("expected exit 2 for Codex fail-closed block, got %d", code)
+		if code != 0 {
+			t.Fatalf("expected exit 0 for Codex non-git skip, got %d (stderr=%q)", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "FAIL [guard/golden-rule]") {
-			t.Fatalf("expected golden-rule error on stderr, got %q", stderr.String())
+		if stdout.Len() != 0 {
+			t.Fatalf("expected empty stdout for Codex allow, got %q", stdout.String())
 		}
-		var resp map[string]string
-		if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
-			t.Fatalf("invalid JSON stdout %q: %v", stdout.String(), err)
+		errOut := stderr.String()
+		if !strings.Contains(errOut, "WARN [guard/golden-rule]") || !strings.Contains(errOut, "not a git repository") {
+			t.Fatalf("expected concise non-git warning on stderr, got %q", errOut)
 		}
-		if resp["decision"] != "block" {
-			t.Fatalf("expected decision=block, got %+v", resp)
+		if strings.Contains(errOut, "usage: git diff") || strings.Contains(errOut, "--no-index") {
+			t.Fatalf("stderr should not leak git diff usage text, got %q", errOut)
 		}
 	})
 }

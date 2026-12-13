@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -425,12 +426,22 @@ func readOptionalJSONObject(path string) (map[string]any, bool, error) {
 	return out, true, nil
 }
 
+func marshalPrettyJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func writeJSONFile(path string, payload any, dryRun bool) error {
-	encoded, err := json.MarshalIndent(payload, "", "  ")
+	encoded, err := marshalPrettyJSON(payload)
 	if err != nil {
 		return fmt.Errorf("installer: encode JSON for %q: %w", path, err)
 	}
-	encoded = append(encoded, '\n')
 
 	if dryRun {
 		return nil

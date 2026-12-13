@@ -207,6 +207,46 @@ func TestInstall_FromSourceFS(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves_shell_redirection_without_html_escaping", func(t *testing.T) {
+		shellFS := fstest.MapFS{
+			"hooks.json": &fstest.MapFile{
+				Data: []byte(`{
+  "safety-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'if command -v aidd >/dev/null 2>&1; then exec aidd guard --runtime agy; fi'"
+          }
+        ]
+      }
+    ]
+  }
+}
+`),
+			},
+		}
+		dst := t.TempDir()
+		if _, err := Install(InstallOptions{
+			Runtime:   "agy",
+			SourceFS:  shellFS,
+			TargetDir: dst,
+		}); err != nil {
+			t.Fatalf("Install(agy, shellFS) failed: %v", err)
+		}
+
+		hooksContent := readFileString(t, filepath.Join(dst, "hooks.json"))
+		if !strings.Contains(hooksContent, ">/dev/null 2>&1") {
+			t.Errorf("installed hooks.json should contain literal >/dev/null 2>&1:\n%s", hooksContent)
+		}
+		if strings.Contains(hooksContent, `\u003e`) || strings.Contains(hooksContent, `\u0026`) {
+			t.Errorf("installed hooks.json must not HTML-escape > or &:\n%s", hooksContent)
+		}
+	})
+
 	t.Run("missing_all_sources_returns_invalid_options", func(t *testing.T) {
 		SetDefaultSourceFS(nil)
 		t.Cleanup(func() { SetDefaultSourceFS(nil) })

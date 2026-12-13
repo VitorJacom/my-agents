@@ -407,6 +407,14 @@ func CheckGoldenRule(ctx context.Context, repoDir, baseRef string, protectedPref
 		timeout = DefaultTimeout
 	}
 
+	if !isInsideGitRepo(ctx, repoDir, timeout) {
+		return Result{
+			Allowed: true,
+			Rule:    "golden-rule",
+			Reason:  "directory is not a git repository; skipping golden-rule check",
+		}, nil
+	}
+
 	seen := make(map[string]struct{})
 	collect := func(args ...string) error {
 		out, err := runGit(ctx, repoDir, timeout, args...)
@@ -498,6 +506,11 @@ func matchesProtected(file, pattern string) bool {
 		return strings.HasSuffix(file, strings.TrimPrefix(p, "*"))
 	}
 	return strings.HasPrefix(file, p)
+}
+
+func isInsideGitRepo(ctx context.Context, dir string, timeout time.Duration) bool {
+	out, err := runGit(ctx, dir, timeout, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(out) == "true"
 }
 
 func runGit(ctx context.Context, dir string, timeout time.Duration, args ...string) (string, error) {
@@ -593,6 +606,9 @@ func emitResult(stdout, stderr io.Writer, asJSON bool, res Result, failCode int)
 	}
 
 	if res.Allowed {
+		if res.Reason != "" {
+			fmt.Fprintf(stderr, "WARN [guard/%s]: %s\n", res.Rule, res.Reason)
+		}
 		fmt.Fprintf(stdout, "PASS [guard/%s]\n", res.Rule)
 		return ExitCodeOK
 	}
@@ -683,6 +699,9 @@ func runRuntimeGuard(
 				return ExitCodeBlocked
 			}
 			return exitCode
+		}
+		if res.Reason != "" {
+			fmt.Fprintf(stderr, "WARN [guard/golden-rule]: %s\n", res.Reason)
 		}
 		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 			Allowed: true,

@@ -301,7 +301,7 @@ func TestIntegration_AGYHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("pre_tool_use_golden_rule_non_git_cwd_fails_closed", func(t *testing.T) {
+	t.Run("pre_tool_use_golden_rule_non_git_cwd_skips_with_warning", func(t *testing.T) {
 		nonGitDir := t.TempDir()
 		payload := mustJSON(t, map[string]any{
 			"hookEventName": "PreToolUse",
@@ -314,17 +314,20 @@ func TestIntegration_AGYHooks(t *testing.T) {
 		})
 		rc, stdout, stderr := runHookCommand(t, pluginDir, goldenRuleCmd, payload)
 		if rc != 0 {
-			t.Fatalf("expected exit 0 for AGY fail-closed deny, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
+			t.Fatalf("expected exit 0 for AGY non-git skip, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
 		}
 		var dec agyDecision
 		if err := json.Unmarshal([]byte(stdout), &dec); err != nil {
 			t.Fatalf("unmarshal stdout %q: %v", stdout, err)
 		}
-		if dec.Decision != "deny" || strings.TrimSpace(dec.Reason) == "" {
-			t.Fatalf("expected decision deny with non-empty reason, got %+v", dec)
+		if dec.Decision != "allow" {
+			t.Fatalf("expected decision allow, got %+v", dec)
 		}
-		if strings.TrimSpace(stderr) == "" {
-			t.Fatalf("expected non-empty stderr on fail-closed golden-rule deny")
+		if !strings.Contains(stderr, "WARN [guard/golden-rule]") || !strings.Contains(stderr, "not a git repository") {
+			t.Fatalf("expected concise non-git warning on stderr, got %q", stderr)
+		}
+		if strings.Contains(stderr, "usage: git diff") || strings.Contains(stderr, "--no-index") {
+			t.Fatalf("stderr should not leak git diff usage text, got %q", stderr)
 		}
 	})
 
@@ -565,6 +568,28 @@ func TestIntegration_CodexHooks(t *testing.T) {
 		}
 		if strings.TrimSpace(stderr) == "" {
 			t.Fatalf("expected non-empty stderr on Codex golden-rule block")
+		}
+	})
+
+	t.Run("pre_tool_use_golden_rule_non_git_cwd_skips_with_warning", func(t *testing.T) {
+		nonGitDir := t.TempDir()
+		payload := mustJSON(t, map[string]any{
+			"tool_name":  "Bash",
+			"tool_input": map[string]any{"command": "go test ./..."},
+			"cwd":        nonGitDir,
+		})
+		rc, stdout, stderr := runHookCommand(t, codexDir, goldenRuleCmd, payload)
+		if rc != 0 {
+			t.Fatalf("expected exit 0 for Codex non-git skip, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
+		}
+		if strings.TrimSpace(stdout) != "" {
+			t.Fatalf("expected empty stdout on Codex allow, got %q", stdout)
+		}
+		if !strings.Contains(stderr, "WARN [guard/golden-rule]") || !strings.Contains(stderr, "not a git repository") {
+			t.Fatalf("expected concise non-git warning on stderr, got %q", stderr)
+		}
+		if strings.Contains(stderr, "usage: git diff") || strings.Contains(stderr, "--no-index") {
+			t.Fatalf("stderr should not leak git diff usage text, got %q", stderr)
 		}
 	})
 
