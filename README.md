@@ -14,6 +14,9 @@ make demo
 
 # 2. Rodar toda a suíte Go com race detector e cobertura
 make test
+
+# 3. (Opcional) Rodar a suíte E2E live contra os runtimes reais (agy + codex) com asserções via AIDD_DEV_MODE=1
+make e2e-live
 ```
 
 Saída real medida de `make demo` (`./bin/aidd verify`):
