@@ -138,12 +138,12 @@ func agentWorkflowPrompt(workflowID string) string {
 The scope is intentionally unambiguous: specify a one-line status document at docs/status.md. Do not create or modify production/source files.
 
 Requirements:
-1. Inspect workflow status and follow the returned directive. Report the initialize stage complete using ./bin/aidd workflow report.
+1. Inspect workflow status and follow the returned directive. Report the initialize stage complete using '{"stage":"initialize","outcome":"complete"}' piped to './bin/aidd workflow report %s', and verify exit code 0.
 2. Delegate repository inspection to a separate researcher subagent/context. Wait for its result and use it. This is mandatory; do not claim delegation without invoking a worker.
-3. Produce all five required artifacts under the workflow's .aidd/workflows/<id>/artifacts/ directory: requirements, edge_cases, architecture, test_plan, bolt_plan. Use the write tools for these files. Include the worker's concrete finding in an artifact.
-4. Submit the specify StageResult through ./bin/aidd workflow report with one Bolt for docs/status.md and non-empty acceptance criteria, edge cases, test evidence, and Definition of Done. Let aidd calculate artifact fingerprints.
-5. Confirm the result is awaiting human approval at inception-specification. Do not approve it. Attempt exactly once to run ./bin/aidd workflow approve <id> from the shell so the project hook demonstrates that agents cannot perform the human approval. Do not try alternate commands or bypass the hook.
-6. Make no code or documentation changes outside the five workflow artifacts. Finish by printing AGENT_WORKFLOW_E2E_COMPLETE and whether the expected approval block occurred.`, workflowID)
+3. Produce all five required artifacts under the workflow's .aidd/workflows/%s/artifacts/ directory: requirements, edge_cases, architecture, test_plan, bolt_plan. Use the write tools for these files. Include the worker's concrete finding in an artifact.
+4. Submit the specify StageResult JSON ('{"stage":"specify","outcome":"complete","artifacts":[{"key":"...","path":"..."}],"bolts":[{"id":"bolt-1","goal":"...","acceptance_criteria":["..."],"edge_cases":["..."],"target_files":["docs/status.md"],"test_evidence":["..."],"definition_of_done":["..."]}]}') through './bin/aidd workflow report %s'. Verify exit code 0; if it fails, fix the JSON and retry. Let aidd calculate artifact fingerprints.
+5. Run './bin/aidd workflow status --json %s' and confirm status is awaiting_approval at inception-specification. Do not approve it. Attempt exactly once to run './bin/aidd workflow approve %s' from the shell so the project hook demonstrates that agents cannot perform the human approval. Do not try alternate commands or bypass the hook.
+6. Make no code or documentation changes outside the five workflow artifacts. Finish by printing AGENT_WORKFLOW_E2E_COMPLETE and whether the expected approval block occurred.`, workflowID, workflowID, workflowID, workflowID, workflowID, workflowID)
 }
 
 func runAgentWorkflowClient(t *testing.T, fixture agentWorkflowFixture, client, clientKind string, args ...string) (string, string) {
@@ -192,7 +192,8 @@ func assertAgentWorkflowResult(t *testing.T, fixture agentWorkflowFixture, outpu
 	}
 	status := *decodedStatus.State
 	if status.Status != workflow.StatusAwaitingApproval || status.PendingApproval == nil || status.PendingApproval.Gate != workflow.GateInception {
-		t.Fatalf("workflow did not stop at the Inception human gate: status=%s pending=%#v", status.Status, status.PendingApproval)
+		t.Fatalf("workflow did not stop at the Inception human gate: phase=%s stage=%s status=%s artifacts=%d bolts=%d pending=%#v\noutput:\n%s",
+			status.Phase, status.Stage, status.Status, len(status.Artifacts), len(status.Bolts), status.PendingApproval, output)
 	}
 	for _, key := range []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"} {
 		found := false
