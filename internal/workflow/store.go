@@ -193,8 +193,9 @@ func (s *Store) Load(id string) (WorkflowState, error) {
 	if err := json.Unmarshal(stateData, &snapshot); err != nil {
 		return WorkflowState{}, fmt.Errorf("%w: invalid state snapshot: %v", ErrCorruptState, err)
 	}
-	if snapshot.SchemaVersion != CurrentSchemaVersion {
-		return WorkflowState{}, fmt.Errorf("%w: got %d, want %d", ErrUnsupportedSchema, snapshot.SchemaVersion, CurrentSchemaVersion)
+	snapshot, snapshotMigrated, err := MigrateState(snapshot)
+	if err != nil {
+		return WorkflowState{}, err
 	}
 	if err := validateState(snapshot); err != nil {
 		return WorkflowState{}, err
@@ -211,6 +212,11 @@ func (s *Store) Load(id string) (WorkflowState, error) {
 		right, _ := json.Marshal(last)
 		if !bytes.Equal(left, right) {
 			return WorkflowState{}, fmt.Errorf("%w: snapshot and event log disagree", ErrCorruptState)
+		}
+		if snapshotMigrated {
+			if err := s.writeSnapshot(statePath, snapshot); err != nil {
+				snapshot.PersistenceWarning = "state snapshot migration update failed; events.jsonl remains authoritative: " + err.Error()
+			}
 		}
 		return snapshot, nil
 	}
@@ -374,6 +380,11 @@ func readEvents(path string) ([]Event, error) {
 			if event.State.ID != filepath.Base(filepath.Dir(path)) {
 				return nil, fmt.Errorf("%w: event workflow identifier does not match its directory", ErrCorruptState)
 			}
+			migrated, _, err := MigrateState(event.State)
+			if err != nil {
+				return nil, err
+			}
+			event.State = migrated
 			if err := validateState(event.State); err != nil {
 				return nil, err
 			}
@@ -524,6 +535,9 @@ func validateState(state WorkflowState) error {
 			return ErrDuplicateContext
 		}
 		seen[execution.ContextID] = struct{}{}
+	}
+	if err := validateWorkers(state); err != nil {
+		return err
 	}
 	return nil
 }

@@ -121,6 +121,9 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 	if state.Status != StatusActive || state.PendingApproval != nil || result.Stage != state.Stage {
 		return Directive{}, fmt.Errorf("%w: report stage %q is not the active stage %q", ErrInvalidTransition, result.Stage, state.Stage)
 	}
+	if err := validateReportBoltID(state, result); err != nil {
+		return Directive{}, err
+	}
 	if result.Outcome == ResultFailed {
 		state, err = cloneState(state)
 		if err != nil {
@@ -138,6 +141,9 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		state.Failures = append(state.Failures, StageFailure{Stage: state.Stage, ContextID: strings.TrimSpace(result.ContextID), Findings: findings, At: now.UTC()})
 		state.Findings = append([]string(nil), findings...)
 		state.Status = StatusActive
+		if bolt := currentBolt(state); bolt != nil && isConstructionStage(state.Stage) {
+			setWorkerState(&state, bolt.ID, roleForStage(state.Stage), result.ContextID, bolt.SandboxPath, WorkerFailed, state.Stage == StageImplement, now.UTC())
+		}
 		if state.Stage == StageVerify || state.Stage == StageReview {
 			state.Stage = StageImplement
 		}
@@ -164,6 +170,9 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			if err := recordContext(&state, result.Stage, result.ContextID); err != nil {
 				return Directive{}, err
 			}
+		}
+		if bolt := currentBolt(state); bolt != nil && isConstructionStage(state.Stage) {
+			setWorkerState(&state, bolt.ID, roleForStage(state.Stage), result.ContextID, bolt.SandboxPath, WorkerFailed, state.Stage == StageImplement, now.UTC())
 		}
 		if state.Stage == StageVerify || state.Stage == StageReview {
 			state.Stage = StageImplement
@@ -210,6 +219,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		if err != nil {
 			return Directive{}, err
 		}
+		state.Workers = initWorkers(state.Bolts, now.UTC())
 		state.Phase = PhaseInception
 		if err := e.requestApproval(&state, GateInception, StageSpecify, "Approve requirements, edge cases, architecture, tests, and Bolt plan", now.UTC()); err != nil {
 			return Directive{}, err
@@ -243,6 +253,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		}
 		state.Bolts[state.BoltIndex].SandboxPath = sandboxRelative
 		state.Bolts[state.BoltIndex].BaseCommit = strings.TrimSpace(baseCommit)
+		setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", "", sandboxRelative, WorkerActive, true, now.UTC())
 		state.Stage = StageImplement
 	case StageImplement:
 		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
@@ -263,6 +274,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			return Directive{}, err
 		}
 		state.Bolts[state.BoltIndex].ImplementationFingerprint = implementationFingerprint
+		setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", result.ContextID, state.Bolts[state.BoltIndex].SandboxPath, WorkerReported, false, now.UTC())
 		state.Stage = StageVerify
 	case StageVerify:
 		if err := recordContext(&state, StageVerify, result.ContextID); err != nil {
@@ -282,6 +294,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		}
 		if len(cleanStrings(result.Findings)) > 0 {
 			state.Findings = cleanStrings(result.Findings)
+			setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", "", state.Bolts[state.BoltIndex].SandboxPath, WorkerFailed, false, now.UTC())
 			state.Stage = StageImplement
 			break
 		}
@@ -295,6 +308,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		}
 		if len(cleanStrings(result.Findings)) > 0 {
 			state.Findings = cleanStrings(result.Findings)
+			setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", "", state.Bolts[state.BoltIndex].SandboxPath, WorkerFailed, false, now.UTC())
 			state.Stage = StageImplement
 			break
 		}

@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const CurrentSchemaVersion = 1
+const (
+	MinSupportedSchemaVersion = 1
+	CurrentSchemaVersion      = 2
+)
 
 type Phase string
 type Scope string
@@ -22,6 +25,7 @@ type DirectiveKind string
 type ApprovalGate string
 type DecisionKind string
 type ResultKind string
+type WorkerStatus string
 
 const (
 	PhaseInitialization Phase = "initialization"
@@ -69,6 +73,11 @@ const (
 	ResultComplete      ResultKind = "complete"
 	ResultNeedsRevision ResultKind = "needs-revision"
 	ResultFailed        ResultKind = "failed"
+
+	WorkerPending  WorkerStatus = "pending"
+	WorkerActive   WorkerStatus = "active"
+	WorkerReported WorkerStatus = "reported"
+	WorkerFailed   WorkerStatus = "failed"
 )
 
 var (
@@ -143,6 +152,18 @@ type ExecutionContext struct {
 	ContextID string `json:"context_id"`
 }
 
+// WorkerRecord persists per-Bolt worker execution state so interrupted waves
+// can resume only incomplete or failed Bolts without re-running finished work.
+type WorkerRecord struct {
+	BoltID      string       `json:"bolt_id"`
+	Role        string       `json:"role,omitempty"`
+	ContextID   string       `json:"context_id,omitempty"`
+	SandboxPath string       `json:"sandbox_path,omitempty"`
+	Status      WorkerStatus `json:"status"`
+	Attempt     int          `json:"attempt,omitempty"`
+	UpdatedAt   time.Time    `json:"updated_at,omitempty"`
+}
+
 type ApprovalRequest struct {
 	Gate        ApprovalGate `json:"gate"`
 	EventID     string       `json:"event_id"`
@@ -175,6 +196,7 @@ type WorkflowState struct {
 	Artifacts          []Artifact         `json:"artifacts,omitempty"`
 	Bolts              []Bolt             `json:"bolts,omitempty"`
 	ExecutionWaves     [][]string         `json:"execution_waves,omitempty"`
+	Workers            []WorkerRecord     `json:"workers,omitempty"`
 	PendingApproval    *ApprovalRequest   `json:"pending_approval,omitempty"`
 	Decisions          []HumanDecision    `json:"decisions,omitempty"`
 	Evidence           []Evidence         `json:"evidence,omitempty"`
@@ -188,6 +210,7 @@ type WorkflowState struct {
 
 type StageResult struct {
 	Stage                     Stage      `json:"stage"`
+	BoltID                    string     `json:"bolt_id,omitempty"`
 	Outcome                   ResultKind `json:"outcome"`
 	Artifacts                 []Artifact `json:"artifacts,omitempty"`
 	Bolts                     []Bolt     `json:"bolts,omitempty"`

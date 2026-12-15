@@ -7,6 +7,8 @@
     "internal/gate/integration_gate_workflow_test.go",
     "Makefile",
     "internal/workflow/state.go",
+    "internal/workflow/migration.go",
+    "internal/workflow/migration_test.go",
     "internal/workflow/engine.go",
     "internal/workflow/waves.go",
     "internal/workflow/store.go",
