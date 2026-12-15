@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"io"
+
 	"github.com/VitorJacom/my-agents/internal/cli"
 	"github.com/VitorJacom/my-agents/internal/verify"
 )
@@ -9,7 +12,14 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "verify",
 		Summary: "Run the 4-scenario closed-loop harness verification (sandbox, guard, contract, gate)",
-		Usage:   "aidd verify [--json]",
-		Run:     verify.RunCLI,
+		Usage:   "aidd verify [--json] | aidd verify e2e-evidence <run|check> --profile runtime-hooks",
+		Run:     runVerifyCLI,
 	})
+}
+
+func runVerifyCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "e2e-evidence" {
+		return runE2EEvidenceCLI(ctx, args[1:], stdin, stdout, stderr)
+	}
+	return verify.RunCLI(ctx, args, stdin, stdout, stderr)
 }
