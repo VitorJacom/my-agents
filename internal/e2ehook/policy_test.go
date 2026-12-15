@@ -14,7 +14,7 @@ func TestRequiredProfiles(t *testing.T) {
 		{name: "docs only", paths: []string{"README.md", "docs/testing/usage.md"}, want: []string{}},
 		{name: "runtime hooks", paths: []string{"hooks.json", ".aidd.json", "internal/guard/guard.go", "internal/installer/install.go"}, want: []string{RuntimeHooks}},
 		{name: "shared CLI dispatch", paths: []string{"cmd/aidd/main.go", "internal/cli/registry.go"}, want: []string{RuntimeHooks}},
-		{name: "workflow unsupported", paths: []string{"internal/workflow/engine.go"}, want: []string{AgentWorkflow}},
+		{name: "agent workflow", paths: []string{"internal/workflow/engine.go"}, want: []string{AgentWorkflow}},
 		{name: "embedding manifest conservatively covers both", paths: []string{"assets.go"}, want: []string{AgentWorkflow, RuntimeHooks}},
 		{name: "mixed paths sorted and unique", paths: []string{"skills/planner/SKILL.md", "hooks.json", "agents/planner/agent.md"}, want: []string{AgentWorkflow, RuntimeHooks}},
 		{name: "runtime file renamed out is still represented by git diff", paths: []string{"adapters/codex/hooks.json", "docs/hooks.md"}, want: []string{RuntimeHooks}},
@@ -33,7 +33,10 @@ func TestValidateSupported(t *testing.T) {
 	if err := ValidateSupported([]string{RuntimeHooks}); err != nil {
 		t.Fatalf("runtime-hooks rejected: %v", err)
 	}
-	if err := ValidateSupported([]string{AgentWorkflow}); err == nil {
-		t.Fatal("agent-workflow unexpectedly accepted")
+	if err := ValidateSupported([]string{AgentWorkflow}); err != nil {
+		t.Fatalf("agent-workflow rejected: %v", err)
+	}
+	if err := ValidateSupported([]string{"unknown"}); err == nil {
+		t.Fatal("unknown profile unexpectedly accepted")
 	}
 }

@@ -26,7 +26,7 @@ func TestE2EEvidenceCLI(t *testing.T) {
 
 	t.Run("unsupported profile", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runE2EEvidenceCLI(context.Background(), []string{"run", "--profile", "agent-workflow", "--repo", repo}, strings.NewReader(""), &stdout, &stderr)
+		code := runE2EEvidenceCLI(context.Background(), []string{"run", "--profile", "unknown-profile", "--repo", repo}, strings.NewReader(""), &stdout, &stderr)
 		if code != 2 || !strings.Contains(stderr.String(), "unsupported profile") {
 			t.Fatalf("run = %d, stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}

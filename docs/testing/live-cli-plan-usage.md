@@ -39,7 +39,11 @@ Este arquivo registra propósito, modo de uso e evidências consultadas. Ele nã
 
 O gate é opcional e afeta apenas a configuração Git local deste clone. Ative com `make install-e2e-hook` e remova com `make remove-e2e-hook`. A instalação recusa substituir qualquer `core.hooksPath` já configurado; não altera configuração global. O hook classifica os caminhos dos commits enviados, valida a evidência local exigida e nunca inicia Codex, AGY ou uma chamada de modelo.
 
-O perfil `runtime-hooks` é coberto por `make e2e-live`. Alterações em `agents/`, `skills/`, `rules/AGENTS.md`, `internal/workflow/` e no fluxo de agentes exigem `agent-workflow`; esse perfil ainda não existe e o push é bloqueado até que haja um E2E real para ele. O teste atual de hooks não substitui essa validação. Alterações só documentais e mudanças tratadas pelos gates determinísticos não exigem um perfil live.
+O perfil `runtime-hooks` é coberto por `make e2e-live PROFILE=runtime-hooks`. Ele verifica que os hooks de projeto carregam contexto e bloqueiam uma edição protegida.
+
+O perfil `agent-workflow` é coberto por `make e2e-live PROFILE=agent-workflow`. Codex e AGY rodam em fixtures de projeto independentes, usam os assets instalados da worktree, delegam a pesquisa a um subagente e conduzem uma tarefa curta até o gate de aprovação da especificação. O teste confere os artefatos e a transição persistida para `awaiting_approval`, confirma que o agente não consegue executar `workflow approve` pelo hook e verifica que nenhum arquivo do projeto foi alterado. O teste não aprova em nome do usuário e não avalia a qualidade semântica do plano por outro LLM.
+
+Alterações em `agents/`, `skills/`, `rules/AGENTS.md`, `internal/workflow/` e no fluxo de agentes exigem `agent-workflow`; mudanças em hooks/runtime exigem `runtime-hooks`. Arquivos compartilhados como `assets.go` exigem ambos. Alterações só documentais gerais e mudanças tratadas pelos gates determinísticos não exigem perfil live.
 
 Uma evidência guarda um único commit e árvore. Portanto, cada ref enviada que exigir E2E precisa apontar para esse mesmo commit. Pushes de múltiplos alvos/árvores falham com instruções para validar e enviar os commits separadamente. Exclusões de refs e refs auxiliares como notas são ignoradas. Branches novas e tags de código são comparadas com o merge-base da branch padrão remota; se esse histórico não estiver disponível localmente, o gate falha e pede um `git fetch`.
 

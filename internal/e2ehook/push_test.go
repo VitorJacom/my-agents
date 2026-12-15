@@ -127,17 +127,21 @@ func TestCheckPushDeletionAndAuxiliaryRefSkip(t *testing.T) {
 	}
 }
 
-func TestCheckPushFailsClosedForAgentWorkflowAndUnrelatedTarget(t *testing.T) {
-	t.Run("agent workflow is unsupported", func(t *testing.T) {
+func TestCheckPushRequiresAgentWorkflowEvidenceAndUnrelatedTarget(t *testing.T) {
+	t.Run("agent workflow evidence is required", func(t *testing.T) {
 		repo := newHookRepo(t)
 		base := gitHook(t, repo, "rev-parse", "HEAD")
 		target := commitHookFile(t, repo, "agents/new/agent.md", "role\n", "add agent")
-		err := CheckPush(context.Background(), repo, "origin", []RefUpdate{{LocalRef: "refs/heads/feature", LocalSHA: target, RemoteRef: "refs/heads/feature", RemoteSHA: base}}, func(string) error {
-			t.Fatal("unsupported profile reached evidence checker")
-			return nil
+		checked := ""
+		err := CheckPush(context.Background(), repo, "origin", []RefUpdate{{LocalRef: "refs/heads/feature", LocalSHA: target, RemoteRef: "refs/heads/feature", RemoteSHA: base}}, func(profile string) error {
+			checked = profile
+			return errors.New("missing evidence")
 		})
-		if err == nil || !strings.Contains(err.Error(), AgentWorkflow) {
-			t.Fatalf("error = %v, want unsupported agent-workflow", err)
+		if checked != AgentWorkflow {
+			t.Fatalf("checked profile = %q, want %q", checked, AgentWorkflow)
+		}
+		if err == nil || !strings.Contains(err.Error(), AgentWorkflow) || !strings.Contains(err.Error(), "PROFILE=agent-workflow") {
+			t.Fatalf("error = %v, want missing agent-workflow evidence and run command", err)
 		}
 	})
 	t.Run("target must be current exact commit", func(t *testing.T) {

@@ -54,6 +54,7 @@ func agentWorkflowPath(name string) bool {
 	return under(name, "agents") || under(name, "skills") ||
 		name == "rules/AGENTS.md" || under(name, "internal/workflow") ||
 		name == "cmd/aidd/cmd_workflow.go" ||
+		name == "cmd/aidd/e2e_live_agent_workflow_test.go" ||
 		name == "assets.go" ||
 		name == "internal/ctxloader/workflow_context.go" ||
 		name == "internal/ctxloader/workflow_context_test.go"
@@ -83,8 +84,8 @@ func under(name, directory string) bool {
 // implemented live scenario. Never substitute a different profile.
 func ValidateSupported(profiles []string) error {
 	for _, profile := range profiles {
-		if profile != RuntimeHooks {
-			return fmt.Errorf("required live profile %q is not available; the local E2E currently supports only %q. Add a real profile before pushing these changes", profile, RuntimeHooks)
+		if profile != RuntimeHooks && profile != AgentWorkflow {
+			return fmt.Errorf("required live profile %q is not available; supported profiles are %q and %q", profile, RuntimeHooks, AgentWorkflow)
 		}
 	}
 	return nil

@@ -124,7 +124,7 @@ func CheckPush(ctx context.Context, repoRoot, remote string, updates []RefUpdate
 	}
 	for _, profile := range ordered {
 		if err := checkEvidence(profile); err != nil {
-			return fmt.Errorf("e2e hook: required profile %q has no fresh evidence: %w; run `make e2e-live` on this exact clean commit and retry the push", profile, err)
+			return fmt.Errorf("e2e hook: required profile %q has no fresh evidence: %w; run `make e2e-live PROFILE=%s` on this exact clean commit and retry the push", profile, err, profile)
 		}
 	}
 	return nil

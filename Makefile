@@ -21,8 +21,10 @@ demo: build
 e2e: build
 	go test -tags=e2e -v ./cmd/aidd -run TestE2E
 
+PROFILE ?= runtime-hooks
+
 e2e-live:
-	go run ./cmd/aidd verify e2e-evidence run --profile runtime-hooks
+	go run ./cmd/aidd verify e2e-evidence run --profile $(PROFILE)
 
 install-e2e-hook:
 	go run ./cmd/aidd verify e2e-evidence hook-install

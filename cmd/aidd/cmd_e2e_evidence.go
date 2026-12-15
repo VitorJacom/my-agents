@@ -16,7 +16,7 @@ import (
 
 func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || !validEvidenceAction(args[0]) {
-		fmt.Fprintln(stderr, "Usage: aidd verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [--profile runtime-hooks] [--repo <dir>]")
+		fmt.Fprintln(stderr, "Usage: aidd verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [--profile runtime-hooks|agent-workflow] [--repo <dir>]")
 		return 1
 	}
 	action := args[0]
@@ -56,9 +56,10 @@ func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdo
 			cmd.Stderr = stderr
 			return cmd.Run()
 		}, func() error {
-			cmd := exec.CommandContext(ctx, "go", "test", "-tags=e2e", "-v", "-timeout", "180s", "./cmd/aidd", "-run", "TestE2E_LiveRuntimeIsolated")
+			testName := liveE2ETestName(*profile)
+			cmd := exec.CommandContext(ctx, "go", "test", "-tags=e2e", "-v", "-timeout", "300s", "./cmd/aidd", "-run", testName)
 			cmd.Dir = *repo
-			cmd.Env = liveE2EEnvironment(os.Environ())
+			cmd.Env = liveE2EEnvironmentForProfile(os.Environ(), *profile)
 			cmd.Stdout = stdout
 			cmd.Stderr = stderr
 			return cmd.Run()
@@ -129,6 +130,30 @@ func liveE2EEnvironment(environment []string) []string {
 		result = append(result, entry)
 	}
 	return append(result, "AIDD_E2E_LIVE=1", "AIDD_E2E_STRICT=1")
+}
+
+func liveE2EEnvironmentForProfile(environment []string, profile string) []string {
+	base := liveE2EEnvironment(environment)
+	result := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == "AIDD_E2E_PROFILE" {
+			continue
+		}
+		result = append(result, entry)
+	}
+	return append(result, "AIDD_E2E_PROFILE="+profile)
+}
+
+func liveE2ETestName(profile string) string {
+	switch profile {
+	case e2evidence.RuntimeHooks:
+		return "TestE2E_LiveRuntimeIsolated"
+	case e2evidence.AgentWorkflow:
+		return "TestE2E_LiveAgentWorkflow"
+	default:
+		return ""
+	}
 }
 
 func runtimeVersions(ctx context.Context) (map[string]string, error) {

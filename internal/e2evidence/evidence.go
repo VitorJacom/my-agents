@@ -23,6 +23,7 @@ import (
 const (
 	SchemaVersion = 1
 	RuntimeHooks  = "runtime-hooks"
+	AgentWorkflow = "agent-workflow"
 	recordPath    = ".aidd/e2e/evidence.json"
 	maxVersionLen = 120
 )
@@ -129,7 +130,7 @@ func Check(ctx context.Context, repoRoot, profile string) (Record, error) {
 	if !identity.clean {
 		return Record{}, ErrDirtyTree
 	}
-	_, _, _, evidenceFile, err := evidencePaths(repoRoot, false)
+	_, _, _, evidenceFile, err := evidencePaths(repoRoot, false, profile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return Record{}, ErrMissingEvidence
@@ -232,7 +233,7 @@ func currentIdentity(ctx context.Context, repoRoot string) (identity, error) {
 }
 
 func writeRecord(repoRoot string, item Record) error {
-	_, aiddDir, dir, evidenceFile, err := evidencePaths(repoRoot, true)
+	_, aiddDir, dir, evidenceFile, err := evidencePaths(repoRoot, true, item.Profile)
 	if err != nil {
 		return err
 	}
@@ -271,7 +272,7 @@ func writeRecord(repoRoot string, item Record) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("e2e evidence: close local record: %w", err)
 	}
-	if _, _, currentDir, currentFile, err := evidencePaths(repoRoot, false); err != nil {
+	if _, _, currentDir, currentFile, err := evidencePaths(repoRoot, false, item.Profile); err != nil {
 		return err
 	} else if currentDir != dir || currentFile != evidenceFile {
 		return ErrUnsafePath
@@ -288,7 +289,11 @@ func writeRecord(repoRoot string, item Record) error {
 // evidencePaths checks every local-state path with Lstat before any operation
 // that could follow it. Created directories are resolved and constrained to
 // the repository root.
-func evidencePaths(repoRoot string, create bool) (root, aiddDir, e2eDir, evidenceFile string, err error) {
+func evidencePaths(repoRoot string, create bool, profile string) (root, aiddDir, e2eDir, evidenceFile string, err error) {
+	filename, err := evidenceFilename(profile)
+	if err != nil {
+		return "", "", "", "", err
+	}
 	root, err = filepath.Abs(repoRoot)
 	if err != nil {
 		return "", "", "", "", fmt.Errorf("e2e evidence: resolve repository path: %w", err)
@@ -326,7 +331,7 @@ func evidencePaths(repoRoot string, create bool) (root, aiddDir, e2eDir, evidenc
 		}
 	}
 	e2eDir = current
-	evidenceFile = filepath.Join(e2eDir, "evidence.json")
+	evidenceFile = filepath.Join(e2eDir, filename)
 	return root, aiddDir, e2eDir, evidenceFile, nil
 }
 
@@ -350,10 +355,21 @@ func withinPath(root, candidate string) bool {
 }
 
 func validateProfile(profile string) error {
-	if profile != RuntimeHooks {
+	if profile != RuntimeHooks && profile != AgentWorkflow {
 		return fmt.Errorf("e2e evidence: unsupported profile %q", profile)
 	}
 	return nil
+}
+
+func evidenceFilename(profile string) (string, error) {
+	switch profile {
+	case RuntimeHooks:
+		return "evidence.json", nil
+	case AgentWorkflow:
+		return "agent-workflow.json", nil
+	default:
+		return "", fmt.Errorf("e2e evidence: unsupported profile %q", profile)
+	}
 }
 
 func validateClients(clients map[string]string) error {
@@ -380,3 +396,13 @@ func copyClients(src map[string]string) map[string]string {
 }
 
 func Path(repoRoot string) string { return filepath.Join(repoRoot, filepath.FromSlash(recordPath)) }
+
+// PathForProfile returns the local evidence record path for a supported profile.
+// It returns an empty path for unsupported profiles.
+func PathForProfile(repoRoot, profile string) string {
+	filename, err := evidenceFilename(profile)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(repoRoot, ".aidd", "e2e", filename)
+}

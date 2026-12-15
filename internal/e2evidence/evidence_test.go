@@ -86,7 +86,7 @@ func TestCheckRejectsMissingStaleAndMalformedEvidence(t *testing.T) {
 		if _, err := Run(context.Background(), repo, RuntimeHooks, goodClients(), time.Now(), func() error { return nil }, func() error { return nil }); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Check(context.Background(), repo, "agent-workflow"); err == nil || !strings.Contains(err.Error(), "unsupported profile") {
+		if _, err := Check(context.Background(), repo, "unknown-profile"); err == nil || !strings.Contains(err.Error(), "unsupported profile") {
 			t.Fatalf("Check() error = %v, want unsupported profile", err)
 		}
 	})

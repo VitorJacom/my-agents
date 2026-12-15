@@ -15,11 +15,14 @@ make demo
 # 2. Rodar toda a suíte Go e impor 85% agregado em internal/
 make test
 
-# 3. E2E live com Codex/AGY e as sessões de plano já autenticadas
-make e2e-live
+# 3. E2E live por perfil, com Codex/AGY e as sessões de plano já autenticadas
+make e2e-live PROFILE=runtime-hooks
+make e2e-live PROFILE=agent-workflow
 ```
 
 O E2E live compila e usa somente `./bin/aidd` desta worktree. Cria hooks de projeto em fixtures temporárias e apaga os diretórios ao terminar. No Codex, copia apenas `auth.json` para um `CODEX_HOME` temporário (pode-se escolher a origem com `AIDD_E2E_CODEX_SOURCE_HOME`); no AGY, usa `HOME`/`XDG` temporários com a sessão de plano já guardada no keyring do sistema operacional. Assim, valida os CLIs com as cotas de assinatura, sem exigir API keys nem usar cobrança por API. Plugins e configurações globais não são carregados nem modificados; o keyring do AGY continua sendo o mesmo do usuário. Variáveis de API key herdadas são removidas do processo live para impedir uma troca silenciosa do tipo de cobrança. O binário global e as configurações globais não são alterados.
+
+`runtime-hooks` verifica contexto e bloqueios dos hooks; `agent-workflow` conduz os CLIs por Initialization e Inception até a aprovação humana pendente, exigindo delegação real a um subagente. Cada perfil tem evidência local independente vinculada ao mesmo commit e árvore. O gate de push pede todos os perfis exigidos pelos caminhos alterados.
 
 O propósito, os limites de uso e as fontes oficiais consultadas estão registrados em [docs/testing/live-cli-plan-usage.md](docs/testing/live-cli-plan-usage.md). Essa nota registra a intenção do projeto; não substitui nem altera os termos dos provedores.
 
