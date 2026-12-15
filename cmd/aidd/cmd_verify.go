@@ -12,7 +12,7 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "verify",
 		Summary: "Run the 4-scenario closed-loop harness verification (sandbox, guard, contract, gate)",
-		Usage:   "aidd verify [--json] | aidd verify e2e-evidence <run|check> --profile runtime-hooks",
+		Usage:   "aidd verify [--json] | aidd verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [flags]",
 		Run:     runVerifyCLI,
 	})
 }

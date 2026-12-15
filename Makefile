@@ -3,7 +3,7 @@ VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT)
 
-.PHONY: build test vet demo e2e e2e-live clean
+.PHONY: build test vet demo e2e e2e-live install-e2e-hook remove-e2e-hook clean
 
 build:
 	@mkdir -p bin
@@ -23,6 +23,12 @@ e2e: build
 
 e2e-live:
 	go run ./cmd/aidd verify e2e-evidence run --profile runtime-hooks
+
+install-e2e-hook:
+	go run ./cmd/aidd verify e2e-evidence hook-install
+
+remove-e2e-hook:
+	go run ./cmd/aidd verify e2e-evidence hook-remove
 
 clean:
 	rm -rf bin coverage.out

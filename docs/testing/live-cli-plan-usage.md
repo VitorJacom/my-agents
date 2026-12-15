@@ -28,3 +28,13 @@ Esta é uma interpretação operacional das fontes públicas, não uma decisão 
 ## Limite desta nota
 
 Este arquivo registra propósito, modo de uso e evidências consultadas. Ele não altera os termos dos provedores, não cria uma exceção, não impede bloqueios automáticos e não garante reversão de uma decisão. Em caso de aviso ou suspensão, preservar o identificador do teste, horário, versões dos CLIs e logs sem credenciais; usar o processo oficial de recurso do provedor. A documentação do Antigravity prevê recurso para suspensão do acesso ao serviço; a OpenAI também disponibiliza recurso para suspensões ou encerramentos contestados. [Recurso Antigravity](https://antigravity.google/terms/) · [Recurso OpenAI](https://openai.com/policies/terms-of-use/)
+
+## Gate local de pre-push
+
+O gate é opcional e afeta apenas a configuração Git local deste clone. Ative com `make install-e2e-hook` e remova com `make remove-e2e-hook`. A instalação recusa substituir qualquer `core.hooksPath` já configurado; não altera configuração global. O hook classifica os caminhos dos commits enviados, valida a evidência local exigida e nunca inicia Codex, AGY ou uma chamada de modelo.
+
+O perfil `runtime-hooks` é coberto por `make e2e-live`. Alterações em `agents/`, `skills/`, `rules/AGENTS.md`, `internal/workflow/` e no fluxo de agentes exigem `agent-workflow`; esse perfil ainda não existe e o push é bloqueado até que haja um E2E real para ele. O teste atual de hooks não substitui essa validação. Alterações só documentais e mudanças tratadas pelos gates determinísticos não exigem um perfil live.
+
+Uma evidência guarda um único commit e árvore. Portanto, cada ref enviada que exigir E2E precisa apontar para esse mesmo commit. Pushes de múltiplos alvos/árvores falham com instruções para validar e enviar os commits separadamente. Exclusões de refs e refs auxiliares como notas são ignoradas. Branches novas e tags de código são comparadas com o merge-base da branch padrão remota; se esse histórico não estiver disponível localmente, o gate falha e pede um `git fetch`.
+
+O gate é uma proteção local de conveniência: `git push --no-verify` pode ignorá-lo, e a evidência local é ignorada pelo Git. O template de PR deve registrar a decisão de E2E, o commit testado, as versões dos clientes e a justificativa quando o perfil não se aplica. GitHub Actions não verifica esta evidência local nem executa modelos.

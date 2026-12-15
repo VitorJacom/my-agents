@@ -10,12 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VitorJacom/my-agents/internal/e2ehook"
 	"github.com/VitorJacom/my-agents/internal/e2evidence"
 )
 
-func runE2EEvidenceCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 || (args[0] != "check" && args[0] != "run") {
-		fmt.Fprintln(stderr, "Usage: aidd e2e-evidence <run|check> --profile runtime-hooks [--repo <dir>]")
+func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) == 0 || !validEvidenceAction(args[0]) {
+		fmt.Fprintln(stderr, "Usage: aidd verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [--profile runtime-hooks] [--repo <dir>]")
 		return 1
 	}
 	action := args[0]
@@ -23,16 +24,23 @@ func runE2EEvidenceCLI(ctx context.Context, args []string, _ io.Reader, stdout, 
 	fs.SetOutput(stderr)
 	profile := fs.String("profile", "", "Required live E2E profile")
 	repo := fs.String("repo", ".", "Repository root")
+	remote := fs.String("remote", "", "Remote name supplied to the Git pre-push hook")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 1
 	}
-	if fs.NArg() != 0 || *profile == "" {
-		fmt.Fprintln(stderr, "FAIL [e2e-evidence/check]: --profile is required and positional arguments are not accepted")
+	if fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "FAIL [e2e-evidence]: positional arguments are not accepted")
 		return 1
 	}
-	if err := e2evidence.ValidateProfile(*profile); err != nil {
-		fmt.Fprintf(stderr, "FAIL [e2e-evidence/%s]: %v\n", action, err)
-		return 2
+	if action == "run" || action == "check" {
+		if *profile == "" {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/%s]: --profile is required\n", action)
+			return 1
+		}
+		if err := e2evidence.ValidateProfile(*profile); err != nil {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/%s]: %v\n", action, err)
+			return 2
+		}
 	}
 	switch action {
 	case "run":
@@ -69,8 +77,46 @@ func runE2EEvidenceCLI(ctx context.Context, args []string, _ io.Reader, stdout, 
 		}
 		fmt.Fprintf(stdout, "PASS [e2e-evidence/check]: profile=%s commit=%s tree=%s\n", record.Profile, record.Commit, record.Tree)
 		return 0
+	case "pre-push":
+		updates, err := e2ehook.ParseRefUpdates(stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/pre-push]: %v\n", err)
+			return 2
+		}
+		if err := e2ehook.CheckPush(ctx, *repo, *remote, updates, func(profile string) error {
+			_, err := e2evidence.Check(ctx, *repo, profile)
+			return err
+		}); err != nil {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/pre-push]: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, "PASS [e2e-evidence/pre-push]: pushed refs satisfy the local evidence policy")
+		return 0
+	case "hook-install":
+		if err := e2ehook.Install(ctx, *repo); err != nil {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/hook-install]: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, "PASS [e2e-evidence/hook-install]: clone-local pre-push hook enabled")
+		return 0
+	case "hook-remove":
+		if err := e2ehook.Remove(ctx, *repo); err != nil {
+			fmt.Fprintf(stderr, "FAIL [e2e-evidence/hook-remove]: %v\n", err)
+			return 2
+		}
+		fmt.Fprintln(stdout, "PASS [e2e-evidence/hook-remove]: only the hook setting installed by aidd was removed")
+		return 0
 	}
 	return 1
+}
+
+func validEvidenceAction(action string) bool {
+	switch action {
+	case "run", "check", "pre-push", "hook-install", "hook-remove":
+		return true
+	default:
+		return false
+	}
 }
 
 func liveE2EEnvironment(environment []string) []string {
