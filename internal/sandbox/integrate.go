@@ -1,0 +1,194 @@
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// ErrIntegrationConflict is returned when a serial merge encounters a git conflict.
+// The conflicting merge is aborted cleanly without destroying prior merged results
+// or any source worker worktree.
+var ErrIntegrationConflict = errors.New("sandbox: merge conflict during serial integration")
+
+// ErrIntegrationDirty is returned when a source or target worktree has uncommitted changes.
+var ErrIntegrationDirty = errors.New("sandbox: worktree has uncommitted changes; commit before integrating")
+
+// IntegrateStep records the deterministic result of integrating one source sandbox.
+type IntegrateStep struct {
+	Sandbox       string   `json:"sandbox"`
+	Branch        string   `json:"branch"`
+	CommitBefore  string   `json:"commit_before"`
+	CommitAfter   string   `json:"commit_after,omitempty"`
+	Merged        bool     `json:"merged"`
+	ConflictFiles []string `json:"conflict_files,omitempty"`
+}
+
+// IntegrateReport summarizes a serial integration pass across one or more sandboxes.
+type IntegrateReport struct {
+	IntegrationSandbox string          `json:"integration_sandbox"`
+	IntegrationPath    string          `json:"integration_path"`
+	BaseRef            string          `json:"base_ref"`
+	InitialCommit      string          `json:"initial_commit"`
+	FinalCommit        string          `json:"final_commit"`
+	Steps              []IntegrateStep `json:"steps"`
+}
+
+// IntegrateSerial creates or reuses a dedicated integration worktree and merges
+// each source sandbox branch one at a time. On the first merge conflict, the
+// failing merge is aborted cleanly, prior merged commits and all source sandboxes
+// remain intact, and ErrIntegrationConflict is returned alongside the report.
+func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef string, sourceSandboxes []string) (IntegrateReport, error) {
+	targetName, err := SanitizeName(integrationName)
+	if err != nil {
+		return IntegrateReport{}, err
+	}
+	if len(sourceSandboxes) == 0 {
+		return IntegrateReport{}, fmt.Errorf("%w: at least one source sandbox is required", ErrInvalidName)
+	}
+
+	seen := make(map[string]struct{}, len(sourceSandboxes))
+	sources := make([]string, 0, len(sourceSandboxes))
+	for _, raw := range sourceSandboxes {
+		name, err := SanitizeName(raw)
+		if err != nil {
+			return IntegrateReport{}, err
+		}
+		if name == targetName {
+			return IntegrateReport{}, fmt.Errorf("%w: source sandbox %q cannot equal integration target", ErrInvalidName, name)
+		}
+		if _, dup := seen[name]; dup {
+			return IntegrateReport{}, fmt.Errorf("%w: duplicate source sandbox %q", ErrInvalidName, name)
+		}
+		seen[name] = struct{}{}
+
+		branch := BranchPrefix + name
+		if _, revErr := m.runGit(ctx, m.RepoDir, "rev-parse", "--verify", branch); revErr != nil {
+			return IntegrateReport{}, fmt.Errorf("sandbox: source branch %q does not exist: %w", branch, revErr)
+		}
+		wtPath := filepath.Join(m.worktreesDir(), name)
+		if _, statErr := os.Stat(wtPath); statErr == nil {
+			dirty, dirtyErr := m.isWorktreeDirty(ctx, wtPath)
+			if dirtyErr != nil {
+				return IntegrateReport{}, dirtyErr
+			}
+			if dirty {
+				return IntegrateReport{}, fmt.Errorf("%w: source %s", ErrIntegrationDirty, wtPath)
+			}
+		}
+		sources = append(sources, name)
+	}
+
+	targetInfo, err := m.Create(ctx, targetName, baseRef)
+	if err != nil {
+		return IntegrateReport{}, err
+	}
+	targetDirty, err := m.isWorktreeDirty(ctx, targetInfo.Path)
+	if err != nil {
+		return IntegrateReport{}, err
+	}
+	if targetDirty {
+		return IntegrateReport{}, fmt.Errorf("%w: integration target %s", ErrIntegrationDirty, targetInfo.Path)
+	}
+
+	initialCommit, err := m.headCommit(ctx, targetInfo.Path)
+	if err != nil {
+		return IntegrateReport{}, err
+	}
+
+	report := IntegrateReport{
+		IntegrationSandbox: targetInfo.Name,
+		IntegrationPath:    targetInfo.Path,
+		BaseRef:            targetInfo.BaseRef,
+		InitialCommit:      initialCommit,
+		FinalCommit:        initialCommit,
+		Steps:              make([]IntegrateStep, 0, len(sources)),
+	}
+
+	for _, src := range sources {
+		branch := BranchPrefix + src
+		before, err := m.headCommit(ctx, targetInfo.Path)
+		if err != nil {
+			return report, err
+		}
+		step := IntegrateStep{
+			Sandbox:      src,
+			Branch:       branch,
+			CommitBefore: before,
+		}
+
+		if _, mergeErr := m.runGit(ctx, targetInfo.Path, "merge", "--no-ff", "--no-edit", branch); mergeErr != nil {
+			conflicts := m.conflictFiles(ctx, targetInfo.Path)
+			_, _ = m.runGit(ctx, targetInfo.Path, "merge", "--abort")
+			step.Merged = false
+			step.ConflictFiles = conflicts
+			report.Steps = append(report.Steps, step)
+			report.FinalCommit = before
+			return report, fmt.Errorf("%w: merging %s into %s (%s)", ErrIntegrationConflict, branch, targetInfo.Branch, strings.Join(conflicts, ", "))
+		}
+
+		after, err := m.headCommit(ctx, targetInfo.Path)
+		if err != nil {
+			return report, err
+		}
+		step.Merged = true
+		step.CommitAfter = after
+		report.Steps = append(report.Steps, step)
+		report.FinalCommit = after
+	}
+
+	return report, nil
+}
+
+// RollbackIntegration resets the dedicated integration worktree back to a known
+// commit (such as IntegrateReport.InitialCommit) after a post-merge gate failure.
+// Source worker sandboxes and the main checkout are never touched.
+func (m *Manager) RollbackIntegration(ctx context.Context, integrationName, targetCommit string) error {
+	name, err := SanitizeName(integrationName)
+	if err != nil {
+		return err
+	}
+	commit := strings.TrimSpace(targetCommit)
+	if commit == "" {
+		return fmt.Errorf("%w: rollback commit is required", ErrInvalidName)
+	}
+	wtPath := filepath.Join(m.worktreesDir(), name)
+	if _, statErr := os.Stat(wtPath); statErr != nil {
+		return fmt.Errorf("sandbox: integration worktree %s does not exist: %w", wtPath, statErr)
+	}
+	if _, err := m.runGit(ctx, wtPath, "rev-parse", "--verify", commit+"^{commit}"); err != nil {
+		return fmt.Errorf("sandbox: invalid rollback commit %q: %w", commit, err)
+	}
+	_, _ = m.runGit(ctx, wtPath, "merge", "--abort")
+	if _, err := m.runGit(ctx, wtPath, "reset", "--hard", commit); err != nil {
+		return fmt.Errorf("sandbox: rollback integration %s to %s failed: %w", name, commit, err)
+	}
+	return nil
+}
+
+func (m *Manager) headCommit(ctx context.Context, dir string) (string, error) {
+	out, err := m.runGit(ctx, dir, "rev-parse", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("sandbox: resolve HEAD in %s: %w", dir, err)
+	}
+	return strings.TrimSpace(out), nil
+}
+
+func (m *Manager) conflictFiles(ctx context.Context, dir string) []string {
+	out, err := m.runGit(ctx, dir, "diff", "--name-only", "--diff-filter=U")
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			files = append(files, trimmed)
+		}
+	}
+	sort.Strings(files)
+	return files
+}

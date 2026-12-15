@@ -38,6 +38,8 @@
     "internal/gate/integration_gate.go",
     "internal/sandbox/sandbox.go",
     "internal/sandbox/clean_guard_test.go",
+    "internal/sandbox/integrate.go",
+    "internal/sandbox/integrate_test.go",
     "internal/verify/verify.go",
     "hooks.json",
     "adapters/codex/hooks.json",
@@ -81,7 +83,10 @@
     "AuthorizeWriteForBolt",
     "ErrWorkflowWriteBlocked",
     "ErrActiveWorkflow",
-    "ErrDirtyWorktree"
+    "ErrDirtyWorktree",
+    "ErrIntegrationConflict",
+    "ErrIntegrationDirty",
+    "RollbackIntegration"
   ],
   "tracked_docs": [
     "README.md",

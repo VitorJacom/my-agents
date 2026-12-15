@@ -349,10 +349,10 @@ func (m *Manager) runGit(ctx context.Context, dir string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// RunCLI executes the `aidd sandbox` subcommand (`create`, `list`, `clean`).
+// RunCLI executes the `aidd sandbox` subcommand (`create`, `list`, `clean`, `integrate`).
 func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: aidd sandbox <create|list|clean> [flags] [name]")
+		fmt.Fprintln(stderr, "Usage: aidd sandbox <create|list|clean|integrate> [flags] [name]")
 		return 1
 	}
 
@@ -366,8 +366,10 @@ func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.W
 		return runListCLI(ctx, rest, stdout, stderr)
 	case "clean":
 		return runCleanCLI(ctx, rest, stdout, stderr)
+	case "integrate":
+		return runIntegrateCLI(ctx, rest, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "FAIL [sandbox]: unknown action %q (expected: create, list, clean)\n", action)
+		fmt.Fprintf(stderr, "FAIL [sandbox]: unknown action %q (expected: create, list, clean, integrate)\n", action)
 		return 1
 	}
 }
@@ -458,5 +460,35 @@ func runCleanCLI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 		return 0
 	}
 	fmt.Fprintf(stdout, "PASS [sandbox/clean]: %s removed\n", name)
+	return 0
+}
+
+func runIntegrateCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sandbox integrate", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repoDir := fs.String("repo", ".", "Repository root directory")
+	target := fs.String("target", "", "Integration sandbox name")
+	baseRef := fs.String("base", "", "Base git ref (default: main or HEAD)")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	if strings.TrimSpace(*target) == "" || fs.NArg() == 0 {
+		fmt.Fprintln(stderr, "FAIL [sandbox/integrate]: --target and at least one source sandbox are required")
+		return 1
+	}
+
+	mgr := NewManager(*repoDir)
+	report, err := mgr.IntegrateSerial(ctx, *target, *baseRef, fs.Args())
+	if *asJSON && (err == nil || errors.Is(err, ErrIntegrationConflict)) {
+		_ = json.NewEncoder(stdout).Encode(report)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "FAIL [sandbox/integrate]: %v\n", err)
+		return 1
+	}
+	if !*asJSON {
+		fmt.Fprintf(stdout, "PASS [sandbox/integrate]: merged %d sandboxes into %s (%s)\n", len(report.Steps), report.IntegrationSandbox, report.FinalCommit)
+	}
 	return 0
 }
