@@ -32,6 +32,9 @@
     "internal/ctxloader/workflow_context_test.go",
     "internal/gate/hygiene.go",
     "internal/gate/integration_gate.go",
+    "internal/sandbox/sandbox.go",
+    "internal/sandbox/clean_guard_test.go",
+    "internal/verify/verify.go",
     "hooks.json",
     "adapters/codex/hooks.json",
     "agents/coder/agent.md",
@@ -71,7 +74,9 @@
     "aidd context",
     "aidd contract-integration-gate --workflow-id",
     "AuthorizeWrite",
-    "ErrWorkflowWriteBlocked"
+    "ErrWorkflowWriteBlocked",
+    "ErrActiveWorkflow",
+    "ErrDirtyWorktree"
   ],
   "tracked_docs": [
     "README.md",

@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
 const (
@@ -30,6 +32,18 @@ const (
 
 // ErrInvalidName is returned when a sandbox name violates path-safety constraints.
 var ErrInvalidName = errors.New("sandbox: invalid name")
+
+// ErrActiveWorkflow is returned when a worktree is still referenced by an active workflow.
+var ErrActiveWorkflow = errors.New("sandbox: worktree is referenced by an active workflow")
+
+// ErrDirtyWorktree is returned when a worktree has uncommitted local changes and Force is false.
+var ErrDirtyWorktree = errors.New("sandbox: worktree has uncommitted local changes")
+
+// CleanOptions configures safety and branch-removal behavior for CleanWithOptions.
+type CleanOptions struct {
+	DeleteBranch bool
+	Force        bool
+}
 
 var validNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
@@ -160,17 +174,50 @@ func (m *Manager) List(ctx context.Context) ([]WorktreeInfo, error) {
 	return result, nil
 }
 
-// Clean removes the isolated worktree, prunes stale git worktree records,
-// and optionally deletes the associated sandbox/<name> branch.
+// Clean removes the isolated worktree safely, refusing removal when the
+// worktree is referenced by an active workflow or contains uncommitted changes.
 func (m *Manager) Clean(ctx context.Context, rawName string, deleteBranch bool) error {
+	return m.CleanWithOptions(ctx, rawName, CleanOptions{DeleteBranch: deleteBranch})
+}
+
+// CleanWithOptions removes an isolated worktree while preserving worktrees
+// referenced by active workflows. Uncommitted changes are refused unless
+// opts.Force is true.
+func (m *Manager) CleanWithOptions(ctx context.Context, rawName string, opts CleanOptions) error {
 	name, err := SanitizeName(rawName)
 	if err != nil {
 		return err
 	}
 
 	wtPath := filepath.Join(m.worktreesDir(), name)
+	if err := m.ensureNotActiveWorkflow(wtPath); err != nil {
+		return err
+	}
+
 	if _, statErr := os.Stat(wtPath); statErr == nil {
-		if _, rmErr := m.runGit(ctx, m.RepoDir, "worktree", "remove", "--force", wtPath); rmErr != nil {
+		if !opts.Force {
+			dirty, err := m.isWorktreeDirty(ctx, wtPath)
+			if err != nil {
+				return err
+			}
+			if dirty {
+				return fmt.Errorf("%w: %s (commit/stash changes or pass --force)", ErrDirtyWorktree, wtPath)
+			}
+		}
+
+		removeArgs := []string{"worktree", "remove"}
+		if opts.Force {
+			removeArgs = append(removeArgs, "--force")
+		}
+		removeArgs = append(removeArgs, wtPath)
+		if _, rmErr := m.runGit(ctx, m.RepoDir, removeArgs...); rmErr != nil {
+			// Fallback to os.RemoveAll only when directory is not a registered git worktree
+			// (e.g. stray directory left behind) or when Force is explicitly requested.
+			if !opts.Force {
+				if _, gitErr := m.runGit(ctx, wtPath, "rev-parse", "--is-inside-work-tree"); gitErr == nil {
+					return fmt.Errorf("sandbox: git worktree remove failed for %s: %w", wtPath, rmErr)
+				}
+			}
 			if osErr := os.RemoveAll(wtPath); osErr != nil {
 				return fmt.Errorf("sandbox: failed removing worktree directory %s: %w", wtPath, osErr)
 			}
@@ -179,16 +226,73 @@ func (m *Manager) Clean(ctx context.Context, rawName string, deleteBranch bool) 
 
 	_, _ = m.runGit(ctx, m.RepoDir, "worktree", "prune")
 
-	if deleteBranch {
+	if opts.DeleteBranch {
 		branch := BranchPrefix + name
 		if _, revErr := m.runGit(ctx, m.RepoDir, "rev-parse", "--verify", branch); revErr == nil {
-			if _, brErr := m.runGit(ctx, m.RepoDir, "branch", "-D", branch); brErr != nil {
+			deleteFlag := "-d"
+			if opts.Force {
+				deleteFlag = "-D"
+			}
+			if _, brErr := m.runGit(ctx, m.RepoDir, "branch", deleteFlag, branch); brErr != nil {
 				return fmt.Errorf("sandbox: failed deleting branch %s: %w", branch, brErr)
 			}
 		}
 	}
 
 	return nil
+}
+
+func (m *Manager) ensureNotActiveWorkflow(wtPath string) error {
+	engine, err := workflow.Open(m.RepoDir)
+	if err != nil {
+		return fmt.Errorf("sandbox: inspect active workflows: %w", err)
+	}
+	states, err := engine.List()
+	if err != nil {
+		return fmt.Errorf("sandbox: list active workflows: %w", err)
+	}
+	candidate := canonicalSandboxPath(wtPath)
+	for _, state := range states {
+		if state.Status == workflow.StatusComplete || state.Status == workflow.StatusRejected {
+			continue
+		}
+		for _, bolt := range state.Bolts {
+			if strings.TrimSpace(bolt.SandboxPath) == "" {
+				continue
+			}
+			assigned := bolt.SandboxPath
+			if !filepath.IsAbs(assigned) {
+				assigned = filepath.Join(m.RepoDir, filepath.FromSlash(assigned))
+			}
+			if canonicalSandboxPath(assigned) == candidate {
+				return fmt.Errorf("%w: workflow %s (bolt %s) owns %s", ErrActiveWorkflow, state.ID, bolt.ID, wtPath)
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) isWorktreeDirty(ctx context.Context, wtPath string) (bool, error) {
+	if _, err := m.runGit(ctx, wtPath, "rev-parse", "--is-inside-work-tree"); err != nil {
+		// Not a git worktree (e.g., stray leftover directory); allow cleanup.
+		return false, nil
+	}
+	out, err := m.runGit(ctx, wtPath, "status", "--porcelain")
+	if err != nil {
+		return false, fmt.Errorf("sandbox: check worktree status for %s: %w", wtPath, err)
+	}
+	return strings.TrimSpace(out) != "", nil
+}
+
+func canonicalSandboxPath(raw string) string {
+	abs, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil {
+		return filepath.Clean(raw)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return abs
 }
 
 func (m *Manager) worktreesDir() string {
@@ -332,6 +436,7 @@ func runCleanCLI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo", ".", "Repository root directory")
 	deleteBranch := fs.Bool("delete-branch", false, "Also delete the sandbox/<name> branch")
+	force := fs.Bool("force", false, "Force removal of uncommitted local changes (never bypasses active workflow protection)")
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 	if err := fs.Parse(args); err != nil {
 		return 1
@@ -343,13 +448,13 @@ func runCleanCLI(ctx context.Context, args []string, stdout, stderr io.Writer) i
 
 	name := fs.Arg(0)
 	mgr := NewManager(*repoDir)
-	if err := mgr.Clean(ctx, name, *deleteBranch); err != nil {
+	if err := mgr.CleanWithOptions(ctx, name, CleanOptions{DeleteBranch: *deleteBranch, Force: *force}); err != nil {
 		fmt.Fprintf(stderr, "FAIL [sandbox/clean]: %v\n", err)
 		return 1
 	}
 
 	if *asJSON {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{"cleaned": name, "delete_branch": *deleteBranch})
+		_ = json.NewEncoder(stdout).Encode(map[string]any{"cleaned": name, "delete_branch": *deleteBranch, "force": *force})
 		return 0
 	}
 	fmt.Fprintf(stdout, "PASS [sandbox/clean]: %s removed\n", name)

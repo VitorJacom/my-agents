@@ -162,7 +162,7 @@ func Run(ctx context.Context) (Report, error) {
 	if metricsErr == nil {
 		report.Metrics = &metricsReport
 	}
-	cleanA := mgr.Clean(ctx, "task-a", true)
+	cleanA := mgr.CleanWithOptions(ctx, "task-a", sandbox.CleanOptions{DeleteBranch: true, Force: true})
 	cleanB := mgr.Clean(ctx, "task-b", true)
 	remaining, _ := mgr.List(ctx)
 
