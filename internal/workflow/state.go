@@ -209,16 +209,30 @@ type WorkflowState struct {
 }
 
 type StageResult struct {
-	Stage                     Stage      `json:"stage"`
-	BoltID                    string     `json:"bolt_id,omitempty"`
-	Outcome                   ResultKind `json:"outcome"`
-	Artifacts                 []Artifact `json:"artifacts,omitempty"`
-	Bolts                     []Bolt     `json:"bolts,omitempty"`
-	SandboxPath               string     `json:"sandbox_path,omitempty"`
-	ContextID                 string     `json:"context_id,omitempty"`
-	ImplementationFingerprint string     `json:"implementation_fingerprint,omitempty"`
-	Findings                  []string   `json:"findings,omitempty"`
-	Evidence                  []Evidence `json:"evidence,omitempty"`
+	Stage                     Stage             `json:"stage"`
+	BoltID                    string            `json:"bolt_id,omitempty"`
+	Outcome                   ResultKind        `json:"outcome"`
+	Artifacts                 []Artifact        `json:"artifacts,omitempty"`
+	Bolts                     []Bolt            `json:"bolts,omitempty"`
+	SandboxPath               string            `json:"sandbox_path,omitempty"`
+	SandboxPaths              map[string]string `json:"sandbox_paths,omitempty"`
+	ContextID                 string            `json:"context_id,omitempty"`
+	ImplementationFingerprint string            `json:"implementation_fingerprint,omitempty"`
+	Findings                  []string          `json:"findings,omitempty"`
+	Evidence                  []Evidence        `json:"evidence,omitempty"`
+}
+
+// TaskContract describes a bounded worker assignment inside Directive.Tasks.
+type TaskContract struct {
+	BoltID             string       `json:"bolt_id"`
+	Role               string       `json:"role"`
+	Goal               string       `json:"goal"`
+	Mode               string       `json:"mode"`
+	SandboxPath        string       `json:"sandbox_path,omitempty"`
+	TargetFiles        []string     `json:"target_files,omitempty"`
+	AcceptanceCriteria []string     `json:"acceptance_criteria,omitempty"`
+	Status             WorkerStatus `json:"status,omitempty"`
+	Attempt            int          `json:"attempt,omitempty"`
 }
 
 type StageFailure struct {
@@ -229,16 +243,17 @@ type StageFailure struct {
 }
 
 type Directive struct {
-	Kind        DirectiveKind `json:"kind"`
-	Phase       Phase         `json:"phase,omitempty"`
-	Stage       Stage         `json:"stage,omitempty"`
-	Role        string        `json:"role,omitempty"`
-	Task        string        `json:"task,omitempty"`
-	EventID     string        `json:"event_id,omitempty"`
-	Fingerprint string        `json:"fingerprint,omitempty"`
-	Inputs      []string      `json:"inputs,omitempty"`
-	Outputs     []string      `json:"outputs,omitempty"`
-	Findings    []string      `json:"findings,omitempty"`
+	Kind        DirectiveKind  `json:"kind"`
+	Phase       Phase          `json:"phase,omitempty"`
+	Stage       Stage          `json:"stage,omitempty"`
+	Role        string         `json:"role,omitempty"`
+	Task        string         `json:"task,omitempty"`
+	Tasks       []TaskContract `json:"tasks,omitempty"`
+	EventID     string         `json:"event_id,omitempty"`
+	Fingerprint string         `json:"fingerprint,omitempty"`
+	Inputs      []string       `json:"inputs,omitempty"`
+	Outputs     []string       `json:"outputs,omitempty"`
+	Findings    []string       `json:"findings,omitempty"`
 }
 
 type Event struct {

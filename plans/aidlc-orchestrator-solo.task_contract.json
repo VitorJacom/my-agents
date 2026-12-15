@@ -11,6 +11,8 @@
     "internal/workflow/migration_test.go",
     "internal/workflow/engine.go",
     "internal/workflow/waves.go",
+    "internal/workflow/wave_dispatch.go",
+    "internal/workflow/wave_dispatch_test.go",
     "internal/workflow/store.go",
     "internal/workflow/write_policy.go",
     "internal/workflow/cli.go",
@@ -76,6 +78,7 @@
     "aidd context",
     "aidd contract-integration-gate --workflow-id",
     "AuthorizeWrite",
+    "AuthorizeWriteForBolt",
     "ErrWorkflowWriteBlocked",
     "ErrActiveWorkflow",
     "ErrDirtyWorktree"

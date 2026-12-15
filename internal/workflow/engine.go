@@ -121,7 +121,20 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 	if state.Status != StatusActive || state.PendingApproval != nil || result.Stage != state.Stage {
 		return Directive{}, fmt.Errorf("%w: report stage %q is not the active stage %q", ErrInvalidTransition, result.Stage, state.Stage)
 	}
-	if err := validateReportBoltID(state, result); err != nil {
+	targetBoltIdx := state.BoltIndex
+	if state.Stage == StageImplement {
+		var resolveErr error
+		targetBoltIdx, resolveErr = resolveWaveTargetBoltIndex(state, result.BoltID)
+		if resolveErr != nil {
+			return Directive{}, resolveErr
+		}
+	} else if state.Stage == StagePrepareSandbox && len(result.SandboxPaths) == 0 && strings.TrimSpace(result.BoltID) != "" {
+		var resolveErr error
+		targetBoltIdx, resolveErr = resolveWaveTargetBoltIndex(state, result.BoltID)
+		if resolveErr != nil {
+			return Directive{}, resolveErr
+		}
+	} else if err := validateReportBoltID(state, result); err != nil {
 		return Directive{}, err
 	}
 	if result.Outcome == ResultFailed {
@@ -130,7 +143,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			return Directive{}, err
 		}
 		if isWorkerStage(state.Stage) {
-			if err := recordContext(&state, result.Stage, result.ContextID); err != nil {
+			if err := recordContextForBolt(&state, state.Bolts[targetBoltIdx].ID, result.Stage, result.ContextID); err != nil {
 				return Directive{}, err
 			}
 		}
@@ -141,7 +154,8 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		state.Failures = append(state.Failures, StageFailure{Stage: state.Stage, ContextID: strings.TrimSpace(result.ContextID), Findings: findings, At: now.UTC()})
 		state.Findings = append([]string(nil), findings...)
 		state.Status = StatusActive
-		if bolt := currentBolt(state); bolt != nil && isConstructionStage(state.Stage) {
+		if targetBoltIdx >= 0 && targetBoltIdx < len(state.Bolts) && isConstructionStage(state.Stage) {
+			bolt := state.Bolts[targetBoltIdx]
 			setWorkerState(&state, bolt.ID, roleForStage(state.Stage), result.ContextID, bolt.SandboxPath, WorkerFailed, state.Stage == StageImplement, now.UTC())
 		}
 		if state.Stage == StageVerify || state.Stage == StageReview {
@@ -167,11 +181,12 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			state.Findings = []string{"stage requested revision without diagnostic details"}
 		}
 		if isWorkerStage(state.Stage) {
-			if err := recordContext(&state, result.Stage, result.ContextID); err != nil {
+			if err := recordContextForBolt(&state, state.Bolts[targetBoltIdx].ID, result.Stage, result.ContextID); err != nil {
 				return Directive{}, err
 			}
 		}
-		if bolt := currentBolt(state); bolt != nil && isConstructionStage(state.Stage) {
+		if targetBoltIdx >= 0 && targetBoltIdx < len(state.Bolts) && isConstructionStage(state.Stage) {
+			bolt := state.Bolts[targetBoltIdx]
 			setWorkerState(&state, bolt.ID, roleForStage(state.Stage), result.ContextID, bolt.SandboxPath, WorkerFailed, state.Stage == StageImplement, now.UTC())
 		}
 		if state.Stage == StageVerify || state.Stage == StageReview {
@@ -225,9 +240,6 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			return Directive{}, err
 		}
 	case StagePrepareSandbox:
-		if err := requireSandboxPath(result.SandboxPath); err != nil {
-			return Directive{}, err
-		}
 		if err := os.MkdirAll(e.store.root, 0o700); err != nil {
 			return Directive{}, fmt.Errorf("workflow: create sandbox reservation directory: %w", err)
 		}
@@ -236,33 +248,80 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 			return Directive{}, err
 		}
 		defer reservationLock.Release()
-		if err := e.store.VerifySandboxPath(result.SandboxPath); err != nil {
-			return Directive{}, err
+
+		assignments := make(map[int]string)
+		if len(result.SandboxPaths) > 0 {
+			for boltID, rawPath := range result.SandboxPaths {
+				idx, err := resolveWaveTargetBoltIndex(state, boltID)
+				if err != nil {
+					return Directive{}, err
+				}
+				assignments[idx] = rawPath
+			}
+		} else {
+			if err := requireSandboxPath(result.SandboxPath); err != nil {
+				return Directive{}, err
+			}
+			assignments[targetBoltIdx] = result.SandboxPath
 		}
-		if err := e.verifySandboxAvailable(state.ID, state.Bolts[state.BoltIndex].ID, result.SandboxPath); err != nil {
-			return Directive{}, err
-		}
-		sandboxRelative := cleanRelativePath(result.SandboxPath)
+
+		// Reject duplicate sandbox assignments within the same request and across active workflows.
+		seenSandboxes := make(map[string]string, len(assignments))
 		repoRoot := filepath.Dir(filepath.Dir(e.store.root))
-		sandbox := filepath.Join(repoRoot, filepath.FromSlash(sandboxRelative))
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		baseCommit, err := runGit(ctx, sandbox, "rev-parse", "HEAD")
-		cancel()
-		if err != nil {
-			return Directive{}, fmt.Errorf("workflow: resolve Bolt base commit: %w", err)
+		for idx, rawPath := range assignments {
+			if err := requireSandboxPath(rawPath); err != nil {
+				return Directive{}, err
+			}
+			if err := e.store.VerifySandboxPath(rawPath); err != nil {
+				return Directive{}, err
+			}
+			if err := e.verifySandboxAvailable(state.ID, state.Bolts[idx].ID, rawPath); err != nil {
+				return Directive{}, err
+			}
+			sandboxRelative := cleanRelativePath(rawPath)
+			canonical, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(sandboxRelative)))
+			if err != nil {
+				return Directive{}, fmt.Errorf("workflow: resolve sandbox path: %w", err)
+			}
+			if prevBolt, dup := seenSandboxes[canonical]; dup {
+				return Directive{}, fmt.Errorf("%w: sandbox %q cannot be shared between Bolt %q and Bolt %q", ErrInvalidTransition, rawPath, prevBolt, state.Bolts[idx].ID)
+			}
+			for _, otherIdx := range activeWaveBoltIndices(state) {
+				if otherIdx == idx || strings.TrimSpace(state.Bolts[otherIdx].SandboxPath) == "" {
+					continue
+				}
+				otherCanon, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(cleanRelativePath(state.Bolts[otherIdx].SandboxPath))))
+				if err == nil && otherCanon == canonical {
+					return Directive{}, fmt.Errorf("%w: sandbox %q is already assigned to Bolt %q in this wave", ErrInvalidTransition, rawPath, state.Bolts[otherIdx].ID)
+				}
+			}
+			seenSandboxes[canonical] = state.Bolts[idx].ID
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			baseCommit, err := runGit(ctx, canonical, "rev-parse", "HEAD")
+			cancel()
+			if err != nil {
+				return Directive{}, fmt.Errorf("workflow: resolve Bolt base commit: %w", err)
+			}
+			state.Bolts[idx].SandboxPath = sandboxRelative
+			state.Bolts[idx].BaseCommit = strings.TrimSpace(baseCommit)
+			setWorkerState(&state, state.Bolts[idx].ID, "implementer", "", sandboxRelative, WorkerActive, true, now.UTC())
 		}
-		state.Bolts[state.BoltIndex].SandboxPath = sandboxRelative
-		state.Bolts[state.BoltIndex].BaseCommit = strings.TrimSpace(baseCommit)
-		setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", "", sandboxRelative, WorkerActive, true, now.UTC())
-		state.Stage = StageImplement
+		if waveAllSandboxesReady(state) {
+			state.Stage = StageImplement
+		}
 	case StageImplement:
-		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
+		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !waveAllSandboxesReady(state) {
 			return Directive{}, fmt.Errorf("%w: implementation requires approved specification, approved Bolt, and recorded sandbox", ErrInvalidTransition)
 		}
-		if err := e.store.VerifySandboxPath(state.Bolts[state.BoltIndex].SandboxPath); err != nil {
+		bolt := &state.Bolts[targetBoltIdx]
+		if existing, ok := workerRecordFor(state, bolt.ID); ok && existing.Status == WorkerReported && validSHA256(bolt.ImplementationFingerprint) {
+			return Directive{}, fmt.Errorf("%w: Bolt %q has already been reported in the active wave", ErrInvalidTransition, bolt.ID)
+		}
+		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
 			return Directive{}, err
 		}
-		implementationFingerprint, err := e.implementationFingerprint(state)
+		implementationFingerprint, err := e.implementationFingerprintForBolt(state, targetBoltIdx)
 		if err != nil {
 			return Directive{}, err
 		}
@@ -270,12 +329,14 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 		if reportedFingerprint != "" && reportedFingerprint != implementationFingerprint {
 			return Directive{}, ErrStaleEvidence
 		}
-		if err := recordContext(&state, StageImplement, result.ContextID); err != nil {
+		if err := recordContextForBolt(&state, bolt.ID, StageImplement, result.ContextID); err != nil {
 			return Directive{}, err
 		}
-		state.Bolts[state.BoltIndex].ImplementationFingerprint = implementationFingerprint
-		setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", result.ContextID, state.Bolts[state.BoltIndex].SandboxPath, WorkerReported, false, now.UTC())
-		state.Stage = StageVerify
+		bolt.ImplementationFingerprint = implementationFingerprint
+		setWorkerState(&state, bolt.ID, "implementer", result.ContextID, bolt.SandboxPath, WorkerReported, false, now.UTC())
+		if waveAllImplemented(state) {
+			state.Stage = StageVerify
+		}
 	case StageVerify:
 		if err := recordContext(&state, StageVerify, result.ContextID); err != nil {
 			return Directive{}, err
@@ -390,6 +451,7 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 			state.Phase, state.Stage = PhaseInception, StageSpecify
 			state.Bolts = nil
 			state.ExecutionWaves = nil
+			state.Workers = nil
 			state.BoltIndex = 0
 			state.Artifacts = removeArtifacts(state.Artifacts, "bolt_plan")
 		case GateBoltResult:
@@ -412,9 +474,15 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 		case GateBoltResult:
 			state.BoltIndex++
 			if state.BoltIndex < len(state.Bolts) {
-				state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
-				if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the next Bolt plan", now.UTC()); err != nil {
-					return Directive{}, err
+				nextBolt := state.Bolts[state.BoltIndex]
+				worker, ok := workerRecordFor(state, nextBolt.ID)
+				if ok && worker.Status == WorkerReported && validSHA256(nextBolt.ImplementationFingerprint) && strings.TrimSpace(nextBolt.SandboxPath) != "" {
+					state.Phase, state.Stage = PhaseConstruction, StageVerify
+				} else {
+					state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
+					if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the next Bolt plan", now.UTC()); err != nil {
+						return Directive{}, err
+					}
 				}
 			} else {
 				state.Phase, state.Stage = PhaseOperation, StageOperationSummary
@@ -584,17 +652,23 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		}
 	}
 	switch state.Stage {
-	case StageInitialize, StageIdeate, StageSpecify, StagePrepareSandbox, StageOperationSummary:
+	case StageInitialize, StageIdeate, StageSpecify, StageOperationSummary:
 		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
+	case StagePrepareSandbox:
+		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Tasks: buildWaveSandboxTasks(state), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
 	case StageImplement:
-		bolt := currentBolt(state)
-		if bolt == nil {
+		waveIndices := activeWaveBoltIndices(state)
+		if len(waveIndices) == 0 {
 			return Directive{}, fmt.Errorf("%w: implementation directive has no active Bolt", ErrCorruptState)
 		}
-		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
-			return Directive{}, err
+		for _, idx := range waveIndices {
+			if err := e.store.VerifySandboxPath(state.Bolts[idx].SandboxPath); err != nil {
+				return Directive{}, err
+			}
 		}
-		return dispatchDirective(state, "implementer", "Implement the approved Bolt in the isolated sandbox"), nil
+		dir := dispatchDirective(state, "implementer", "Implement the approved Bolt in the isolated sandbox")
+		dir.Tasks = buildWaveImplementTasks(state)
+		return dir, nil
 	case StageVerify:
 		return dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context"), nil
 	case StageReview:
@@ -661,8 +735,15 @@ func isWorkerStage(stage Stage) bool {
 }
 
 func recordContext(state *WorkflowState, stage Stage, contextID string) error {
+	if state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return fmt.Errorf("%w: worker report must include context_id and active Bolt", ErrInvalidRequest)
+	}
+	return recordContextForBolt(state, state.Bolts[state.BoltIndex].ID, stage, contextID)
+}
+
+func recordContextForBolt(state *WorkflowState, boltID string, stage Stage, contextID string) error {
 	contextID = strings.TrimSpace(contextID)
-	if contextID == "" || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+	if contextID == "" || strings.TrimSpace(boltID) == "" {
 		return fmt.Errorf("%w: worker report must include context_id and active Bolt", ErrInvalidRequest)
 	}
 	role := roleForStage(stage)
@@ -671,7 +752,7 @@ func recordContext(state *WorkflowState, stage Stage, contextID string) error {
 			return ErrDuplicateContext
 		}
 	}
-	state.ExecutionContexts = append(state.ExecutionContexts, ExecutionContext{BoltID: state.Bolts[state.BoltIndex].ID, Role: role, ContextID: contextID})
+	state.ExecutionContexts = append(state.ExecutionContexts, ExecutionContext{BoltID: boltID, Role: role, ContextID: contextID})
 	return nil
 }
 
@@ -714,6 +795,14 @@ func (e *Engine) verifyArtifacts(state WorkflowState) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) implementationFingerprintForBolt(state WorkflowState, boltIndex int) (string, error) {
+	if boltIndex < 0 || boltIndex >= len(state.Bolts) {
+		return "", fmt.Errorf("%w: Bolt index out of range", ErrInvalidTransition)
+	}
+	state.BoltIndex = boltIndex
+	return e.implementationFingerprint(state)
 }
 
 func (e *Engine) implementationFingerprint(state WorkflowState) (string, error) {

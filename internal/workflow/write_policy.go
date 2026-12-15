@@ -101,10 +101,7 @@ func (e *Engine) AuthorizeWriteFromCWD(targetPath, cwd string) error {
 		if authorizedArtifactWrite(repoRoot, target, state) && pathWithinOrEqual(workingDir, repoRoot) {
 			return nil
 		}
-		if !authorizedBoltWrite(repoRoot, target, state) {
-			continue
-		}
-		bolt := currentBolt(state)
+		bolt := matchingAuthorizedBolt(repoRoot, target, state)
 		if bolt == nil {
 			continue
 		}
@@ -117,6 +114,60 @@ func (e *Engine) AuthorizeWriteFromCWD(targetPath, cwd string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: hook working directory %s does not own target %s", ErrWorkflowWriteBlocked, workingDir, target)
+}
+
+// AuthorizeWriteForBolt enforces explicit (workflow_id, bolt_id, cwd, target)
+// write isolation for parallel wave workers.
+func (e *Engine) AuthorizeWriteForBolt(workflowID, boltID, targetPath, cwd string) error {
+	if e == nil || e.store == nil || strings.TrimSpace(workflowID) == "" || strings.TrimSpace(boltID) == "" || strings.TrimSpace(targetPath) == "" || strings.TrimSpace(cwd) == "" {
+		return fmt.Errorf("%w: workflow_id, bolt_id, target path, and cwd are required", ErrInvalidRequest)
+	}
+	state, err := e.store.Load(workflowID)
+	if err != nil {
+		return err
+	}
+	if state.Status != StatusActive || state.PendingApproval != nil || state.Stage != StageImplement {
+		return fmt.Errorf("%w: workflow %s is not in active implementation", ErrWorkflowWriteBlocked, workflowID)
+	}
+	if err := e.verifyArtifacts(state); err != nil {
+		return fmt.Errorf("workflow: approved specification is no longer valid: %w", err)
+	}
+	repoRoot, err := canonicalPath(filepath.Dir(filepath.Dir(e.store.root)))
+	if err != nil {
+		return fmt.Errorf("workflow: resolve repository root: %w", err)
+	}
+	if !filepath.IsAbs(targetPath) {
+		targetPath = filepath.Join(repoRoot, targetPath)
+	}
+	if !filepath.IsAbs(cwd) {
+		cwd = filepath.Join(repoRoot, cwd)
+	}
+	target, err := canonicalPath(targetPath)
+	if err != nil {
+		return fmt.Errorf("workflow: resolve target path: %w", err)
+	}
+	workingDir, err := canonicalPath(cwd)
+	if err != nil {
+		return fmt.Errorf("workflow: resolve hook working directory: %w", err)
+	}
+	for _, idx := range activeWaveBoltIndices(state) {
+		bolt := state.Bolts[idx]
+		if bolt.ID != strings.TrimSpace(boltID) {
+			continue
+		}
+		if worker, ok := workerRecordFor(state, bolt.ID); ok && worker.Status == WorkerReported && validSHA256(bolt.ImplementationFingerprint) {
+			return fmt.Errorf("%w: Bolt %s has already reported in the active wave", ErrWorkflowWriteBlocked, bolt.ID)
+		}
+		if !authorizedBoltWriteAtIndex(repoRoot, target, state, idx) {
+			return fmt.Errorf("%w: %s is outside Bolt %s target boundary", ErrWorkflowWriteBlocked, target, bolt.ID)
+		}
+		sandbox, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath)))
+		if err != nil || !pathWithinOrEqual(workingDir, sandbox) {
+			return fmt.Errorf("%w: cwd %s does not match Bolt %s sandbox", ErrWorkflowWriteBlocked, workingDir, bolt.ID)
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: Bolt %s is not active in workflow %s", ErrWorkflowWriteBlocked, boltID, workflowID)
 }
 
 // verifySandboxAvailable prevents active Bolts from sharing a worktree. A
@@ -173,14 +224,45 @@ func authorizedArtifactWrite(repoRoot, target string, state WorkflowState) bool 
 }
 
 func authorizedBoltWrite(repoRoot, target string, state WorkflowState) bool {
+	return matchingAuthorizedBolt(repoRoot, target, state) != nil
+}
+
+func matchingAuthorizedBolt(repoRoot, target string, state WorkflowState) *Bolt {
 	if state.Status != StatusActive || state.PendingApproval != nil || (state.Stage != StageImplement && state.Stage != StageVerify) {
+		return nil
+	}
+	if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) {
+		return nil
+	}
+	if state.Stage == StageImplement {
+		for _, idx := range activeWaveBoltIndices(state) {
+			bolt := state.Bolts[idx]
+			if worker, ok := workerRecordFor(state, bolt.ID); ok && worker.Status == WorkerReported && validSHA256(bolt.ImplementationFingerprint) {
+				continue
+			}
+			if authorizedBoltWriteAtIndex(repoRoot, target, state, idx) {
+				b := state.Bolts[idx]
+				return &b
+			}
+		}
+		return nil
+	}
+	if !validSandbox(state) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return nil
+	}
+	if authorizedBoltWriteAtIndex(repoRoot, target, state, state.BoltIndex) {
+		b := state.Bolts[state.BoltIndex]
+		return &b
+	}
+	return nil
+}
+
+func authorizedBoltWriteAtIndex(repoRoot, target string, state WorkflowState, idx int) bool {
+	if idx < 0 || idx >= len(state.Bolts) {
 		return false
 	}
-	if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
-		return false
-	}
-	bolt := currentBolt(state)
-	if bolt == nil {
+	bolt := state.Bolts[idx]
+	if strings.TrimSpace(bolt.SandboxPath) == "" || strings.TrimSpace(bolt.BaseCommit) == "" {
 		return false
 	}
 	sandbox := filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath))
