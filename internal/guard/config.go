@@ -17,6 +17,10 @@ const ProjectConfigFilename = ".aidd.json"
 type ProjectConfig struct {
 	ProtectedTests    []string `json:"protected_tests,omitempty"`
 	DisableGoldenRule bool     `json:"disable_golden_rule,omitempty"`
+	// ApprovalMode controls whether human workflow approvals must come from an
+	// external terminal ("terminal", default) or may be recorded by the agent
+	// after explicit user confirmation in chat ("chat").
+	ApprovalMode string `json:"approval_mode,omitempty"`
 }
 
 // LoadProjectConfig reads and parses .aidd.json from repoDir if present.

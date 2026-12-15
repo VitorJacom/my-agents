@@ -39,6 +39,11 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	intent := fs.String("intent", "", "Original task intent")
 	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
+	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
+	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
+	approveRevise := fs.Bool("revise", false, "Request revision on the pending human gate without JSON input")
+	approveReject := fs.Bool("reject", false, "Reject/close the pending human gate without JSON input")
+	approveComment := fs.String("comment", "", "Optional comment for approve/revise/reject")
 	if err := fs.Parse(rest); err != nil {
 		return 1
 	}
@@ -59,7 +64,15 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return workflowCLIError(stderr, action, err)
 		}
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
-	case "next", "report", "approve", "status":
+	case "approve":
+		return runApproveAction(engine, positionals, approveOptions{
+			Yes:     *approveYes || *approveYesShort,
+			Revise:  *approveRevise,
+			Reject:  *approveReject,
+			Comment: *approveComment,
+			AsJSON:  *asJSON,
+		}, stdin, stdout, stderr)
+	case "next", "report", "status":
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
 		}
@@ -81,20 +94,6 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 				return workflowCLIError(stderr, action, err)
 			}
 			directive, err := engine.Report(id, result, time.Now().UTC())
-			if err != nil {
-				return workflowCLIError(stderr, action, err)
-			}
-			state, err := engine.State(id)
-			if err != nil {
-				return workflowCLIError(stderr, action, err)
-			}
-			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
-		case "approve":
-			var decision HumanDecision
-			if err := decodeWorkflowInput(stdin, &decision); err != nil {
-				return workflowCLIError(stderr, action, err)
-			}
-			directive, err := engine.Approve(id, decision, time.Now().UTC())
 			if err != nil {
 				return workflowCLIError(stderr, action, err)
 			}

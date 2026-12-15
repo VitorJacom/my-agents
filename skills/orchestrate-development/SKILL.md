@@ -26,13 +26,15 @@ Use esta skill como entrada e interlocutor único do usuário em trabalho de eng
 
 5. Em Initialization, inspecione projeto, Git e worktrees. Em Ideation, quando solicitada, reúna evidências e compare alternativas relevantes; reporte a direção para o gate humano.
 6. Em Inception, conduza `specify-change`. Entregue requisitos, casos de borda, arquitetura proporcional, plano de teste e Bolts pequenos. Escreva os artefatos somente em `.aidd/workflows/<workflow-id>/artifacts/` e reporte-os. Nenhum código de produção é editado nesta fase.
-7. Em cada gate `ask-human`, mostre o assunto, as mudanças/artefatos e o identificador/fingerprint exatos que o engine retornou. Apresente opções: aprovar, pedir revisão ou rejeitar. A aprovação é feita pelo usuário no próprio terminal, fora da chamada de ferramenta do agente:
+7. Em cada gate `ask-human`, mostre o assunto, as mudanças/artefatos e as opções (aprovar, pedir revisão ou rejeitar). Por padrão, a aprovação é feita pelo usuário em um terminal separado com o comando curto (sem precisar copiar JSON nem hash):
 
    ```sh
-   cat human-decision.json | aidd workflow approve <workflow-id>
+   aidd approve --yes      # aprova (ou `aidd approve` para modo interativo)
+   aidd approve --revise   # pede revisão
+   aidd approve --reject   # rejeita/cancela
    ```
 
-   O JSON deve usar o `gate`, `event_id` e `fingerprint` pendentes e `kind` igual a `approve`, `revise` ou `reject`. Explique que esse comando é executado pelo humano em um terminal separado, fora do hook do agente. Não fabrique, infira nem execute uma aprovação em nome do usuário. Depois, confira `status` e retome com `next`.
+   Não fabrique nem infira uma aprovação sem autorização explícita do usuário (se o projeto optar por `"approval_mode": "chat"` em `.aidd.json`, só execute `aidd approve` após confirmação explícita do usuário no chat). Depois, confira `status` e retome com `next`.
 8. Em Construction, aprove cada plano de Bolt antes de criar o sandbox. Prepare a worktree indicada pelo workflow, reporte seu caminho e só então despache `implementer` em um contexto novo. Despache `quality-engineer` e `reviewer` em contextos novos, independentes do implementer. O engine atual mantém um Bolt ativo por workflow: até existir uma diretiva de wave com worktrees e contratos próprios por worker, não faça fan-out de escrita de Bolts; paralelize apenas pesquisa, análise e revisão read-only. Quando waves estiverem disponíveis, só execute Bolts independentes com arquivos disjuntos em worktrees diferentes, e integre os resultados um por vez.
 9. Resuma resultados dos especialistas, compare-os com o contrato e reporte findings/evidências sem colar logs extensos no contexto principal. Resultados de agente são relatos; use os gates determinísticos disponíveis e não trate afirmações `reported_unverified` como PASS verificado.
 10. Em Operation, registre resumo local, diff e evidências, peça aprovação do resultado integrado e devolva follow-ups. Merge, PR, publicação e deploy são ações separadas que só ocorrem quando o usuário as solicitar e aprovar.

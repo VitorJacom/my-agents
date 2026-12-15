@@ -182,6 +182,9 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 	if len(segments) == 1 && isAIDDWorkflowCommand(segments[0]) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
+	if len(segments) == 1 && isAIDDApprovalCommand(segments[0]) && chatApprovalEnabled(repoRoot) {
+		return Result{Allowed: true, Rule: "workflow-command"}
+	}
 	if len(segments) == 1 && isWorkflowIntegrationGateCommand(engine, segments[0], workDir, repoRoot, active) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
@@ -351,13 +354,31 @@ func isAIDDWorkflowCommand(args []string) bool {
 		return false
 	}
 	// Approval is a human action and must be executed outside the agent's
-	// intercepted tool path. All other lifecycle commands remain available.
+	// intercepted tool path unless .aidd.json explicitly opts into chat mode.
 	switch args[2] {
 	case "start", "next", "report", "status", "list":
 		return true
 	default:
 		return false
 	}
+}
+
+func isAIDDApprovalCommand(args []string) bool {
+	if len(args) < 2 || filepath.Base(args[0]) != "aidd" {
+		return false
+	}
+	if args[1] == "approve" {
+		return true
+	}
+	return len(args) >= 3 && args[1] == "workflow" && args[2] == "approve"
+}
+
+func chatApprovalEnabled(repoRoot string) bool {
+	cfg, found, err := LoadProjectConfig(repoRoot)
+	if err != nil || !found {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(cfg.ApprovalMode), "chat")
 }
 
 func isSandboxCreationCommand(args []string) bool {
