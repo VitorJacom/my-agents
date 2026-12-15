@@ -3,6 +3,8 @@ package installer
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -55,5 +57,54 @@ func TestCopyCodexAgentFilesMissingAgentsIsOptional(t *testing.T) {
 	updated, err := copyCodexAgentFiles(fstest.MapFS{}, t.TempDir(), false)
 	if err != nil || len(updated) != 0 {
 		t.Fatalf("missing agents = %v, %v", updated, err)
+	}
+}
+
+func TestCanonicalAgentInventoryMatchesAGYAndCodex(t *testing.T) {
+	repoFS := os.DirFS(filepath.Join("..", ".."))
+	wantIDs := []string{
+		"implementer",
+		"planner",
+		"quality-engineer",
+		"researcher",
+		"reviewer",
+		"software-architect",
+	}
+
+	agyTarget := t.TempDir()
+	agyUpdated, err := copyAgentFiles(repoFS, agyTarget, false)
+	if err != nil {
+		t.Fatalf("copyAgentFiles() error = %v", err)
+	}
+	sort.Strings(agyUpdated)
+	wantAGY := make([]string, len(wantIDs))
+	for i, id := range wantIDs {
+		wantAGY[i] = "agents/" + id + "/agent.md"
+	}
+	if !reflect.DeepEqual(agyUpdated, wantAGY) {
+		t.Fatalf("AGY agent inventory = %v, want %v", agyUpdated, wantAGY)
+	}
+
+	codexTarget := t.TempDir()
+	codexUpdated, err := copyCodexAgentFiles(repoFS, codexTarget, false)
+	if err != nil {
+		t.Fatalf("copyCodexAgentFiles() error = %v", err)
+	}
+	sort.Strings(codexUpdated)
+	wantCodex := make([]string, len(wantIDs))
+	for i, id := range wantIDs {
+		wantCodex[i] = "agents/" + id + ".toml"
+	}
+	if !reflect.DeepEqual(codexUpdated, wantCodex) {
+		t.Fatalf("Codex agent inventory = %v, want %v", codexUpdated, wantCodex)
+	}
+
+	for _, legacy := range []string{"coder", "gatekeeper", "qa-engineer", "system-architect"} {
+		if _, err := os.Stat(filepath.Join(agyTarget, "agents", legacy)); !os.IsNotExist(err) {
+			t.Errorf("legacy agent %q should not be installed for AGY", legacy)
+		}
+		if _, err := os.Stat(filepath.Join(codexTarget, "agents", legacy+".toml")); !os.IsNotExist(err) {
+			t.Errorf("legacy agent %q should not be projected for Codex", legacy)
+		}
 	}
 }

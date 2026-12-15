@@ -586,7 +586,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		coverage = optionalFloat64{set: true, val: measured}
 	} else if testCmd != "" {
 		timeoutDur := time.Duration(testTimeout * float64(time.Second))
-		exitCode, outputLog = RunTestCommandInDir(ctx, testCmd, timeoutDur, repoDir)
+		if strings.TrimSpace(repoDir) == "" {
+			exitCode, outputLog = RunTestCommand(ctx, testCmd, timeoutDur)
+		} else {
+			exitCode, outputLog = RunTestCommandInDir(ctx, testCmd, timeoutDur, repoDir)
+		}
 	} else {
 		msg := "Nenhum comando de teste fornecido via --test-cmd e nenhum --test-exit-code fornecido. O fallback pesado silencioso foi eliminado por segurança."
 		if jsonOutput {

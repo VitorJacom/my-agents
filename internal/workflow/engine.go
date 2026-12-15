@@ -417,33 +417,6 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 	return e.directiveFor(state)
 }
 
-func (e *Engine) RecordEvidence(id string, evidence Evidence, now time.Time) (WorkflowState, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	state, err := e.store.Load(id)
-	if err != nil {
-		return WorkflowState{}, err
-	}
-	if state.Status != StatusActive || state.Stage != StageVerify || state.BoltIndex >= len(state.Bolts) {
-		return WorkflowState{}, fmt.Errorf("%w: evidence can only be recorded for the active Bolt verification", ErrInvalidTransition)
-	}
-	state, err = cloneState(state)
-	if err != nil {
-		return WorkflowState{}, err
-	}
-	if err := addEvidence(&state, evidence, now.UTC()); err != nil {
-		return WorkflowState{}, err
-	}
-	state.UpdatedAt = now.UTC()
-	if err := e.store.Commit(state, "evidence_recorded", now.UTC()); err != nil {
-		return WorkflowState{}, err
-	}
-	return state, nil
-}
-
 func (e *Engine) State(id string) (WorkflowState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -345,18 +346,27 @@ func TestRecordGateEvidencePersistsVerifiedChecksAndCoverage(t *testing.T) {
 	}
 }
 
-func TestRecordEvidenceBindsWorkerReportToActiveImplementation(t *testing.T) {
+func TestReportVerifyBindsWorkerEvidenceAsUnverified(t *testing.T) {
 	_, engine, state := startAtVerifyStage(t)
-	updated, err := engine.RecordEvidence(state.ID, Evidence{
-		Gate:    "unit-tests",
-		Verdict: "PASS",
-		Checks:  []EvidenceCheck{{Command: "go test ./internal/...", ExitCode: 0}},
-	}, time.Now())
+	if _, err := engine.Report(state.ID, StageResult{
+		Stage:       StageVerify,
+		Outcome:     ResultComplete,
+		ContextID:   "ctx-qa-evidence",
+		SandboxPath: ".worktrees/bolt",
+		Evidence: []Evidence{{
+			Gate:    "unit-tests",
+			Verdict: "PASS",
+			Checks:  []EvidenceCheck{{Command: "go test ./internal/...", ExitCode: 0}},
+		}},
+	}, time.Now()); err != nil {
+		t.Fatalf("Report(verify) error = %v", err)
+	}
+	updated, err := engine.State(state.ID)
 	if err != nil {
-		t.Fatalf("RecordEvidence() error = %v", err)
+		t.Fatalf("State() error = %v", err)
 	}
 	if len(updated.Evidence) == 0 {
-		t.Fatal("RecordEvidence() did not retain worker evidence")
+		t.Fatal("Report(verify) did not retain worker evidence")
 	}
 	last := updated.Evidence[len(updated.Evidence)-1]
 	if last.VerificationStatus != "reported_unverified" || last.BoltID != "bolt-1" || !validSHA256(last.Fingerprint) {
@@ -459,6 +469,128 @@ func startAtInceptionApproval(t *testing.T, engine *Engine) WorkflowState {
 		t.Fatal(err)
 	}
 	return loadTestState(t, engine, state.ID)
+}
+
+func TestStoreRecoversMissingAndLaggingSnapshotFromWAL(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{Intent: "recover from WAL", Scope: ScopeQuick}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(root, workflowDirectory, state.ID)
+	statePath := filepath.Join(stateDir, stateFileName)
+	initialSnapshot, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance one stage so WAL has sequence 2.
+	if _, err := engine.Report(state.ID, StageResult{Stage: StageInitialize, Outcome: ResultComplete}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Crash before state.json exists: remove snapshot and reopen engine.
+	if err := os.Remove(statePath); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := reopened.State(state.ID)
+	if err != nil {
+		t.Fatalf("reopened.State() after missing snapshot error = %v", err)
+	}
+	if recovered.Stage != StageSpecify || recovered.Sequence != 2 {
+		t.Fatalf("recovered missing snapshot = stage %q seq %d, want specify/2", recovered.Stage, recovered.Sequence)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Fatalf("expected WAL recovery to recreate state.json: %v", err)
+	}
+
+	// 2. Crash after WAL append while state.json still holds sequence 1.
+	if err := os.WriteFile(statePath, initialSnapshot, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err = reopened.State(state.ID)
+	if err != nil {
+		t.Fatalf("reopened.State() after lagging snapshot error = %v", err)
+	}
+	if recovered.Stage != StageSpecify || recovered.Sequence != 2 {
+		t.Fatalf("recovered lagging snapshot = stage %q seq %d, want specify/2", recovered.Stage, recovered.Sequence)
+	}
+
+	// 3. Incompatible schema version in snapshot fails closed.
+	var badSchema WorkflowState
+	if err := json.Unmarshal(initialSnapshot, &badSchema); err != nil {
+		t.Fatal(err)
+	}
+	badSchema.SchemaVersion = CurrentSchemaVersion + 1
+	badBytes, _ := json.Marshal(badSchema)
+	if err := os.WriteFile(statePath, badBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.State(state.ID); !errors.Is(err, ErrUnsupportedSchema) {
+		t.Fatalf("unsupported schema err = %v, want ErrUnsupportedSchema", err)
+	}
+}
+
+func TestApproveReviseAndRejectPaths(t *testing.T) {
+	_, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{Intent: "evaluate revise and reject", Scope: ScopeFeature, RunIdeation: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Report(state.ID, StageResult{Stage: StageInitialize, Outcome: ResultComplete}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	intentArtifact := writeTestArtifact(t, engine, state.ID, "intent", "intent.md", "# Intent\nCompare option A vs option B.\n")
+	dir, err := engine.Report(state.ID, StageResult{Stage: StageIdeate, Outcome: ResultComplete, Artifacts: []Artifact{intentArtifact}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir.Kind != DirectiveAskHuman {
+		t.Fatalf("expected ask-human after ideate, got %+v", dir)
+	}
+
+	// Revise sends workflow back to ideate.
+	st := loadTestState(t, engine, state.ID)
+	dir, err = engine.Approve(state.ID, HumanDecision{
+		Kind:        DecisionRevise,
+		Gate:        st.PendingApproval.Gate,
+		EventID:     st.PendingApproval.EventID,
+		Fingerprint: st.PendingApproval.Fingerprint,
+		Comment:     "compare one more option",
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("Approve(revise) error = %v", err)
+	}
+	if dir.Stage != StageIdeate {
+		t.Fatalf("revise stage = %q, want ideate", dir.Stage)
+	}
+
+	// Re-report ideate and reject -> closes workflow as rejected.
+	intentArtifact = writeTestArtifact(t, engine, state.ID, "intent", "intent.md", "# Intent\nCompare option A, B, and C.\n")
+	if _, err := engine.Report(state.ID, StageResult{Stage: StageIdeate, Outcome: ResultComplete, Artifacts: []Artifact{intentArtifact}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st = loadTestState(t, engine, state.ID)
+	dir, err = engine.Approve(state.ID, HumanDecision{
+		Kind:        DecisionReject,
+		Gate:        st.PendingApproval.Gate,
+		EventID:     st.PendingApproval.EventID,
+		Fingerprint: st.PendingApproval.Fingerprint,
+		Comment:     "not worth pursuing",
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("Approve(reject) error = %v", err)
+	}
+	if dir.Kind != DirectiveFinish {
+		t.Fatalf("reject directive = %+v, want finish", dir)
+	}
+	if final := loadTestState(t, engine, state.ID); final.Status != StatusRejected {
+		t.Fatalf("final status = %q, want rejected", final.Status)
+	}
 }
 
 func startAtVerifyStage(t *testing.T) (string, *Engine, WorkflowState) {

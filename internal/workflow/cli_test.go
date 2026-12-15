@@ -85,6 +85,150 @@ func TestWorkflowJSONOutputReportsWriterFailure(t *testing.T) {
 	}
 }
 
+func TestRunCLIHumanOutputAndLifecycleActions(t *testing.T) {
+	root, _ := newWorkflowTestEngine(t)
+	var stdout, stderr bytes.Buffer
+
+	// Empty list in human mode.
+	if code := RunCLI(context.Background(), []string{"list", "--repo", root}, nil, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "No workflows.") {
+		t.Fatalf("empty list: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Start with ideation in human mode.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"start", "--repo", root, "--intent", "compare approaches", "--scope", "feature", "--ideation"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("start human: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "PASS [workflow/start]:") || !strings.Contains(stdout.String(), "Next:") {
+		t.Fatalf("unexpected start human output: %q", stdout.String())
+	}
+
+	// List in human mode and extract workflow ID.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"list", "--repo", root}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("list human: code=%d stderr=%q", code, stderr.String())
+	}
+	id := strings.Fields(stdout.String())[0]
+
+	// Next in human mode.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"next", "--repo", root, id}, nil, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "PASS [workflow/next]:") {
+		t.Fatalf("next human: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Report initialize -> advances to ideate.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"report", "--repo", root, id}, strings.NewReader(`{"stage":"initialize","outcome":"complete"}`), &stdout, &stderr); code != 0 {
+		t.Fatalf("report initialize: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// Report ideate -> asks human for approval (human output prints Approval event).
+	engine, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intentArtifact := writeTestArtifact(t, engine, id, "intent", "intent.md", "# Intent\nCompare options A and B.\n")
+	ideatePayload, _ := json.Marshal(StageResult{
+		Stage:     StageIdeate,
+		Outcome:   ResultComplete,
+		Artifacts: []Artifact{intentArtifact},
+	})
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"report", "--repo", root, id}, bytes.NewReader(ideatePayload), &stdout, &stderr); code != 0 {
+		t.Fatalf("report ideate: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Approval event:") {
+		t.Fatalf("expected approval event in human output: %q", stdout.String())
+	}
+
+	// Inspect pending approval via JSON status, then approve via CLI.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"status", "--repo", root, "--json", id}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("status json: code=%d stderr=%q", code, stderr.String())
+	}
+	var st cliOutput
+	if err := json.Unmarshal(stdout.Bytes(), &st); err != nil || st.State == nil || st.State.PendingApproval == nil {
+		t.Fatalf("unexpected status before approve: err=%v out=%+v", err, st)
+	}
+	decisionBytes, _ := json.Marshal(HumanDecision{
+		Kind:        DecisionApprove,
+		Gate:        st.State.PendingApproval.Gate,
+		EventID:     st.State.PendingApproval.EventID,
+		Fingerprint: st.State.PendingApproval.Fingerprint,
+	})
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"approve", "--repo", root, id}, bytes.NewReader(decisionBytes), &stdout, &stderr); code != 0 {
+		t.Fatalf("approve human: code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "PASS [workflow/approve]:") {
+		t.Fatalf("unexpected approve human output: %q", stdout.String())
+	}
+
+	// Status in human mode.
+	stdout.Reset()
+	stderr.Reset()
+	if code := RunCLI(context.Background(), []string{"status", "--repo", root, id}, nil, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "PASS [workflow/status]:") {
+		t.Fatalf("status human: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestRunCLIUsageAndErrorPaths(t *testing.T) {
+	root, _ := newWorkflowTestEngine(t)
+
+	// Nil stdout/stderr and missing action.
+	if code := RunCLI(context.Background(), nil, nil, nil, nil); code == 0 {
+		t.Fatal("expected non-zero exit for empty args")
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		in   *strings.Reader
+	}{
+		{name: "unknown action", args: []string{"bogus", "--repo", root}},
+		{name: "bad flag", args: []string{"start", "--unknown-flag"}},
+		{name: "bad repo", args: []string{"list", "--repo", root + "/does-not-exist"}},
+		{name: "start extra positional", args: []string{"start", "--repo", root, "--intent", "x", "extra-id"}},
+		{name: "start empty intent", args: []string{"start", "--repo", root}},
+		{name: "list extra positional", args: []string{"list", "--repo", root, "extra-id"}},
+		{name: "next missing id", args: []string{"next", "--repo", root}},
+		{name: "next unknown id", args: []string{"next", "--repo", root, "wf-000000000000000000000000"}},
+		{name: "status unknown id", args: []string{"status", "--repo", root, "wf-000000000000000000000000"}},
+		{name: "report nil stdin", args: []string{"report", "--repo", root, "wf-000000000000000000000000"}},
+		{name: "approve nil stdin", args: []string{"approve", "--repo", root, "wf-000000000000000000000000"}},
+		{name: "approve bad json", args: []string{"approve", "--repo", root, "wf-000000000000000000000000"}, in: strings.NewReader("{")},
+	}
+	for _, tc := range cases {
+		var stdout, stderr bytes.Buffer
+		var r *strings.Reader
+		if tc.in != nil {
+			r = tc.in
+		}
+		var code int
+		if r == nil {
+			code = RunCLI(context.Background(), tc.args, nil, &stdout, &stderr)
+		} else {
+			code = RunCLI(context.Background(), tc.args, r, &stdout, &stderr)
+		}
+		if code == 0 {
+			t.Errorf("%s: expected non-zero exit", tc.name)
+		}
+	}
+
+	// Nil state branch in emitWorkflowOutput.
+	var stdout, stderr bytes.Buffer
+	if code := emitWorkflowOutput(&stdout, &stderr, false, "noop", cliOutput{}); code != 0 || !strings.Contains(stdout.String(), "PASS [workflow/noop]") {
+		t.Fatalf("emitWorkflowOutput nil state: code=%d stdout=%q", code, stdout.String())
+	}
+}
+
 type errorWriter struct{}
 
 func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
