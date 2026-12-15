@@ -22,7 +22,7 @@ e2e: build
 	go test -tags=e2e -v ./cmd/aidd -run TestE2E
 
 e2e-live: build
-	AIDD_E2E_LIVE=1 go test -tags=e2e -v -timeout 180s ./cmd/aidd -run TestE2E_LiveRuntime
+	AIDD_E2E_LIVE=1 AIDD_E2E_STRICT=1 go test -tags=e2e -v -timeout 180s ./cmd/aidd -run TestE2E_LiveRuntimeIsolated
 
 clean:
 	rm -rf bin coverage.out

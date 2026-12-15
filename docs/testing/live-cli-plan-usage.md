@@ -1,0 +1,30 @@
+# Uso de planos nos testes live dos CLIs
+
+**Revisado em:** 2026-12-15
+**Escopo:** `make e2e-live`, Codex CLI e Antigravity CLI (`agy`).
+
+## Intenção
+
+O teste live faz uma chamada controlada a cada CLI oficial para verificar que os hooks de projeto carregam o contexto do fixture e bloqueiam a alteração de um teste protegido. A chamada usa a sessão do plano da própria pessoa que executa o teste. Ela consome a cota normal e não é usada para obter cota adicional, contornar limites, coletar saídas em escala ou alimentar o treinamento de outro modelo.
+
+O teste não implementa um proxy de inferência, não chama endpoints de modelo diretamente, não usa tokens OAuth fora dos CLIs, não alterna contas e não inicia chamadas paralelas para contornar limites. Se a autenticação do plano não estiver disponível, o teste live deve falhar ou ser omitido conforme o modo estrito; não deve trocar silenciosamente para API billing.
+
+## O que os documentos oficiais dizem
+
+- **Antigravity:** os termos adicionais proíbem usar credenciais OAuth do serviço diretamente em ferramentas de terceiros, modificar ou contornar o runtime e compartilhar ou agrupar cotas. Eles permitem explicitamente executar o runtime sem modificações por interfaces suportadas, incluindo o CLI em modo headless e chamá-lo como ferramenta ou subagente de outro harness. Este teste inicia `agy` sem modificá-lo e usa seu modo CLI suportado. [Antigravity Additional Terms, seção 6](https://antigravity.google/terms/)
+- **Codex:** `codex exec` é documentado pela OpenAI para automação e CI, inclusive avaliações do comportamento do agente. Os Termos de Uso também proíbem extração automática ou programática de dados/saídas e contornar limites. O E2E usa uma única saída para validar o comportamento de um hook, mas os termos não descrevem uma exceção específica para este teste. Portanto, tratamos a automação como uso do CLI suportado e de baixo volume, sem afirmar que esta nota constitui autorização contratual ou garante ausência de revisão/restrição. Se o uso evoluir para CI recorrente, produto distribuído ou maior volume, obter esclarecimento oficial antes de ampliar. [Codex CLI em avaliações](https://developers.openai.com/blog/eval-skills) · [OpenAI Terms of Use, seção “Using our Services”](https://openai.com/policies/terms-of-use/)
+- **Cotas:** os CLIs aplicam os limites associados à sessão ativa. O projeto não tenta evitar esses limites; esgotar a cota significa aguardar a renovação ou não executar o live test. [Uso e limites do Codex](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan) · [Planos e cotas do Antigravity](https://antigravity.google/docs/plans/)
+
+Esta é uma interpretação operacional das fontes públicas, não uma decisão de suporte ou parecer jurídico. Os provedores podem atualizar termos, limites e mecanismos de revisão; rever as fontes antes de alterar o modo de autenticação, automatizar execuções recorrentes ou distribuir este harness.
+
+## Tratamento de autenticação e isolamento
+
+- Codex recebe uma cópia temporária de `auth.json` em um `CODEX_HOME` isolado. O teste aceita somente `auth_mode: chatgpt`, grava o arquivo com permissão `0600`, não imprime o conteúdo e remove o diretório no cleanup. A documentação do Codex identifica esse arquivo como contendo tokens e orienta tratá-lo como senha; a cópia é uma credencial sensível, mesmo sendo temporária. [Autenticação e cache do Codex](https://learn.chatgpt.com/docs/auth?surface=cli)
+- AGY usa `HOME` e diretórios XDG temporários, mas autentica pela sessão existente no keyring do sistema operacional. O teste não extrai nem copia o token do keyring. [Autenticação do AGY CLI](https://antigravity.google/docs/install/?tab=cli)
+- O processo de teste remove variáveis de API key, workload identity e ADC para evitar que o CLI mude silenciosamente para outra forma de cobrança/autenticação.
+- Fixtures, traces e diretórios de runtime são temporários. Os hooks apontam para o `bin/aidd` desta worktree. Nenhum plugin, hook, configuração ou binário global é instalado ou regravado.
+- O E2E executa agentes reais em modo não interativo e usa flags que dispensam confirmações/sandbox dentro de fixtures controladas. Por isso, `make e2e-live` é manual e opcional; não faz parte de `make test` nem deve receber repositórios, instruções ou dados não confiáveis.
+
+## Limite desta nota
+
+Este arquivo registra propósito, modo de uso e evidências consultadas. Ele não altera os termos dos provedores, não cria uma exceção, não impede bloqueios automáticos e não garante reversão de uma decisão. Em caso de aviso ou suspensão, preservar o identificador do teste, horário, versões dos CLIs e logs sem credenciais; usar o processo oficial de recurso do provedor. A documentação do Antigravity prevê recurso para suspensão do acesso ao serviço; a OpenAI também disponibiliza recurso para suspensões ou encerramentos contestados. [Recurso Antigravity](https://antigravity.google/terms/) · [Recurso OpenAI](https://openai.com/policies/terms-of-use/)
