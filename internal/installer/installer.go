@@ -269,6 +269,11 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 		return err
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, agentFiles...)
+	codexAgentFiles, err := copyCodexAgentFiles(srcFS, targetDir, dryRun)
+	if err != nil {
+		return err
+	}
+	report.UpdatedFiles = append(report.UpdatedFiles, codexAgentFiles...)
 	sort.Strings(report.UpdatedFiles)
 	return nil
 }
@@ -340,14 +345,16 @@ func isManagedCodexHandler(handler map[string]any) bool {
 	return strings.Contains(cmd, "aidd ") && strings.Contains(cmd, "--runtime codex")
 }
 
-// replaceBinaryPath recursively replaces "./bin/aidd" with binaryPath in command fields.
+// replaceBinaryPath recursively pins the local project-binary branches to binaryPath.
 func replaceBinaryPath(node any, binaryPath string) {
 	switch v := node.(type) {
 	case map[string]any:
 		for k, val := range v {
 			if k == "command" {
 				if cmd, ok := val.(string); ok {
-					v[k] = strings.ReplaceAll(cmd, "./bin/aidd", binaryPath)
+					cmd = strings.ReplaceAll(cmd, "./bin/aidd", binaryPath)
+					cmd = strings.ReplaceAll(cmd, "$root/bin/aidd", binaryPath)
+					v[k] = cmd
 					continue
 				}
 			}
