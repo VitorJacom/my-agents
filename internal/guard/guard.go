@@ -280,25 +280,25 @@ func stripQuotes(s string) string {
 }
 
 var criticalExactPaths = map[string]bool{
-	"/":       true,
-	"/*":      true,
-	"/**":     true,
-	"*":       true,
-	"~":       true,
-	"~/":      true,
-	"~/*":     true,
-	"$HOME":   true,
-	"$HOME/":  true,
-	"$HOME/*": true,
-	"${HOME}": true,
-	"${HOME}/": true,
+	"/":         true,
+	"/*":        true,
+	"/**":       true,
+	"*":         true,
+	"~":         true,
+	"~/":        true,
+	"~/*":       true,
+	"$HOME":     true,
+	"$HOME/":    true,
+	"$HOME/*":   true,
+	"${HOME}":   true,
+	"${HOME}/":  true,
 	"${HOME}/*": true,
-	".":       true,
-	"./":      true,
-	"./*":     true,
-	"..":      true,
-	"../":     true,
-	"../*":    true,
+	".":         true,
+	"./":        true,
+	"./*":       true,
+	"..":        true,
+	"../":       true,
+	"../*":      true,
 }
 
 var criticalSystemDirs = []string{
@@ -680,6 +680,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 
 	commandFlag := fs.String("command", "", "Shell command to evaluate against safety rules")
 	goldenRule := fs.Bool("golden-rule", false, "Check repository for illegal modifications/deletions in protected tests")
+	workflowPolicy := fs.Bool("workflow", false, "Enforce active workflow write and sandbox policy for runtime hooks")
 	repoDir := fs.String("repo", ".", "Repository directory for --golden-rule")
 	baseRef := fs.String("base", "", "Optional base git ref (e.g. main) for --golden-rule")
 	protected := fs.String("protected", DefaultProtectedPrefix, "Comma-separated list of protected path prefixes")
@@ -698,6 +699,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			runtimeName,
 			*commandFlag,
 			*goldenRule,
+			*workflowPolicy,
 			*repoDir,
 			*baseRef,
 			*protected,
@@ -716,6 +718,10 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return ExitCodeBlocked
 		}
 		return emitResult(stdout, stderr, *asJSON, res, ExitCodeGoldenRule)
+	}
+	if *workflowPolicy {
+		emitError(stdout, stderr, *asJSON, "workflow-write", "--workflow requires a runtime PreToolUse adapter")
+		return ExitCodeBlocked
 	}
 
 	cmdToCheck := strings.TrimSpace(*commandFlag)
@@ -771,6 +777,7 @@ func runRuntimeGuard(
 	runtimeName string,
 	commandFlag string,
 	goldenRule bool,
+	workflowPolicy bool,
 	repoDir string,
 	baseRef string,
 	protected string,
@@ -804,13 +811,55 @@ func runRuntimeGuard(
 		workDir = strings.TrimSpace(input.CWD)
 	}
 
+	if workflowPolicy {
+		workflowInput := input
+		if strings.TrimSpace(commandFlag) != "" {
+			workflowInput.Command = commandFlag
+		}
+		res := checkWorkflowPreToolUse(ctx, workflowInput, timeout)
+		if !res.Allowed {
+			fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", res.Rule, res.Reason)
+			if res.Hint != "" {
+				fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
+			}
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: false, Rule: res.Rule, Reason: res.Reason, Hint: res.Hint})
+			if encErr != nil {
+				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+				return ExitCodeBlocked
+			}
+			return exitCode
+		}
+		if isWorkflowWriteTool(input.ToolName) && !goldenRule {
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: true, Rule: "workflow-write"})
+			if encErr != nil {
+				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+				return ExitCodeBlocked
+			}
+			return exitCode
+		}
+	}
+
 	if goldenRule {
 		prefixes := parseProtectedPatterns([]string{protected})
+		targetPaths := targetPaths(input.TargetPaths)
 		var (
 			res Result
 			err error
 		)
-		if strings.TrimSpace(input.TargetPath) != "" {
+		if len(targetPaths) > 1 {
+			res = Result{Allowed: true, Rule: "golden-rule"}
+			for _, target := range targetPaths {
+				fileResult, fileErr := CheckProtectedFileEdit(ctx, workDir, target, prefixes, timeout)
+				if fileErr != nil {
+					err = fileErr
+					break
+				}
+				if !fileResult.Allowed {
+					res = fileResult
+					break
+				}
+			}
+		} else if strings.TrimSpace(input.TargetPath) != "" {
 			res, err = CheckProtectedFileEdit(ctx, workDir, input.TargetPath, prefixes, timeout)
 		} else {
 			res, err = CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)

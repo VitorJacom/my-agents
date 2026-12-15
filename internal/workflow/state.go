@@ -1,0 +1,326 @@
+package workflow
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	pathpkg "path"
+	"sort"
+	"strings"
+	"time"
+)
+
+const CurrentSchemaVersion = 1
+
+type Phase string
+type Scope string
+type WorkflowStatus string
+type Stage string
+type DirectiveKind string
+type ApprovalGate string
+type DecisionKind string
+type ResultKind string
+
+const (
+	PhaseInitialization Phase = "initialization"
+	PhaseIdeation       Phase = "ideation"
+	PhaseInception      Phase = "inception"
+	PhaseConstruction   Phase = "construction"
+	PhaseOperation      Phase = "operation"
+
+	ScopeQuick   Scope = "quick"
+	ScopeFeature Scope = "feature"
+	ScopeDeep    Scope = "deep"
+
+	StatusActive           WorkflowStatus = "active"
+	StatusAwaitingApproval WorkflowStatus = "awaiting_approval"
+	StatusBlocked          WorkflowStatus = "blocked"
+	StatusComplete         WorkflowStatus = "complete"
+	StatusRejected         WorkflowStatus = "rejected"
+
+	StageInitialize       Stage = "initialize"
+	StageIdeate           Stage = "ideate"
+	StageSpecify          Stage = "specify"
+	StageApproveBolt      Stage = "approve_bolt_plan"
+	StagePrepareSandbox   Stage = "prepare_sandbox"
+	StageImplement        Stage = "implement"
+	StageVerify           Stage = "verify"
+	StageReview           Stage = "review"
+	StageOperationSummary Stage = "operation_summary"
+
+	DirectiveRunStage DirectiveKind = "run-stage"
+	DirectiveAskHuman DirectiveKind = "ask-human"
+	DirectiveDispatch DirectiveKind = "dispatch-agent"
+	DirectiveWait     DirectiveKind = "wait"
+	DirectiveFinish   DirectiveKind = "finish"
+
+	GateIdeationDirection ApprovalGate = "ideation-direction"
+	GateInception         ApprovalGate = "inception-specification"
+	GateBoltPlan          ApprovalGate = "bolt-plan"
+	GateBoltResult        ApprovalGate = "bolt-result"
+	GateOperation         ApprovalGate = "operation-result"
+
+	DecisionApprove DecisionKind = "approve"
+	DecisionRevise  DecisionKind = "revise"
+	DecisionReject  DecisionKind = "reject"
+
+	ResultComplete      ResultKind = "complete"
+	ResultNeedsRevision ResultKind = "needs-revision"
+	ResultFailed        ResultKind = "failed"
+)
+
+var (
+	ErrWorkflowNotFound  = errors.New("workflow: not found")
+	ErrInvalidRequest    = errors.New("workflow: invalid request")
+	ErrInvalidTransition = errors.New("workflow: invalid transition")
+	ErrApprovalMismatch  = errors.New("workflow: approval does not match pending gate")
+	ErrMissingArtifacts  = errors.New("workflow: required artifacts are missing")
+	ErrStaleEvidence     = errors.New("workflow: evidence fingerprint is stale")
+	ErrDuplicateContext  = errors.New("workflow: execution context must be unique")
+	ErrCorruptState      = errors.New("workflow: persisted state is corrupt")
+	ErrUnsupportedSchema = errors.New("workflow: unsupported schema version")
+	ErrMissingEvidence   = errors.New("workflow: required evidence is missing")
+	ErrWorkflowLocked    = errors.New("workflow: another process is updating this workflow")
+	ErrCommittedSnapshot = errors.New("workflow: event is committed but snapshot update failed")
+	ErrConcurrentUpdate  = errors.New("workflow: state changed in another process; reload before retrying")
+)
+
+type StartRequest struct {
+	Intent      string `json:"intent"`
+	Scope       Scope  `json:"scope"`
+	RunIdeation bool   `json:"run_ideation,omitempty"`
+}
+
+type Artifact struct {
+	Key         string `json:"key"`
+	Path        string `json:"path"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// Bolt is a small, reviewable vertical slice. Operational values such as its
+// sandbox path are excluded from the specification fingerprint.
+type Bolt struct {
+	ID                        string   `json:"id"`
+	Goal                      string   `json:"goal"`
+	DomainRule                string   `json:"domain_rule,omitempty"`
+	AcceptanceCriteria        []string `json:"acceptance_criteria"`
+	EdgeCases                 []string `json:"edge_cases"`
+	Dependencies              []string `json:"dependencies,omitempty"`
+	TargetFiles               []string `json:"target_files"`
+	TestEvidence              []string `json:"test_evidence"`
+	DefinitionOfDone          []string `json:"definition_of_done"`
+	SandboxPath               string   `json:"sandbox_path,omitempty"`
+	BaseCommit                string   `json:"base_commit,omitempty"`
+	ImplementationFingerprint string   `json:"implementation_fingerprint,omitempty"`
+}
+
+type EvidenceCheck struct {
+	Command  string `json:"command"`
+	ExitCode int    `json:"exit_code"`
+}
+
+// Evidence stores worker-reported claims as unverified and deterministic gate
+// results as verified only after the engine checks their sandbox snapshot.
+type Evidence struct {
+	Fingerprint        string          `json:"fingerprint"`
+	Commit             string          `json:"commit,omitempty"`
+	BoltID             string          `json:"bolt_id"`
+	Gate               string          `json:"gate"`
+	Verdict            string          `json:"verdict"`
+	VerificationStatus string          `json:"verification_status"`
+	Checks             []EvidenceCheck `json:"checks,omitempty"`
+	Coverage           *float64        `json:"coverage,omitempty"`
+	MinimumCoverage    *float64        `json:"minimum_coverage,omitempty"`
+	ReportPath         string          `json:"report_path,omitempty"`
+	RecordedAt         time.Time       `json:"recorded_at"`
+}
+
+type ExecutionContext struct {
+	BoltID    string `json:"bolt_id"`
+	Role      string `json:"role"`
+	ContextID string `json:"context_id"`
+}
+
+type ApprovalRequest struct {
+	Gate        ApprovalGate `json:"gate"`
+	EventID     string       `json:"event_id"`
+	Fingerprint string       `json:"fingerprint"`
+	Subject     string       `json:"subject"`
+	Stage       Stage        `json:"stage"`
+	RequestedAt time.Time    `json:"requested_at"`
+}
+
+type HumanDecision struct {
+	Kind        DecisionKind `json:"kind"`
+	Gate        ApprovalGate `json:"gate"`
+	EventID     string       `json:"event_id"`
+	Fingerprint string       `json:"fingerprint"`
+	Comment     string       `json:"comment,omitempty"`
+	At          time.Time    `json:"at"`
+}
+
+type WorkflowState struct {
+	SchemaVersion      int                `json:"schema_version"`
+	Sequence           uint64             `json:"sequence"`
+	ID                 string             `json:"id"`
+	Intent             string             `json:"intent"`
+	Scope              Scope              `json:"scope"`
+	RunIdeation        bool               `json:"run_ideation,omitempty"`
+	Phase              Phase              `json:"phase"`
+	Stage              Stage              `json:"stage"`
+	Status             WorkflowStatus     `json:"status"`
+	BoltIndex          int                `json:"bolt_index,omitempty"`
+	Artifacts          []Artifact         `json:"artifacts,omitempty"`
+	Bolts              []Bolt             `json:"bolts,omitempty"`
+	ExecutionWaves     [][]string         `json:"execution_waves,omitempty"`
+	PendingApproval    *ApprovalRequest   `json:"pending_approval,omitempty"`
+	Decisions          []HumanDecision    `json:"decisions,omitempty"`
+	Evidence           []Evidence         `json:"evidence,omitempty"`
+	ExecutionContexts  []ExecutionContext `json:"execution_contexts,omitempty"`
+	Findings           []string           `json:"findings,omitempty"`
+	Failures           []StageFailure     `json:"failures,omitempty"`
+	PersistenceWarning string             `json:"persistence_warning,omitempty"`
+	CreatedAt          time.Time          `json:"created_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
+}
+
+type StageResult struct {
+	Stage                     Stage      `json:"stage"`
+	Outcome                   ResultKind `json:"outcome"`
+	Artifacts                 []Artifact `json:"artifacts,omitempty"`
+	Bolts                     []Bolt     `json:"bolts,omitempty"`
+	SandboxPath               string     `json:"sandbox_path,omitempty"`
+	ContextID                 string     `json:"context_id,omitempty"`
+	ImplementationFingerprint string     `json:"implementation_fingerprint,omitempty"`
+	Findings                  []string   `json:"findings,omitempty"`
+	Evidence                  []Evidence `json:"evidence,omitempty"`
+}
+
+type StageFailure struct {
+	Stage     Stage     `json:"stage"`
+	ContextID string    `json:"context_id,omitempty"`
+	Findings  []string  `json:"findings"`
+	At        time.Time `json:"at"`
+}
+
+type Directive struct {
+	Kind        DirectiveKind `json:"kind"`
+	Phase       Phase         `json:"phase,omitempty"`
+	Stage       Stage         `json:"stage,omitempty"`
+	Role        string        `json:"role,omitempty"`
+	Task        string        `json:"task,omitempty"`
+	EventID     string        `json:"event_id,omitempty"`
+	Fingerprint string        `json:"fingerprint,omitempty"`
+	Inputs      []string      `json:"inputs,omitempty"`
+	Outputs     []string      `json:"outputs,omitempty"`
+	Findings    []string      `json:"findings,omitempty"`
+}
+
+type Event struct {
+	Sequence uint64        `json:"sequence"`
+	ID       string        `json:"id"`
+	Type     string        `json:"type"`
+	At       time.Time     `json:"at"`
+	State    WorkflowState `json:"state"`
+}
+
+func validScope(scope Scope) bool {
+	switch scope {
+	case ScopeQuick, ScopeFeature, ScopeDeep:
+		return true
+	default:
+		return false
+	}
+}
+
+func cleanStrings(values []string) []string {
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			cleaned = append(cleaned, value)
+		}
+	}
+	return cleaned
+}
+
+func fingerprint(v any) (string, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "", fmt.Errorf("workflow: fingerprint: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+type boltFingerprintInput struct {
+	ID                 string   `json:"id"`
+	Goal               string   `json:"goal"`
+	DomainRule         string   `json:"domain_rule,omitempty"`
+	AcceptanceCriteria []string `json:"acceptance_criteria"`
+	EdgeCases          []string `json:"edge_cases"`
+	Dependencies       []string `json:"dependencies,omitempty"`
+	TargetFiles        []string `json:"target_files"`
+	TestEvidence       []string `json:"test_evidence"`
+	DefinitionOfDone   []string `json:"definition_of_done"`
+}
+
+type specFingerprintInput struct {
+	Intent    string     `json:"intent"`
+	Scope     Scope      `json:"scope"`
+	Artifacts []Artifact `json:"artifacts"`
+	Bolts     []Bolt     `json:"bolts"`
+}
+
+func specFingerprint(state WorkflowState) (string, error) {
+	artifacts := append([]Artifact(nil), state.Artifacts...)
+	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].Key < artifacts[j].Key })
+	bolts := make([]Bolt, len(state.Bolts))
+	for i, bolt := range state.Bolts {
+		bolts[i] = Bolt{
+			ID: bolt.ID, Goal: bolt.Goal, DomainRule: bolt.DomainRule,
+			AcceptanceCriteria: cleanStrings(bolt.AcceptanceCriteria), EdgeCases: cleanStrings(bolt.EdgeCases),
+			Dependencies: cleanStrings(bolt.Dependencies), TargetFiles: cleanPaths(bolt.TargetFiles),
+			TestEvidence: cleanStrings(bolt.TestEvidence), DefinitionOfDone: cleanStrings(bolt.DefinitionOfDone),
+		}
+	}
+	return fingerprint(specFingerprintInput{Intent: strings.TrimSpace(state.Intent), Scope: state.Scope, Artifacts: artifacts, Bolts: bolts})
+}
+
+func boltFingerprint(state WorkflowState, index int) (string, error) {
+	if index < 0 || index >= len(state.Bolts) {
+		return "", fmt.Errorf("%w: invalid bolt index", ErrInvalidTransition)
+	}
+	spec, err := specFingerprint(state)
+	if err != nil {
+		return "", err
+	}
+	b := state.Bolts[index]
+	input := boltFingerprintInput{
+		ID: b.ID, Goal: b.Goal, DomainRule: b.DomainRule,
+		AcceptanceCriteria: cleanStrings(b.AcceptanceCriteria), EdgeCases: cleanStrings(b.EdgeCases),
+		Dependencies: cleanStrings(b.Dependencies), TargetFiles: cleanPaths(b.TargetFiles),
+		TestEvidence: cleanStrings(b.TestEvidence), DefinitionOfDone: cleanStrings(b.DefinitionOfDone),
+	}
+	return fingerprint(struct {
+		Specification string               `json:"specification"`
+		Bolt          boltFingerprintInput `json:"bolt"`
+	}{Specification: spec, Bolt: input})
+}
+
+func cleanPaths(values []string) []string {
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		value = cleanRelativePath(value)
+		if value != "" && value != "." {
+			cleaned = append(cleaned, value)
+		}
+	}
+	sort.Strings(cleaned)
+	return cleaned
+}
+
+func cleanRelativePath(raw string) string {
+	return pathpkg.Clean(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"))
+}

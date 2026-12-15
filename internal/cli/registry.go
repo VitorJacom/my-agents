@@ -27,6 +27,7 @@ type Command struct {
 	Summary string
 	Usage   string
 	Run     CommandFunc
+	Hidden  bool
 }
 
 var (
@@ -69,7 +70,9 @@ func List() []Command {
 
 	cmds := make([]Command, 0, len(registry))
 	for _, cmd := range registry {
-		cmds = append(cmds, cmd)
+		if !cmd.Hidden {
+			cmds = append(cmds, cmd)
+		}
 	}
 	sort.Slice(cmds, func(i, j int) bool {
 		return cmds[i].Name < cmds[j].Name

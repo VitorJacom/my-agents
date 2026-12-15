@@ -1,0 +1,1176 @@
+package workflow
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type implementationEntry struct {
+	Path       string `json:"path"`
+	Mode       string `json:"mode"`
+	Content    []byte `json:"content,omitempty"`
+	LinkTarget string `json:"link_target,omitempty"`
+	Missing    bool   `json:"missing,omitempty"`
+}
+
+type implementationSnapshot struct {
+	Version int                   `json:"version"`
+	GitDiff []byte                `json:"git_diff"`
+	Files   []implementationEntry `json:"files"`
+}
+
+type Engine struct {
+	store *Store
+	mu    sync.Mutex
+}
+
+func Open(repoDir string) (*Engine, error) {
+	store, err := NewStore(repoDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{store: store}, nil
+}
+
+func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	req.Intent = strings.TrimSpace(req.Intent)
+	if req.Intent == "" || !validScope(req.Scope) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: intent and scope (quick|feature|deep) are required", ErrInvalidRequest)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	id, err := randomID("wf")
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	state := WorkflowState{
+		SchemaVersion: CurrentSchemaVersion,
+		ID:            id,
+		Intent:        req.Intent,
+		Scope:         req.Scope,
+		RunIdeation:   req.RunIdeation || req.Scope == ScopeDeep,
+		Phase:         PhaseInitialization,
+		Stage:         StageInitialize,
+		Status:        StatusActive,
+		CreatedAt:     now.UTC(),
+		UpdatedAt:     now.UTC(),
+	}
+	if err := e.store.Commit(state, "workflow_started", now.UTC()); err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	state, err = e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	directive, err := e.directiveFor(state)
+	return state, directive, err
+}
+
+// Next returns the current action without changing state, so callers can safely
+// ask again after a runtime restart.
+func (e *Engine) Next(id string) (Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state, err := e.store.Load(id)
+	if err != nil {
+		return Directive{}, err
+	}
+	directive, err := e.directiveFor(state)
+	if err != nil {
+		return Directive{}, err
+	}
+	if directive.Kind == DirectiveDispatch && (directive.Role == "implementer" || directive.Role == "quality-engineer" || directive.Role == "reviewer") {
+		bolt := currentBolt(state)
+		if bolt == nil {
+			return Directive{}, fmt.Errorf("%w: implementation directive has no active Bolt", ErrCorruptState)
+		}
+		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+	}
+	return directive, nil
+}
+
+func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state, err := e.store.Load(id)
+	if err != nil {
+		return Directive{}, err
+	}
+	if state.Status != StatusActive || state.PendingApproval != nil || result.Stage != state.Stage {
+		return Directive{}, fmt.Errorf("%w: report stage %q is not the active stage %q", ErrInvalidTransition, result.Stage, state.Stage)
+	}
+	if result.Outcome == ResultFailed {
+		state, err = cloneState(state)
+		if err != nil {
+			return Directive{}, err
+		}
+		if isWorkerStage(state.Stage) {
+			if err := recordContext(&state, result.Stage, result.ContextID); err != nil {
+				return Directive{}, err
+			}
+		}
+		findings := cleanStrings(result.Findings)
+		if len(findings) == 0 {
+			findings = []string{"stage reported failure without diagnostic details"}
+		}
+		state.Failures = append(state.Failures, StageFailure{Stage: state.Stage, ContextID: strings.TrimSpace(result.ContextID), Findings: findings, At: now.UTC()})
+		state.Findings = append([]string(nil), findings...)
+		state.Status = StatusActive
+		if state.Stage == StageVerify || state.Stage == StageReview {
+			state.Stage = StageImplement
+		}
+		state.UpdatedAt = now.UTC()
+		if err := e.store.Commit(state, "stage_failed", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+		return e.directiveFor(state)
+	}
+	if result.Outcome != ResultComplete && result.Outcome != ResultNeedsRevision {
+		return Directive{}, fmt.Errorf("%w: unsupported result outcome %q", ErrInvalidRequest, result.Outcome)
+	}
+
+	state, err = cloneState(state)
+	if err != nil {
+		return Directive{}, err
+	}
+	if result.Outcome == ResultNeedsRevision {
+		state.Findings = cleanStrings(result.Findings)
+		if len(state.Findings) == 0 {
+			state.Findings = []string{"stage requested revision without diagnostic details"}
+		}
+		if isWorkerStage(state.Stage) {
+			if err := recordContext(&state, result.Stage, result.ContextID); err != nil {
+				return Directive{}, err
+			}
+		}
+		if state.Stage == StageVerify || state.Stage == StageReview {
+			state.Stage = StageImplement
+		}
+		state.UpdatedAt = now.UTC()
+		if err := e.store.Commit(state, "stage_needs_revision", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+		return e.directiveFor(state)
+	}
+
+	switch state.Stage {
+	case StageInitialize:
+		if err := requireNoWorkerPayload(result); err != nil {
+			return Directive{}, err
+		}
+		if state.RunIdeation {
+			state.Phase, state.Stage = PhaseIdeation, StageIdeate
+		} else {
+			state.Phase, state.Stage = PhaseInception, StageSpecify
+		}
+	case StageIdeate:
+		if err := e.mergeArtifacts(&state, result.Artifacts); err != nil {
+			return Directive{}, err
+		}
+		if err := e.requestApproval(&state, GateIdeationDirection, StageIdeate, "Approve the selected direction", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+	case StageSpecify:
+		if err := e.mergeArtifacts(&state, result.Artifacts); err != nil {
+			return Directive{}, err
+		}
+		if err := validateRequiredArtifacts(state.Artifacts); err != nil {
+			return Directive{}, err
+		}
+		if state.Scope == ScopeQuick && len(result.Bolts) != 1 {
+			return Directive{}, fmt.Errorf("%w: quick scope requires exactly one Bolt", ErrInvalidRequest)
+		}
+		if err := validateBolts(result.Bolts); err != nil {
+			return Directive{}, err
+		}
+		state.Bolts = normalizeBolts(result.Bolts)
+		state.ExecutionWaves, err = BuildExecutionWaves(state.Bolts, 0)
+		if err != nil {
+			return Directive{}, err
+		}
+		state.Phase = PhaseInception
+		if err := e.requestApproval(&state, GateInception, StageSpecify, "Approve requirements, edge cases, architecture, tests, and Bolt plan", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+	case StagePrepareSandbox:
+		if err := requireSandboxPath(result.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		if err := os.MkdirAll(e.store.root, 0o700); err != nil {
+			return Directive{}, fmt.Errorf("workflow: create sandbox reservation directory: %w", err)
+		}
+		reservationLock, err := acquireWorkflowLock(e.store.root)
+		if err != nil {
+			return Directive{}, err
+		}
+		defer reservationLock.Release()
+		if err := e.store.VerifySandboxPath(result.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		if err := e.verifySandboxAvailable(state.ID, state.Bolts[state.BoltIndex].ID, result.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		sandboxRelative := cleanRelativePath(result.SandboxPath)
+		repoRoot := filepath.Dir(filepath.Dir(e.store.root))
+		sandbox := filepath.Join(repoRoot, filepath.FromSlash(sandboxRelative))
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		baseCommit, err := runGit(ctx, sandbox, "rev-parse", "HEAD")
+		cancel()
+		if err != nil {
+			return Directive{}, fmt.Errorf("workflow: resolve Bolt base commit: %w", err)
+		}
+		state.Bolts[state.BoltIndex].SandboxPath = sandboxRelative
+		state.Bolts[state.BoltIndex].BaseCommit = strings.TrimSpace(baseCommit)
+		state.Stage = StageImplement
+	case StageImplement:
+		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
+			return Directive{}, fmt.Errorf("%w: implementation requires approved specification, approved Bolt, and recorded sandbox", ErrInvalidTransition)
+		}
+		if err := e.store.VerifySandboxPath(state.Bolts[state.BoltIndex].SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		implementationFingerprint, err := e.implementationFingerprint(state)
+		if err != nil {
+			return Directive{}, err
+		}
+		reportedFingerprint := strings.ToLower(strings.TrimSpace(result.ImplementationFingerprint))
+		if reportedFingerprint != "" && reportedFingerprint != implementationFingerprint {
+			return Directive{}, ErrStaleEvidence
+		}
+		if err := recordContext(&state, StageImplement, result.ContextID); err != nil {
+			return Directive{}, err
+		}
+		state.Bolts[state.BoltIndex].ImplementationFingerprint = implementationFingerprint
+		state.Stage = StageVerify
+	case StageVerify:
+		if err := recordContext(&state, StageVerify, result.ContextID); err != nil {
+			return Directive{}, err
+		}
+		verifiedSnapshot, err := e.implementationFingerprint(state)
+		if err != nil {
+			return Directive{}, err
+		}
+		// Verification may add new protected test files. Bind its evidence to
+		// the resulting sandbox snapshot, then reject any later drift at gates.
+		state.Bolts[state.BoltIndex].ImplementationFingerprint = verifiedSnapshot
+		for _, evidence := range result.Evidence {
+			if err := addEvidence(&state, evidence, now.UTC()); err != nil {
+				return Directive{}, err
+			}
+		}
+		if len(cleanStrings(result.Findings)) > 0 {
+			state.Findings = cleanStrings(result.Findings)
+			state.Stage = StageImplement
+			break
+		}
+		if !hasReportedPassingEvidence(state) {
+			return Directive{}, ErrMissingEvidence
+		}
+		state.Stage = StageReview
+	case StageReview:
+		if err := recordContext(&state, StageReview, result.ContextID); err != nil {
+			return Directive{}, err
+		}
+		if len(cleanStrings(result.Findings)) > 0 {
+			state.Findings = cleanStrings(result.Findings)
+			state.Stage = StageImplement
+			break
+		}
+		state.Findings = nil
+		if err := e.requestApproval(&state, GateBoltResult, StageReview, "Approve the reviewed Bolt result", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+	case StageOperationSummary:
+		if err := e.mergeArtifacts(&state, result.Artifacts); err != nil {
+			return Directive{}, err
+		}
+		if !hasArtifact(state.Artifacts, "operation_summary") {
+			return Directive{}, fmt.Errorf("%w: operation_summary artifact is required", ErrMissingArtifacts)
+		}
+		if err := e.requestApproval(&state, GateOperation, StageOperationSummary, "Approve the completed workflow result", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+	default:
+		return Directive{}, fmt.Errorf("%w: stage %q cannot accept a report", ErrInvalidTransition, state.Stage)
+	}
+
+	state.UpdatedAt = now.UTC()
+	eventType := "stage_reported"
+	if state.PendingApproval != nil {
+		eventType = "approval_requested"
+	}
+	if err := e.store.Commit(state, eventType, now.UTC()); err != nil {
+		return Directive{}, err
+	}
+	return e.directiveFor(state)
+}
+
+func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state, err := e.store.Load(id)
+	if err != nil {
+		return Directive{}, err
+	}
+	pending := state.PendingApproval
+	if pending == nil || decision.EventID != pending.EventID || decision.Fingerprint != pending.Fingerprint {
+		return Directive{}, ErrApprovalMismatch
+	}
+	if err := e.verifyArtifacts(state); err != nil {
+		return Directive{}, err
+	}
+	currentFingerprint, fingerprintErr := gateFingerprint(state, pending.Gate)
+	if fingerprintErr != nil || currentFingerprint != pending.Fingerprint {
+		return Directive{}, ErrApprovalMismatch
+	}
+	if decision.Kind != DecisionApprove && decision.Kind != DecisionRevise && decision.Kind != DecisionReject {
+		return Directive{}, fmt.Errorf("%w: decision must be approve, revise, or reject", ErrInvalidRequest)
+	}
+	if decision.Gate != "" && decision.Gate != pending.Gate {
+		return Directive{}, ErrApprovalMismatch
+	}
+	state, err = cloneState(state)
+	if err != nil {
+		return Directive{}, err
+	}
+	pending = state.PendingApproval
+	decision.Gate = pending.Gate
+	decision.At = now.UTC()
+	decision.Comment = strings.TrimSpace(decision.Comment)
+	state.Decisions = append(state.Decisions, decision)
+	state.PendingApproval = nil
+
+	if decision.Kind == DecisionReject {
+		state.Status = StatusRejected
+	} else if decision.Kind == DecisionRevise {
+		state.Status = StatusActive
+		switch pending.Gate {
+		case GateIdeationDirection:
+			state.Phase, state.Stage = PhaseIdeation, StageIdeate
+		case GateInception, GateBoltPlan:
+			state.Phase, state.Stage = PhaseInception, StageSpecify
+			state.Bolts = nil
+			state.ExecutionWaves = nil
+			state.BoltIndex = 0
+			state.Artifacts = removeArtifacts(state.Artifacts, "bolt_plan")
+		case GateBoltResult:
+			state.Phase, state.Stage = PhaseConstruction, StageImplement
+		case GateOperation:
+			state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+		}
+	} else {
+		state.Status = StatusActive
+		switch pending.Gate {
+		case GateIdeationDirection:
+			state.Phase, state.Stage = PhaseInception, StageSpecify
+		case GateInception:
+			state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
+			if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the current Bolt plan", now.UTC()); err != nil {
+				return Directive{}, err
+			}
+		case GateBoltPlan:
+			state.Phase, state.Stage = PhaseConstruction, StagePrepareSandbox
+		case GateBoltResult:
+			state.BoltIndex++
+			if state.BoltIndex < len(state.Bolts) {
+				state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
+				if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the next Bolt plan", now.UTC()); err != nil {
+					return Directive{}, err
+				}
+			} else {
+				state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+			}
+		case GateOperation:
+			state.Status = StatusComplete
+		}
+	}
+
+	state.UpdatedAt = now.UTC()
+	if err := e.store.Commit(state, "human_decision_"+string(decision.Kind), now.UTC()); err != nil {
+		return Directive{}, err
+	}
+	return e.directiveFor(state)
+}
+
+func (e *Engine) RecordEvidence(id string, evidence Evidence, now time.Time) (WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state, err := e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if state.Status != StatusActive || state.Stage != StageVerify || state.BoltIndex >= len(state.Bolts) {
+		return WorkflowState{}, fmt.Errorf("%w: evidence can only be recorded for the active Bolt verification", ErrInvalidTransition)
+	}
+	state, err = cloneState(state)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if err := addEvidence(&state, evidence, now.UTC()); err != nil {
+		return WorkflowState{}, err
+	}
+	state.UpdatedAt = now.UTC()
+	if err := e.store.Commit(state, "evidence_recorded", now.UTC()); err != nil {
+		return WorkflowState{}, err
+	}
+	return state, nil
+}
+
+func (e *Engine) State(id string) (WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.store.Load(id)
+}
+
+// VerifyImplementationFingerprint recomputes the active Bolt snapshot and
+// rejects reports when the sandbox changed after implementation was recorded.
+func (e *Engine) VerifyImplementationFingerprint(id string) (string, WorkflowState, error) {
+	state, err := e.State(id)
+	if err != nil {
+		return "", WorkflowState{}, err
+	}
+	if state.Status != StatusActive || (state.Stage != StageVerify && state.Stage != StageReview) {
+		return "", WorkflowState{}, fmt.Errorf("%w: integration evidence requires an active verify or review stage", ErrInvalidTransition)
+	}
+	bolt := currentBolt(state)
+	if bolt == nil || !validSHA256(bolt.ImplementationFingerprint) {
+		return "", WorkflowState{}, fmt.Errorf("%w: active Bolt has no implementation fingerprint", ErrMissingEvidence)
+	}
+	actual, err := e.implementationFingerprint(state)
+	if err != nil {
+		return "", WorkflowState{}, err
+	}
+	if actual != bolt.ImplementationFingerprint {
+		return "", WorkflowState{}, ErrStaleEvidence
+	}
+	return actual, state, nil
+}
+
+// RecordGateEvidence persists a deterministic integration result only when its
+// implementation fingerprint and commit still match the active Bolt sandbox.
+func (e *Engine) RecordGateEvidence(id, fingerprintValue, commit, verdict string, checks []EvidenceCheck, coverage, minimumCoverage *float64, now time.Time) (WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	state, err := e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if state.Status != StatusActive || state.Stage != StageReview {
+		return WorkflowState{}, fmt.Errorf("%w: integration evidence requires an active review stage", ErrInvalidTransition)
+	}
+	bolt := currentBolt(state)
+	if bolt == nil {
+		return WorkflowState{}, fmt.Errorf("%w: active Bolt is missing", ErrInvalidTransition)
+	}
+	actual, err := e.implementationFingerprint(state)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if actual != bolt.ImplementationFingerprint || strings.TrimSpace(fingerprintValue) != actual {
+		return WorkflowState{}, ErrStaleEvidence
+	}
+	commit = strings.TrimSpace(commit)
+	if commit == "" {
+		return WorkflowState{}, fmt.Errorf("%w: gate evidence requires a commit", ErrInvalidRequest)
+	}
+	repoRoot := filepath.Dir(filepath.Dir(e.store.root))
+	sandbox := filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	currentCommit, err := runGit(ctx, sandbox, "rev-parse", "HEAD")
+	if err != nil {
+		return WorkflowState{}, fmt.Errorf("workflow: verify gate commit: %w", err)
+	}
+	if strings.TrimSpace(currentCommit) != commit {
+		return WorkflowState{}, ErrStaleEvidence
+	}
+	verdict = strings.ToUpper(strings.TrimSpace(verdict))
+	if (verdict != "PASS" && verdict != "FAIL") || len(checks) == 0 {
+		return WorkflowState{}, fmt.Errorf("%w: gate evidence requires PASS/FAIL and executed checks", ErrInvalidRequest)
+	}
+	for _, check := range checks {
+		if strings.TrimSpace(check.Command) == "" || (verdict == "PASS" && check.ExitCode != 0) {
+			return WorkflowState{}, fmt.Errorf("%w: passing gate evidence requires named checks with exit code zero", ErrInvalidRequest)
+		}
+	}
+	if coverage != nil && (math.IsNaN(*coverage) || math.IsInf(*coverage, 0) || *coverage < 0 || *coverage > 100) {
+		return WorkflowState{}, fmt.Errorf("%w: coverage must be between 0 and 100", ErrInvalidRequest)
+	}
+	if minimumCoverage != nil && (math.IsNaN(*minimumCoverage) || math.IsInf(*minimumCoverage, 0) || *minimumCoverage < 0 || *minimumCoverage > 100) {
+		return WorkflowState{}, fmt.Errorf("%w: minimum coverage must be between 0 and 100", ErrInvalidRequest)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state.Evidence = removeGateEvidence(state.Evidence, bolt.ID, actual, "contract-integration")
+	state.Evidence = append(state.Evidence, Evidence{
+		Fingerprint: actual, Commit: commit, BoltID: bolt.ID, Gate: "contract-integration",
+		Verdict: verdict, VerificationStatus: "verified",
+		Checks: append([]EvidenceCheck(nil), checks...), Coverage: cloneFloat(coverage),
+		MinimumCoverage: cloneFloat(minimumCoverage), RecordedAt: now.UTC(),
+	})
+	if verdict == "FAIL" {
+		state.Stage = StageImplement
+		state.Findings = []string{"contract integration gate failed; inspect the deterministic gate report"}
+	}
+	state.UpdatedAt = now.UTC()
+	if err := e.store.Commit(state, "gate_evidence_recorded", now.UTC()); err != nil {
+		return WorkflowState{}, err
+	}
+	return e.store.Load(id)
+}
+
+func (e *Engine) List() ([]WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.store.List()
+}
+
+func (e *Engine) requestApproval(state *WorkflowState, gate ApprovalGate, stage Stage, subject string, now time.Time) error {
+	fp, err := gateFingerprint(*state, gate)
+	if err != nil {
+		return err
+	}
+	eventID, err := randomID("ev")
+	if err != nil {
+		return err
+	}
+	state.PendingApproval = &ApprovalRequest{
+		Gate: gate, EventID: eventID, Fingerprint: fp, Subject: subject,
+		Stage: stage, RequestedAt: now,
+	}
+	state.Status = StatusAwaitingApproval
+	return nil
+}
+
+func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
+	if len(state.Artifacts) > 0 && (state.Phase == PhaseConstruction || state.Phase == PhaseOperation) {
+		if err := e.verifyArtifacts(state); err != nil {
+			return Directive{}, err
+		}
+	}
+	switch state.Status {
+	case StatusComplete, StatusRejected:
+		return Directive{Kind: DirectiveFinish, Phase: state.Phase, Stage: state.Stage, Task: string(state.Status)}, nil
+	case StatusBlocked:
+		return Directive{Kind: DirectiveWait, Phase: state.Phase, Stage: state.Stage, Task: "workflow is blocked"}, nil
+	case StatusAwaitingApproval:
+		if state.PendingApproval == nil {
+			return Directive{}, fmt.Errorf("%w: approval state has no pending gate", ErrCorruptState)
+		}
+		return Directive{Kind: DirectiveAskHuman, Phase: state.Phase, Stage: state.Stage, Task: state.PendingApproval.Subject, EventID: state.PendingApproval.EventID, Fingerprint: state.PendingApproval.Fingerprint}, nil
+	case StatusActive:
+	default:
+		return Directive{}, fmt.Errorf("%w: unknown workflow status %q", ErrCorruptState, state.Status)
+	}
+	if state.Stage == StageImplement {
+		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
+			return Directive{}, fmt.Errorf("%w: code generation requires valid approvals and a recorded sandbox", ErrInvalidTransition)
+		}
+	}
+	switch state.Stage {
+	case StageInitialize, StageIdeate, StageSpecify, StagePrepareSandbox, StageOperationSummary:
+		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
+	case StageImplement:
+		bolt := currentBolt(state)
+		if bolt == nil {
+			return Directive{}, fmt.Errorf("%w: implementation directive has no active Bolt", ErrCorruptState)
+		}
+		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		return dispatchDirective(state, "implementer", "Implement the approved Bolt in the isolated sandbox"), nil
+	case StageVerify:
+		return dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context"), nil
+	case StageReview:
+		return dispatchDirective(state, "reviewer", "Review the Bolt diff and evidence in an independent context"), nil
+	case StageApproveBolt:
+		return Directive{}, fmt.Errorf("%w: Bolt approval has no pending approval event", ErrCorruptState)
+	default:
+		return Directive{}, fmt.Errorf("%w: unknown stage %q", ErrCorruptState, state.Stage)
+	}
+}
+
+func dispatchDirective(state WorkflowState, role, task string) Directive {
+	bolt := currentBolt(state)
+	inputs := []string{}
+	if bolt != nil && bolt.SandboxPath != "" {
+		inputs = append(inputs, bolt.SandboxPath)
+	}
+	return Directive{Kind: DirectiveDispatch, Phase: state.Phase, Stage: state.Stage, Role: role, Task: task, Inputs: inputs, Outputs: []string{"context_id", "findings", "evidence"}, Findings: append([]string(nil), state.Findings...)}
+}
+
+func stageTask(stage Stage) string {
+	switch stage {
+	case StageInitialize:
+		return "Inspect repository context and active worktrees"
+	case StageIdeate:
+		return "Compare material alternatives and record the proposed direction"
+	case StageSpecify:
+		return "Produce requirements, edge cases, architecture, test plan, and Bolt plan"
+	case StagePrepareSandbox:
+		return "Create and report an isolated sandbox for the approved Bolt"
+	case StageOperationSummary:
+		return "Record local delivery summary and evidence"
+	default:
+		return "Complete the active workflow stage"
+	}
+}
+
+func directiveInputs(state WorkflowState) []string {
+	if state.Stage == StageSpecify {
+		return []string{"intent", "repository-context", "approved-ideation-direction"}
+	}
+	return []string{"intent", "repository-context"}
+}
+
+func directiveOutputs(state WorkflowState) []string {
+	switch state.Stage {
+	case StageInitialize:
+		return []string{"repository-context"}
+	case StageIdeate:
+		return []string{"alternatives", "tradeoffs", "recommended-direction"}
+	case StageSpecify:
+		return []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"}
+	case StagePrepareSandbox:
+		return []string{"sandbox_path"}
+	case StageOperationSummary:
+		return []string{"operation_summary", "evidence"}
+	default:
+		return nil
+	}
+}
+
+func isWorkerStage(stage Stage) bool {
+	return stage == StageImplement || stage == StageVerify || stage == StageReview
+}
+
+func recordContext(state *WorkflowState, stage Stage, contextID string) error {
+	contextID = strings.TrimSpace(contextID)
+	if contextID == "" || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return fmt.Errorf("%w: worker report must include context_id and active Bolt", ErrInvalidRequest)
+	}
+	role := roleForStage(stage)
+	for _, prior := range state.ExecutionContexts {
+		if prior.ContextID == contextID {
+			return ErrDuplicateContext
+		}
+	}
+	state.ExecutionContexts = append(state.ExecutionContexts, ExecutionContext{BoltID: state.Bolts[state.BoltIndex].ID, Role: role, ContextID: contextID})
+	return nil
+}
+
+func roleForStage(stage Stage) string {
+	switch stage {
+	case StageImplement:
+		return "implementer"
+	case StageVerify:
+		return "quality-engineer"
+	case StageReview:
+		return "reviewer"
+	default:
+		return ""
+	}
+}
+
+func (e *Engine) mergeArtifacts(state *WorkflowState, artifacts []Artifact) error {
+	if len(artifacts) == 0 {
+		return fmt.Errorf("%w: stage %q reported no artifacts", ErrMissingArtifacts, state.Stage)
+	}
+	verified := append([]Artifact(nil), artifacts...)
+	for i, item := range verified {
+		actual, err := e.artifactFileFingerprint(state.ID, item)
+		if err != nil {
+			return err
+		}
+		reported := strings.ToLower(strings.TrimSpace(item.Fingerprint))
+		if reported != "" && reported != actual {
+			return fmt.Errorf("%w: artifact %q fingerprint does not match file contents", ErrStaleEvidence, item.Key)
+		}
+		verified[i].Fingerprint = actual
+	}
+	return mergeArtifactMetadata(state, verified)
+}
+
+func (e *Engine) verifyArtifacts(state WorkflowState) error {
+	for _, item := range state.Artifacts {
+		if err := e.verifyArtifactFile(state.ID, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) implementationFingerprint(state WorkflowState) (string, error) {
+	bolt := currentBolt(state)
+	if bolt == nil || !validSandbox(state) {
+		return "", fmt.Errorf("%w: implementation fingerprint requires an active Bolt sandbox", ErrInvalidTransition)
+	}
+	if err := e.verifyArtifacts(state); err != nil {
+		return "", err
+	}
+	if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
+		return "", err
+	}
+	repoRoot := filepath.Dir(filepath.Dir(e.store.root))
+	sandbox := filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath))
+	sandbox, err := canonicalPath(sandbox)
+	if err != nil {
+		return "", fmt.Errorf("workflow: resolve implementation sandbox: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	diff, err := runGit(ctx, sandbox, "diff", "--binary", "HEAD", "--")
+	if err != nil {
+		return "", fmt.Errorf("workflow: inspect implementation diff: %w", err)
+	}
+	untracked, err := runGit(ctx, sandbox, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return "", fmt.Errorf("workflow: list untracked implementation files: %w", err)
+	}
+	paths := append([]string(nil), bolt.TargetFiles...)
+	for _, name := range strings.Split(untracked, "\x00") {
+		if strings.TrimSpace(name) != "" {
+			paths = append(paths, name)
+		}
+	}
+	paths = cleanPaths(paths)
+	entries := make([]implementationEntry, 0, len(paths))
+	for _, name := range paths {
+		if !safeRelativePath(name) {
+			return "", fmt.Errorf("%w: unsafe implementation path %q", ErrInvalidRequest, name)
+		}
+		target := filepath.Join(sandbox, filepath.FromSlash(name))
+		info, statErr := os.Lstat(target)
+		if errors.Is(statErr, os.ErrNotExist) {
+			entries = append(entries, implementationEntry{Path: name, Missing: true})
+			continue
+		}
+		if statErr != nil {
+			return "", fmt.Errorf("workflow: inspect implementation file %q: %w", name, statErr)
+		}
+		canonical, err := canonicalPath(target)
+		if err != nil || !insideDirectory(canonical, sandbox) {
+			return "", fmt.Errorf("%w: implementation file %q resolves outside its sandbox", ErrInvalidRequest, name)
+		}
+		entry := implementationEntry{Path: name, Mode: info.Mode().String()}
+		if info.Mode()&os.ModeSymlink != 0 {
+			entry.LinkTarget, err = os.Readlink(target)
+			if err != nil {
+				return "", fmt.Errorf("workflow: read implementation symlink %q: %w", name, err)
+			}
+		} else if info.Mode().IsRegular() {
+			entry.Content, err = os.ReadFile(target)
+			if err != nil {
+				return "", fmt.Errorf("workflow: read implementation file %q: %w", name, err)
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return fingerprint(implementationSnapshot{Version: 1, GitDiff: []byte(diff), Files: entries})
+}
+
+func (e *Engine) verifyArtifactFile(workflowID string, item Artifact) error {
+	actual, err := e.artifactFileFingerprint(workflowID, item)
+	if err != nil {
+		return err
+	}
+	item.Fingerprint = strings.ToLower(strings.TrimSpace(item.Fingerprint))
+	if actual != item.Fingerprint {
+		return fmt.Errorf("%w: artifact %q fingerprint does not match file contents", ErrStaleEvidence, item.Key)
+	}
+	return nil
+}
+
+func (e *Engine) artifactFileFingerprint(workflowID string, item Artifact) (string, error) {
+	item.Path = cleanRelativePath(item.Path)
+	if !safeRelativePath(item.Path) {
+		return "", fmt.Errorf("%w: artifact requires a safe relative path", ErrInvalidRequest)
+	}
+	repoRoot := filepath.Dir(filepath.Dir(e.store.root))
+	repoRoot, err := canonicalPath(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("workflow: resolve repository for artifact: %w", err)
+	}
+	canonicalRoot := filepath.Join(repoRoot, filepath.FromSlash(workflowDirectory), workflowID, "artifacts")
+	resolvedRoot, err := canonicalPath(canonicalRoot)
+	if err != nil {
+		return "", fmt.Errorf("workflow: resolve artifact directory: %w", err)
+	}
+	if resolvedRoot != canonicalRoot {
+		return "", fmt.Errorf("%w: workflow artifact directory cannot resolve through a symlink", ErrInvalidRequest)
+	}
+	target := filepath.Join(repoRoot, filepath.FromSlash(item.Path))
+	canonicalTarget, err := canonicalPath(target)
+	if err != nil {
+		return "", fmt.Errorf("workflow: resolve artifact %q: %w", item.Key, err)
+	}
+	relativeTarget, err := filepath.Rel(canonicalRoot, filepath.Join(repoRoot, filepath.FromSlash(item.Path)))
+	if err != nil || relativeTarget == ".." || strings.HasPrefix(relativeTarget, ".."+string(filepath.Separator)) || !insideDirectory(canonicalTarget, canonicalRoot) {
+		return "", fmt.Errorf("%w: artifact %q must be stored under %s", ErrInvalidRequest, item.Key, filepath.ToSlash(filepath.Join(workflowDirectory, workflowID, "artifacts")))
+	}
+	if canonicalTarget != filepath.Join(canonicalRoot, relativeTarget) {
+		return "", fmt.Errorf("%w: artifact %q cannot resolve through a symlink", ErrInvalidRequest, item.Key)
+	}
+	data, err := os.ReadFile(canonicalTarget)
+	if err != nil {
+		return "", fmt.Errorf("%w: artifact %q cannot be read: %v", ErrMissingArtifacts, item.Key, err)
+	}
+	actual := sha256.Sum256(data)
+	return hex.EncodeToString(actual[:]), nil
+}
+
+func mergeArtifactMetadata(state *WorkflowState, artifacts []Artifact) error {
+	if len(artifacts) == 0 {
+		return fmt.Errorf("%w: stage %q reported no artifacts", ErrMissingArtifacts, state.Stage)
+	}
+	byKey := make(map[string]Artifact, len(state.Artifacts)+len(artifacts))
+	for _, item := range state.Artifacts {
+		byKey[item.Key] = item
+	}
+	for _, item := range artifacts {
+		item.Key = strings.TrimSpace(item.Key)
+		item.Path = cleanRelativePath(item.Path)
+		item.Fingerprint = strings.ToLower(strings.TrimSpace(item.Fingerprint))
+		if item.Key == "" || item.Path == "" || !safeRelativePath(item.Path) || !validSHA256(item.Fingerprint) {
+			return fmt.Errorf("%w: artifact requires a key, safe relative path, and SHA-256 fingerprint", ErrInvalidRequest)
+		}
+		byKey[item.Key] = item
+	}
+	merged := make([]Artifact, 0, len(byKey))
+	for _, item := range byKey {
+		merged = append(merged, item)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Key < merged[j].Key })
+	state.Artifacts = merged
+	return nil
+}
+
+func validateRequiredArtifacts(artifacts []Artifact) error {
+	for _, required := range []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"} {
+		if !hasArtifact(artifacts, required) {
+			return fmt.Errorf("%w: missing %q", ErrMissingArtifacts, required)
+		}
+	}
+	return nil
+}
+
+func hasArtifact(artifacts []Artifact, key string) bool {
+	for _, artifact := range artifacts {
+		if artifact.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func validateBolts(bolts []Bolt) error {
+	if len(bolts) == 0 {
+		return fmt.Errorf("%w: specification must contain at least one Bolt", ErrMissingArtifacts)
+	}
+	ids := make(map[string]struct{}, len(bolts))
+	for i := range bolts {
+		b := &bolts[i]
+		b.ID = strings.TrimSpace(b.ID)
+		b.Goal = strings.TrimSpace(b.Goal)
+		b.AcceptanceCriteria = cleanStrings(b.AcceptanceCriteria)
+		b.EdgeCases = cleanStrings(b.EdgeCases)
+		b.Dependencies = cleanStrings(b.Dependencies)
+		b.TargetFiles = cleanPaths(b.TargetFiles)
+		b.TestEvidence = cleanStrings(b.TestEvidence)
+		b.DefinitionOfDone = cleanStrings(b.DefinitionOfDone)
+		if b.ID == "" || b.Goal == "" || len(b.AcceptanceCriteria) == 0 || len(b.EdgeCases) == 0 || len(b.TargetFiles) == 0 || len(b.TestEvidence) == 0 || len(b.DefinitionOfDone) == 0 {
+			return fmt.Errorf("%w: Bolt %q is missing required behavior, edge cases, target files, test evidence, or Definition of Done", ErrInvalidRequest, b.ID)
+		}
+		if _, exists := ids[b.ID]; exists {
+			return fmt.Errorf("%w: duplicate Bolt ID %q", ErrInvalidRequest, b.ID)
+		}
+		ids[b.ID] = struct{}{}
+		for _, target := range b.TargetFiles {
+			if !safeRelativePath(target) {
+				return fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, b.ID, target)
+			}
+		}
+	}
+	for _, bolt := range bolts {
+		for _, dep := range bolt.Dependencies {
+			if dep == bolt.ID {
+				return fmt.Errorf("%w: Bolt %q cannot depend on itself", ErrInvalidRequest, bolt.ID)
+			}
+			if _, exists := ids[dep]; !exists {
+				return fmt.Errorf("%w: Bolt %q depends on unknown Bolt %q", ErrInvalidRequest, bolt.ID, dep)
+			}
+		}
+	}
+	return nil
+}
+
+func normalizeBolts(bolts []Bolt) []Bolt {
+	out := make([]Bolt, len(bolts))
+	for i, bolt := range bolts {
+		bolt.SandboxPath = ""
+		bolt.BaseCommit = ""
+		bolt.ImplementationFingerprint = ""
+		out[i] = bolt
+	}
+	return out
+}
+
+func requireNoWorkerPayload(result StageResult) error {
+	if result.ContextID != "" || len(result.Evidence) > 0 {
+		return fmt.Errorf("%w: non-worker stage cannot report execution context or gate evidence", ErrInvalidRequest)
+	}
+	return nil
+}
+
+func requireSandboxPath(raw string) error {
+	p := cleanRelativePath(raw)
+	if !strings.HasPrefix(p, ".worktrees/") || !safeRelativePath(p) {
+		return fmt.Errorf("%w: sandbox path must be a safe path under .worktrees/", ErrInvalidRequest)
+	}
+	return nil
+}
+
+func safeRelativePath(raw string) bool {
+	portable := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	p := path.Clean(portable)
+	drivePath := len(portable) >= 2 && ((portable[0] >= 'A' && portable[0] <= 'Z') || (portable[0] >= 'a' && portable[0] <= 'z')) && portable[1] == ':'
+	return portable != "" && p != "." && !strings.HasPrefix(portable, "/") && !drivePath && p != ".." && !strings.HasPrefix(p, "../")
+}
+
+func validSandbox(state WorkflowState) bool {
+	bolt := currentBolt(state)
+	if bolt == nil {
+		return false
+	}
+	return requireSandboxPath(bolt.SandboxPath) == nil
+}
+
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func currentBolt(state WorkflowState) *Bolt {
+	if state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return nil
+	}
+	return &state.Bolts[state.BoltIndex]
+}
+
+func gateFingerprint(state WorkflowState, gate ApprovalGate) (string, error) {
+	switch gate {
+	case GateIdeationDirection, GateInception:
+		return specFingerprint(state)
+	case GateBoltPlan:
+		return boltFingerprint(state, state.BoltIndex)
+	case GateBoltResult:
+		base, err := boltFingerprint(state, state.BoltIndex)
+		if err != nil {
+			return "", err
+		}
+		evidence := make([]Evidence, 0, len(state.Evidence))
+		bolt := currentBolt(state)
+		for _, item := range state.Evidence {
+			if item.BoltID == bolt.ID {
+				evidence = append(evidence, item)
+			}
+		}
+		sort.Slice(evidence, func(i, j int) bool {
+			if evidence[i].Gate == evidence[j].Gate {
+				return evidence[i].Fingerprint < evidence[j].Fingerprint
+			}
+			return evidence[i].Gate < evidence[j].Gate
+		})
+		return fingerprint(struct {
+			Bolt                      string     `json:"bolt"`
+			ImplementationFingerprint string     `json:"implementation_fingerprint"`
+			Sandbox                   string     `json:"sandbox"`
+			Evidence                  []Evidence `json:"evidence"`
+		}{base, currentBolt(state).ImplementationFingerprint, currentBolt(state).SandboxPath, evidence})
+	case GateOperation:
+		values := make([]string, 0, len(state.Bolts))
+		for i := range state.Bolts {
+			value, err := boltFingerprint(state, i)
+			if err != nil {
+				return "", err
+			}
+			values = append(values, value)
+		}
+		boltApprovals := make([]string, 0, len(state.Decisions))
+		for _, decision := range state.Decisions {
+			if decision.Gate == GateBoltResult && decision.Kind == DecisionApprove {
+				boltApprovals = append(boltApprovals, decision.Fingerprint)
+			}
+		}
+		sort.Strings(boltApprovals)
+		specification, err := specFingerprint(state)
+		if err != nil {
+			return "", err
+		}
+		operationSummary := ""
+		for _, artifact := range state.Artifacts {
+			if artifact.Key == "operation_summary" {
+				operationSummary = artifact.Fingerprint
+			}
+		}
+		return fingerprint(struct {
+			Specification    string   `json:"specification"`
+			OperationSummary string   `json:"operation_summary_fingerprint"`
+			Bolts            []string `json:"bolts"`
+			Approvals        []string `json:"approvals"`
+		}{specification, operationSummary, values, boltApprovals})
+	default:
+		return "", fmt.Errorf("%w: unknown approval gate %q", ErrInvalidRequest, gate)
+	}
+}
+
+func hasCurrentApproval(state WorkflowState, gate ApprovalGate) bool {
+	current, err := gateFingerprint(state, gate)
+	if err != nil {
+		return false
+	}
+	for i := len(state.Decisions) - 1; i >= 0; i-- {
+		decision := state.Decisions[i]
+		if decision.Gate == gate && decision.Kind == DecisionApprove && decision.Fingerprint == current {
+			return true
+		}
+	}
+	return false
+}
+
+func addEvidence(state *WorkflowState, evidence Evidence, now time.Time) error {
+	if state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return fmt.Errorf("%w: no active Bolt", ErrInvalidTransition)
+	}
+	bolt := currentBolt(*state)
+	current := strings.ToLower(strings.TrimSpace(bolt.ImplementationFingerprint))
+	if !validSHA256(current) {
+		return fmt.Errorf("%w: evidence requires a reported implementation fingerprint", ErrInvalidTransition)
+	}
+	reportedFingerprint := strings.ToLower(strings.TrimSpace(evidence.Fingerprint))
+	evidence.Gate = strings.TrimSpace(evidence.Gate)
+	evidence.Verdict = strings.ToUpper(strings.TrimSpace(evidence.Verdict))
+	if reportedFingerprint != "" && reportedFingerprint != current {
+		return ErrStaleEvidence
+	}
+	evidence.Fingerprint = current
+	evidence.Commit = ""
+	evidence.Coverage = nil
+	evidence.MinimumCoverage = nil
+	if evidence.Gate == "" || (evidence.Verdict != "PASS" && evidence.Verdict != "FAIL") {
+		return fmt.Errorf("%w: evidence requires a gate name and PASS or FAIL verdict", ErrInvalidRequest)
+	}
+	for _, check := range evidence.Checks {
+		if strings.TrimSpace(check.Command) == "" {
+			return fmt.Errorf("%w: evidence check command cannot be empty", ErrInvalidRequest)
+		}
+		if evidence.Verdict == "PASS" && check.ExitCode != 0 {
+			return fmt.Errorf("%w: PASS evidence cannot contain a failing command", ErrInvalidRequest)
+		}
+	}
+	if evidence.Verdict == "PASS" && len(evidence.Checks) == 0 {
+		return fmt.Errorf("%w: PASS evidence requires at least one executed check", ErrMissingEvidence)
+	}
+	if evidence.RecordedAt.IsZero() {
+		evidence.RecordedAt = now
+	}
+	evidence.BoltID = bolt.ID
+	// This package stores worker claims; Stage 3 must verify them with the real gate.
+	evidence.VerificationStatus = "reported_unverified"
+	state.Evidence = append(state.Evidence, evidence)
+	return nil
+}
+
+func hasReportedPassingEvidence(state WorkflowState) bool {
+	bolt := currentBolt(state)
+	if bolt == nil || !validSHA256(bolt.ImplementationFingerprint) {
+		return false
+	}
+	for _, evidence := range state.Evidence {
+		if evidence.BoltID == bolt.ID && evidence.Fingerprint == bolt.ImplementationFingerprint && evidence.Verdict == "PASS" && (evidence.VerificationStatus == "reported_unverified" || evidence.VerificationStatus == "verified") {
+			return true
+		}
+	}
+	return false
+}
+
+func removeGateEvidence(items []Evidence, boltID, snapshot, gateName string) []Evidence {
+	filtered := make([]Evidence, 0, len(items))
+	for _, item := range items {
+		if item.BoltID == boltID && item.Fingerprint == snapshot && item.Gate == gateName && item.VerificationStatus == "verified" {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+func cloneFloat(value *float64) *float64 {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+func removeArtifacts(artifacts []Artifact, key string) []Artifact {
+	filtered := make([]Artifact, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		if artifact.Key != key {
+			filtered = append(filtered, artifact)
+		}
+	}
+	return filtered
+}
+
+func cloneState(state WorkflowState) (WorkflowState, error) {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return WorkflowState{}, fmt.Errorf("workflow: clone state: %w", err)
+	}
+	var clone WorkflowState
+	if err := json.Unmarshal(data, &clone); err != nil {
+		return WorkflowState{}, fmt.Errorf("workflow: clone state: %w", err)
+	}
+	return clone, nil
+}
+
+func randomID(prefix string) (string, error) {
+	var raw [12]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("workflow: generate identifier: %w", err)
+	}
+	return prefix + "-" + hex.EncodeToString(raw[:]), nil
+}

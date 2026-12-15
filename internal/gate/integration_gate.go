@@ -9,12 +9,14 @@ import (
 	"io"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/contract"
+	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
 // GateStatus represents the deterministic outcome of a Join Point evaluation.
@@ -69,6 +71,19 @@ type JoinPointResult struct {
 	MinCoverage   JSONFloat  `json:"min_coverage"`
 	Message       string     `json:"message"`
 	Log           string     `json:"log,omitempty"`
+	WorkflowID    string     `json:"workflow_id,omitempty"`
+	BoltID        string     `json:"bolt_id,omitempty"`
+	Commit        string     `json:"commit,omitempty"`
+	Fingerprint   string     `json:"implementation_fingerprint,omitempty"`
+}
+
+type workflowBinding struct {
+	id          string
+	boltID      string
+	commit      string
+	baseCommit  string
+	targetFiles []string
+	fingerprint string
 }
 
 type errorPayload struct {
@@ -200,6 +215,11 @@ func VerifyPersonaConfinement(qaFiles []string, coderFiles []string) (bool, stri
 // RunTestCommand executes cmd via the platform shell with a strict timeout.
 // On timeout, the command (and process group on Unix) is terminated and (124, "TIMEOUT: ...") is returned.
 func RunTestCommand(ctx context.Context, cmd string, timeout time.Duration) (int, string) {
+	return RunTestCommandInDir(ctx, cmd, timeout, "")
+}
+
+// RunTestCommandInDir executes a test command from a specified repository or worktree.
+func RunTestCommandInDir(ctx context.Context, cmd string, timeout time.Duration, dir string) (int, string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -212,6 +232,9 @@ func RunTestCommand(ctx context.Context, cmd string, timeout time.Duration) (int
 	}
 
 	c := newTestCommand(runCtx, cmd)
+	if strings.TrimSpace(dir) != "" {
+		c.Dir = dir
+	}
 
 	out, err := c.CombinedOutput()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
@@ -308,6 +331,8 @@ func printCLIUsage(w io.Writer) {
 	fmt.Fprintln(w, "options:")
 	fmt.Fprintln(w, "  -h, --help                 Mostra esta mensagem de ajuda e encerra")
 	fmt.Fprintln(w, "  --test-cmd string          Comando para executar a suíte de testes (obrigatório se --test-exit-code não for fornecido)")
+	fmt.Fprintln(w, "  --go-test-packages string  Executa go test -race e mede cobertura automaticamente (ex: ./internal/...)")
+	fmt.Fprintln(w, "  --go-cover-packages string Pacotes Go instrumentados para o cálculo (default: mesmos pacotes testados)")
 	fmt.Fprintln(w, "  --test-timeout float       Timeout rígido em segundos para o comando de teste (default: 60s)")
 	fmt.Fprintln(w, "  --test-exit-code int       Código de saída simulado ou pré-executado")
 	fmt.Fprintln(w, "  --iteration int            Número da iteração ativa de reconciliação (>= 1) (default: 1)")
@@ -334,24 +359,30 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(io.Discard)
 
 	var (
-		testCmd       string
-		testTimeout   float64
-		testExitCode  optionalInt
-		iteration     int
-		maxIterations int
-		coverage      optionalFloat64
-		minCoverage   float64
-		qaFiles       string
-		coderFiles    string
-		contractPath  string
-		repoDir       string
-		baseRef       string
-		hygieneOnly   bool
-		skipHygiene   bool
-		jsonOutput    bool
+		testCmd         string
+		goTestPackages  string
+		goCoverPackages string
+		testTimeout     float64
+		testExitCode    optionalInt
+		iteration       int
+		maxIterations   int
+		coverage        optionalFloat64
+		minCoverage     float64
+		qaFiles         string
+		coderFiles      string
+		contractPath    string
+		repoDir         string
+		workflowRepo    string
+		workflowID      string
+		baseRef         string
+		hygieneOnly     bool
+		skipHygiene     bool
+		jsonOutput      bool
 	)
 
 	fs.StringVar(&testCmd, "test-cmd", "", "Comando para executar a suíte de testes")
+	fs.StringVar(&goTestPackages, "go-test-packages", "", "Executa go test -race com cobertura aferida automaticamente; aceita padrões separados por espaço")
+	fs.StringVar(&goCoverPackages, "go-cover-packages", "", "Padrões separados por espaço para pacotes Go instrumentados; default: pacotes testados")
 	fs.Float64Var(&testTimeout, "test-timeout", 60.0, "Timeout rígido em segundos para o comando de teste (default: 60s)")
 	fs.Var(&testExitCode, "test-exit-code", "Código de saída simulado ou pré-executado")
 	fs.IntVar(&iteration, "iteration", 1, "Número da iteração ativa de reconciliação (>= 1)")
@@ -362,6 +393,8 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&coderFiles, "coder-files", "", "Lista separada por vírgulas de arquivos tocados pelo Coder")
 	fs.StringVar(&contractPath, "contract", "", "Caminho para o contrato JSON da tarefa (target_files, replaces, allowed_naming_exceptions)")
 	fs.StringVar(&repoDir, "repo", ".", "Diretório do repositório/worktree para validação de higiene")
+	fs.StringVar(&workflowRepo, "workflow-repo", ".", "Raiz do repositório que contém o estado .aidd/workflows")
+	fs.StringVar(&workflowID, "workflow-id", "", "Vincula o resultado ao Bolt ativo e fingerprint do workflow")
 	fs.StringVar(&baseRef, "base-ref", "", "Ref Git base para diff de higiene (ex: main ou HEAD)")
 	fs.BoolVar(&hygieneOnly, "hygiene-only", false, "Executa apenas as 4 etapas de higiene estática sem rodar a suíte de testes")
 	fs.BoolVar(&skipHygiene, "skip-hygiene", false, "Ignora explicitamente a verificação de higiene estática")
@@ -387,8 +420,37 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	var binding workflowBinding
+	useGoTest := strings.TrimSpace(goTestPackages) != ""
+	if useGoTest && (testCmd != "" || testExitCode.set || coverage.set) {
+		return writeGateError(stdout, stderr, jsonOutput, "--go-test-packages não pode ser combinado com --test-cmd, --test-exit-code ou --coverage")
+	}
+	if strings.TrimSpace(workflowID) != "" {
+		if !useGoTest || testCmd != "" || testExitCode.set || coverage.set || skipHygiene || hygieneOnly {
+			msg := "workflow-linked gates currently require --go-test-packages for automatically measured coverage and hygiene; simulated exits, manual --coverage, and --skip-hygiene are rejected"
+			if jsonOutput {
+				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
+			} else {
+				fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %s\n", msg)
+			}
+			return 1
+		}
+		var err error
+		binding, err = bindWorkflowEvidence(ctx, workflowRepo, repoDir, workflowID)
+		if err != nil {
+			msg := fmt.Sprintf("workflow evidence binding failed: %v", err)
+			if jsonOutput {
+				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
+			} else {
+				fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %s\n", msg)
+			}
+			return 1
+		}
+	}
+
 	// 0. Static hygiene check (fail-fast before running heavy test suites)
-	runHygiene := hygieneOnly || (!skipHygiene && (strings.TrimSpace(contractPath) != "" || strings.TrimSpace(baseRef) != ""))
+	runHygiene := binding.id != "" || hygieneOnly || (!skipHygiene && (strings.TrimSpace(contractPath) != "" || strings.TrimSpace(baseRef) != ""))
+	hygienePassed := false
 	if runHygiene {
 		var tc contract.TaskContract
 		if strings.TrimSpace(contractPath) != "" {
@@ -402,6 +464,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 				return 1
 			}
 			tc = loaded
+		}
+		if binding.id != "" {
+			tc.TaskID = binding.boltID
+			tc.TargetFiles = append([]string(nil), binding.targetFiles...)
+			baseRef = binding.baseCommit
 		}
 
 		hygieneReport, err := CheckHygiene(ctx, HygieneRequest{
@@ -418,8 +485,24 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 1
 		}
+		if binding.id != "" {
+			hygieneReport.WorkflowID = binding.id
+			hygieneReport.BoltID = binding.boltID
+			hygieneReport.Commit = binding.commit
+			hygieneReport.Fingerprint = binding.fingerprint
+		}
 
 		if !hygieneReport.Passed {
+			if binding.id != "" {
+				engine, openErr := workflow.Open(workflowRepo)
+				if openErr == nil {
+					_, openErr = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, "FAIL", []workflow.EvidenceCheck{{Command: "static hygiene gate", ExitCode: 1}}, nil, nil, time.Now())
+				}
+				if openErr != nil {
+					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist hygiene failure: %v\n", openErr)
+					return 1
+				}
+			}
 			if jsonOutput {
 				writeJSON(stdout, hygieneReport)
 			} else {
@@ -427,6 +510,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			}
 			return 1
 		}
+		hygienePassed = true
 
 		if hygieneOnly {
 			if jsonOutput {
@@ -445,6 +529,16 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(qaList) > 0 || len(coderList) > 0 {
 		confinementOK, confinementMsg := VerifyPersonaConfinement(qaList, coderList)
 		if !confinementOK {
+			if binding.id != "" {
+				checks := []workflow.EvidenceCheck{{Command: "persona confinement", ExitCode: 1}}
+				if hygienePassed {
+					checks = append(checks, workflow.EvidenceCheck{Command: "static hygiene gate", ExitCode: 0})
+				}
+				if err := persistWorkflowGateEvidence(workflowRepo, binding, "FAIL", checks, nil, nil); err != nil {
+					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist confinement failure: %v\n", err)
+					return 1
+				}
+			}
 			if jsonOutput {
 				exitVal := -1
 				if testExitCode.set {
@@ -463,6 +557,10 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 					Coverage:      covPtr,
 					MinCoverage:   JSONFloat(minCoverage),
 					Message:       confinementMsg,
+					WorkflowID:    binding.id,
+					BoltID:        binding.boltID,
+					Commit:        binding.commit,
+					Fingerprint:   binding.fingerprint,
 				})
 			} else {
 				fmt.Fprintf(stdout, "🚨 [JOIN_POINT: ANTI_FRAUD_VIOLATION] %s\n", confinementMsg)
@@ -477,9 +575,18 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	if testExitCode.set {
 		exitCode = testExitCode.val
+	} else if useGoTest {
+		timeoutDur := time.Duration(testTimeout * float64(time.Second))
+		var measured float64
+		var err error
+		exitCode, measured, outputLog, err = RunGoTestWithCoverage(ctx, repoDir, strings.Fields(goTestPackages), strings.Fields(goCoverPackages), timeoutDur)
+		if err != nil {
+			return writeGateError(stdout, stderr, jsonOutput, err.Error())
+		}
+		coverage = optionalFloat64{set: true, val: measured}
 	} else if testCmd != "" {
 		timeoutDur := time.Duration(testTimeout * float64(time.Second))
-		exitCode, outputLog = RunTestCommand(ctx, testCmd, timeoutDur)
+		exitCode, outputLog = RunTestCommandInDir(ctx, testCmd, timeoutDur, repoDir)
 	} else {
 		msg := "Nenhum comando de teste fornecido via --test-cmd e nenhum --test-exit-code fornecido. O fallback pesado silencioso foi eliminado por segurança."
 		if jsonOutput {
@@ -507,6 +614,50 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] Parâmetro inválido: %v\n", err)
 		return 1
+	}
+	result.WorkflowID = binding.id
+	result.BoltID = binding.boltID
+	result.Commit = binding.commit
+	result.Fingerprint = binding.fingerprint
+	if binding.id != "" {
+		verdict := "FAIL"
+		if result.Status == StatusApproved {
+			verdict = "PASS"
+		}
+		command := testCmd
+		if useGoTest {
+			command = "go test -race -coverprofile=<temporary>"
+			if len(strings.Fields(goCoverPackages)) > 0 {
+				command += " -coverpkg=" + strings.Join(strings.Fields(goCoverPackages), ",")
+			}
+			command += " " + strings.Join(strings.Fields(goTestPackages), " ")
+		}
+		checks := []workflow.EvidenceCheck{{Command: command, ExitCode: exitCode}}
+		if hygienePassed {
+			checks = append(checks, workflow.EvidenceCheck{Command: "static hygiene gate", ExitCode: 0})
+		}
+		if coverage.set {
+			coverageExit := 0
+			if coverage.val < minCoverage {
+				coverageExit = 1
+			}
+			checks = append(checks, workflow.EvidenceCheck{Command: fmt.Sprintf("coverage >= %.1f%%", minCoverage), ExitCode: coverageExit})
+		}
+		var coverageValue, minimumCoverage *float64
+		if coverage.set {
+			coverageCopy, minCopy := coverage.val, minCoverage
+			coverageValue, minimumCoverage = &coverageCopy, &minCopy
+		}
+		err := persistWorkflowGateEvidence(workflowRepo, binding, verdict, checks, coverageValue, minimumCoverage)
+		if err != nil {
+			msg := fmt.Sprintf("could not persist workflow gate evidence: %v", err)
+			if jsonOutput {
+				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
+			} else {
+				fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %s\n", msg)
+			}
+			return 1
+		}
 	}
 
 	// 4. Format output
@@ -543,4 +694,68 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	default:
 		return 3
 	}
+}
+
+func writeGateError(stdout, stderr io.Writer, jsonOutput bool, message string) int {
+	if jsonOutput {
+		writeJSON(stdout, errorPayload{Status: "ERROR", Message: message})
+	} else {
+		fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %s\n", message)
+	}
+	return 1
+}
+
+func persistWorkflowGateEvidence(workflowRepo string, binding workflowBinding, verdict string, checks []workflow.EvidenceCheck, coverage, minimumCoverage *float64) error {
+	engine, err := workflow.Open(workflowRepo)
+	if err != nil {
+		return err
+	}
+	_, err = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, verdict, checks, coverage, minimumCoverage, time.Now())
+	return err
+}
+
+func bindWorkflowEvidence(ctx context.Context, workflowRepo, sandboxRepo, workflowID string) (workflowBinding, error) {
+	engine, err := workflow.Open(workflowRepo)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	fingerprint, state, err := engine.VerifyImplementationFingerprint(workflowID)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	bolt := state.Bolts[state.BoltIndex]
+	if strings.TrimSpace(bolt.BaseCommit) == "" {
+		return workflowBinding{}, fmt.Errorf("active Bolt has no recorded sandbox base commit; restart its sandbox before running the linked gate")
+	}
+	root, err := filepath.Abs(workflowRepo)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	expected, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(bolt.SandboxPath)))
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	provided, err := filepath.Abs(sandboxRepo)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	expected, err = filepath.EvalSymlinks(expected)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	provided, err = filepath.EvalSymlinks(provided)
+	if err != nil {
+		return workflowBinding{}, err
+	}
+	if expected != provided {
+		return workflowBinding{}, fmt.Errorf("--repo %q is not the active Bolt sandbox %q", provided, expected)
+	}
+	commit, err := runHygieneGit(ctx, provided, 5*time.Second, "rev-parse", "HEAD")
+	if err != nil {
+		return workflowBinding{}, fmt.Errorf("resolve sandbox commit: %w", err)
+	}
+	return workflowBinding{
+		id: state.ID, boltID: bolt.ID, commit: strings.TrimSpace(commit),
+		baseCommit: bolt.BaseCommit, targetFiles: append([]string(nil), bolt.TargetFiles...), fingerprint: fingerprint,
+	}, nil
 }

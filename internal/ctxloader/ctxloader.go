@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/adapter"
+	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
 const (
@@ -26,11 +27,24 @@ const (
 
 // Snapshot holds the static project context and live volatile git state.
 type Snapshot struct {
-	ContextFile string `json:"context_file,omitempty"`
-	ContextBody string `json:"context_body,omitempty"`
-	Branch      string `json:"branch"`
-	LastCommit  string `json:"last_commit"`
-	GitStatus   string `json:"git_status"`
+	ContextFile     string            `json:"context_file,omitempty"`
+	ContextBody     string            `json:"context_body,omitempty"`
+	Branch          string            `json:"branch"`
+	LastCommit      string            `json:"last_commit"`
+	GitStatus       string            `json:"git_status"`
+	ActiveWorkflows []WorkflowSummary `json:"active_workflows,omitempty"`
+}
+
+// WorkflowSummary is the small resumable slice shown at SessionStart.
+type WorkflowSummary struct {
+	ID             string `json:"id"`
+	Intent         string `json:"intent"`
+	Phase          string `json:"phase"`
+	Stage          string `json:"stage"`
+	Status         string `json:"status"`
+	NextAction     string `json:"next_action"`
+	PendingGate    string `json:"pending_gate,omitempty"`
+	PendingSubject string `json:"pending_subject,omitempty"`
 }
 
 // Collect reads PROJECT_CONTEXT.md (if present) and volatile git metadata from repoDir.
@@ -66,8 +80,42 @@ func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapsh
 			snap.GitStatus = trimmed
 		}
 	}
+	engine, err := workflow.Open(repoDir)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("ctxloader: open workflow state: %w", err)
+	}
+	states, err := engine.List()
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("ctxloader: read workflow state: %w", err)
+	}
+	for _, state := range states {
+		if state.Status == workflow.StatusComplete || state.Status == workflow.StatusRejected {
+			continue
+		}
+		summary := WorkflowSummary{
+			ID: state.ID, Intent: summarizeIntent(state.Intent), Phase: string(state.Phase),
+			Stage: string(state.Stage), Status: string(state.Status),
+			NextAction: string(state.Stage),
+		}
+		if state.PendingApproval != nil {
+			summary.NextAction = "human approval: " + string(state.PendingApproval.Gate)
+			summary.PendingGate = string(state.PendingApproval.Gate)
+			summary.PendingSubject = state.PendingApproval.Subject
+		}
+		snap.ActiveWorkflows = append(snap.ActiveWorkflows, summary)
+	}
 
 	return snap, nil
+}
+
+func summarizeIntent(intent string) string {
+	intent = strings.TrimSpace(intent)
+	const limit = 180
+	runes := []rune(intent)
+	if len(runes) <= limit {
+		return intent
+	}
+	return strings.TrimSpace(string(runes[:limit-1])) + "…"
 }
 
 // Render formats the Snapshot into a compact SessionStart text block.
@@ -81,6 +129,16 @@ func Render(snap Snapshot) string {
 	fmt.Fprintf(&b, "- Branch: %s\n", snap.Branch)
 	fmt.Fprintf(&b, "- Last Commit: %s\n", snap.LastCommit)
 	fmt.Fprintf(&b, "- Working Tree: %s\n", snap.GitStatus)
+	if len(snap.ActiveWorkflows) > 0 {
+		b.WriteString("\n## Active AIDD Workflows\n")
+		for _, item := range snap.ActiveWorkflows {
+			fmt.Fprintf(&b, "- %s (%s/%s, %s): %s — next: %s", item.ID, item.Phase, item.Stage, item.Status, item.Intent, item.NextAction)
+			if item.PendingSubject != "" {
+				fmt.Fprintf(&b, " — pending: %s", item.PendingSubject)
+			}
+			b.WriteByte('\n')
+		}
+	}
 	return b.String()
 }
 

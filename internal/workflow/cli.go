@@ -1,0 +1,197 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+const maxWorkflowInputBytes = 1 << 20
+
+type cliOutput struct {
+	State     *WorkflowState `json:"state,omitempty"`
+	Directive *Directive     `json:"directive,omitempty"`
+}
+
+// RunCLI executes the workflow lifecycle subcommand.
+func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "Usage: aidd workflow <start|next|report|approve|status|list> [flags] [id]")
+		return 1
+	}
+
+	action, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("workflow "+action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repoDir := fs.String("repo", ".", "Repository root")
+	asJSON := fs.Bool("json", false, "Emit JSON output")
+	intent := fs.String("intent", "", "Original task intent")
+	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
+	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
+	if err := fs.Parse(rest); err != nil {
+		return 1
+	}
+	positionals := fs.Args()
+
+	engine, err := Open(*repoDir)
+	if err != nil {
+		return workflowCLIError(stderr, action, err)
+	}
+
+	switch action {
+	case "start":
+		if len(positionals) != 0 {
+			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
+		}
+		state, directive, err := engine.Start(StartRequest{Intent: *intent, Scope: Scope(*scope), RunIdeation: *runIdeation}, time.Now().UTC())
+		if err != nil {
+			return workflowCLIError(stderr, action, err)
+		}
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+	case "next", "report", "approve", "status":
+		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+		}
+		id := positionals[0]
+		switch action {
+		case "next":
+			directive, err := engine.Next(id)
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			state, err := engine.State(id)
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+		case "report":
+			var result StageResult
+			if err := decodeWorkflowInput(stdin, &result); err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			directive, err := engine.Report(id, result, time.Now().UTC())
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			state, err := engine.State(id)
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+		case "approve":
+			var decision HumanDecision
+			if err := decodeWorkflowInput(stdin, &decision); err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			directive, err := engine.Approve(id, decision, time.Now().UTC())
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			state, err := engine.State(id)
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+		case "status":
+			state, err := engine.State(id)
+			if err != nil {
+				return workflowCLIError(stderr, action, err)
+			}
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
+		}
+	case "list":
+		if len(positionals) != 0 {
+			return workflowCLIError(stderr, action, errors.New("list does not accept a workflow id"))
+		}
+		states, err := engine.List()
+		if err != nil {
+			return workflowCLIError(stderr, action, err)
+		}
+		if *asJSON {
+			return encodeWorkflowJSON(stdout, stderr, states)
+		}
+		if len(states) == 0 {
+			fmt.Fprintln(stdout, "No workflows.")
+			return 0
+		}
+		for _, state := range states {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s/%s\n", state.ID, state.Status, state.Scope, state.Phase, state.Stage)
+		}
+		return 0
+	default:
+		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, status, list)\n", action)
+		return 1
+	}
+	return 1
+}
+
+func decodeWorkflowInput(r io.Reader, target any) error {
+	if r == nil {
+		return errors.New("JSON input is required on stdin")
+	}
+	decoder := json.NewDecoder(io.LimitReader(r, maxWorkflowInputBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return fmt.Errorf("invalid JSON input: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return errors.New("JSON input must contain exactly one value")
+		}
+		return fmt.Errorf("invalid trailing JSON input: %w", err)
+	}
+	return nil
+}
+
+func emitWorkflowOutput(stdout, stderr io.Writer, asJSON bool, action string, value cliOutput) int {
+	if asJSON {
+		return encodeWorkflowJSON(stdout, stderr, value)
+	}
+	if value.State == nil {
+		fmt.Fprintf(stdout, "PASS [workflow/%s]\n", action)
+		return 0
+	}
+	state := value.State
+	fmt.Fprintf(stdout, "PASS [workflow/%s]: %s (%s, %s/%s)\n", action, state.ID, state.Status, state.Phase, state.Stage)
+	if value.Directive != nil {
+		fmt.Fprintf(stdout, "Next: %s", value.Directive.Kind)
+		if value.Directive.Role != "" {
+			fmt.Fprintf(stdout, " %s", value.Directive.Role)
+		}
+		if value.Directive.Task != "" {
+			fmt.Fprintf(stdout, " — %s", value.Directive.Task)
+		}
+		fmt.Fprintln(stdout)
+		if value.Directive.EventID != "" {
+			fmt.Fprintf(stdout, "Approval event: %s (%s)\n", value.Directive.EventID, value.Directive.Fingerprint)
+		}
+	}
+	return 0
+}
+
+func encodeWorkflowJSON(w, errWriter io.Writer, value any) int {
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		fmt.Fprintf(errWriter, "FAIL [workflow/output]: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func workflowCLIError(stderr io.Writer, action string, err error) int {
+	fmt.Fprintf(stderr, "FAIL [workflow/%s]: %v\n", action, err)
+	return 1
+}
