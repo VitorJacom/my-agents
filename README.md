@@ -12,12 +12,18 @@ Um **harness determinístico de engenharia para agentes de IA**, escrito em Go (
 # 1. Compilar o binário e executar o loop de prova ponta a ponta (4 cenários)
 make demo
 
-# 2. Rodar toda a suíte Go com race detector e cobertura
+# 2. Rodar toda a suíte Go e impor 85% agregado em internal/
 make test
 
-# 3. (Opcional) Rodar a suíte E2E live contra os runtimes reais (agy + codex) com asserções via AIDD_DEV_MODE=1
+# 3. E2E live com Codex/AGY e as sessões de plano já autenticadas
 make e2e-live
 ```
+
+O E2E live compila e usa somente `./bin/aidd` desta worktree. Cria hooks de projeto em fixtures temporárias e apaga os diretórios ao terminar. No Codex, copia apenas `auth.json` para um `CODEX_HOME` temporário (pode-se escolher a origem com `AIDD_E2E_CODEX_SOURCE_HOME`); no AGY, usa `HOME`/`XDG` temporários com a sessão de plano já guardada no keyring do sistema operacional. Assim, valida os CLIs com as cotas de assinatura, sem exigir API keys nem usar cobrança por API. Plugins e configurações globais não são carregados nem modificados; o keyring do AGY continua sendo o mesmo do usuário. Variáveis de API key herdadas são removidas do processo live para impedir uma troca silenciosa do tipo de cobrança. O binário global e as configurações globais não são alterados.
+
+O propósito, os limites de uso e as fontes oficiais consultadas estão registrados em [docs/testing/live-cli-plan-usage.md](docs/testing/live-cli-plan-usage.md). Essa nota registra a intenção do projeto; não substitui nem altera os termos dos provedores.
+
+O workflow hospedado [CLI Version and Install Smoke](.github/workflows/cli-install-smoke.yml) instala/verifica o Codex CLI, verifica o AGY quando disponível e executa `aidd install --dry-run` em diretórios temporários. Ele valida versões e integração de instalação sem autenticar em sessões de plano e sem chamar modelos. Portanto, esse smoke não substitui `make e2e-live`, que é uma validação local separada com CLIs autenticados.
 
 Saída real medida de `make demo` (`./bin/aidd verify`):
 
@@ -48,7 +54,7 @@ Pré-requisitos: Go `>= 1.22` e Git.
 
 ### Opção 1 — Instalação Online (Recomendada, sem `git clone`)
 
-O binário `aidd` embute os assets canônicos (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md` e `adapters/codex/hooks.json`) via `//go:embed`, permitindo instalar o harness em qualquer máquina sem clonar o repositório:
+O binário `aidd` embute os assets canônicos (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md`, `agents/*/agent.md` e `adapters/codex/hooks.json`) via `//go:embed`, permitindo instalar o harness em qualquer máquina sem clonar o repositório:
 
 ```bash
 go install github.com/VitorJacom/my-agents/cmd/aidd@latest
@@ -102,7 +108,35 @@ agy plugin list
 | `aidd verify` | Loop fechado de prova ponta a ponta (4 cenários auto-limpantes) |
 | `aidd install` | Instala e faz merge idempotente de hooks, regras e skills para `agy` ou `codex` (usando assets embutidos ou `--source`) |
 | `aidd trace` | Inspeciona o log de rastreamento de execuções do harness (Dev Mode) |
+| `aidd workflow` | Mantém lifecycle local, diretivas, aprovações humanas e evidências por tarefa |
 | `aidd version` | Imprime versão e commit do binário |
+
+Para projetos Go, o gate roda os testes e mede cobertura agregada diretamente do perfil de `go test`:
+
+```bash
+aidd contract-integration-gate --repo . --go-test-packages './...' --go-cover-packages './internal/...' --min-coverage 85 --json
+```
+
+`--go-test-packages` escolhe os pacotes testados; `--go-cover-packages` escolhe os pacotes instrumentados e, por padrão, herda os pacotes testados. O perfil temporário fica fora do repositório, e esse modo rejeita `--coverage` manual. O modo genérico `--test-cmd` continua disponível para outras stacks, mas ainda não tem extração automática de cobertura.
+
+### Workflow local
+
+Cada workflow persiste estado e eventos em `.aidd/workflows/` e pode ser retomado em outra sessão:
+
+```bash
+aidd workflow start --scope quick --intent "Corrigir o cálculo de arredondamento" --json
+aidd workflow list
+aidd workflow status --json <workflow-id>
+aidd workflow next <workflow-id>
+cat stage-result.json | aidd workflow report <workflow-id>
+cat human-decision.json | aidd workflow approve <workflow-id>
+```
+
+`report` e `approve` leem exatamente um objeto JSON de `stdin`. Artefatos de especificação ficam em `.aidd/workflows/<workflow-id>/artifacts/`; o engine calcula e confere seus SHA-256 antes de aceitar o report ou a aprovação. O engine também vincula a evidência de qualidade ao snapshot da worktree, sem exigir que um agente invente fingerprints. Aprovações precisam referenciar o evento pendente e o fingerprint apresentado pelo workflow. O hook bloqueia `approve` em chamadas de ferramenta do agente; o desenvolvedor executa essa confirmação no próprio terminal depois de revisar o gate.
+
+O estado do workflow calcula e armazena `execution_waves`: Bolts dependentes ou com arquivos-alvo sobrepostos ficam em ondas diferentes. O MVP ainda executa um Bolt por vez; a wave é uma agenda validada, não um despacho paralelo habilitado.
+
+O `SessionStart` mostra um resumo curto dos workflows ativos e da próxima ação. O gate pode vincular e persistir um resultado ao Bolt e ao snapshot atual usando `--workflow-id`, `--workflow-repo` e `--repo` apontando para a worktree aprovada. Nessa modalidade, o gate usa os arquivos-alvo do Bolt e o commit-base capturado ao criar a worktree para rodar a higiene. Hoje, o gate vinculado exige `--go-test-packages` para medir cobertura automaticamente e rejeita percentuais manuais, saídas simuladas e `--skip-hygiene`. Os adapters de cobertura para outras stacks ainda precisam ser implementados; até lá, o gate de workflow bloqueia essas stacks em vez de confiar em percentual informado por agente. Se o snapshot ou o commit mudar durante a execução, o gate rejeita a evidência como stale. O runtime conduz a delegação em contextos separados; se não puder fazê-lo, Construction fica bloqueada.
 
 ---
 
@@ -132,8 +166,8 @@ Cada repositório pode customizar os padrões de testes protegidos pela Golden R
 
 - `hooks.json` ➔ dispara `aidd guard` (`PreToolUse`) e `aidd context` (`SessionStart`) com política **fail-closed** (`./bin/aidd` ➔ `aidd` ➔ `go run ./cmd/aidd` ➔ erro explícito instruindo `make build`).
 - `rules/AGENTS.md` ➔ fluxo cognitivo mínimo (~1.5 KB).
-- `agents/` ➔ 5 papéis universais enxutos (`planner`, `system-architect`, `coder`, `qa-engineer`, `gatekeeper`).
-- `skills/` ➔ 4 fluxos universais (`harness-loop`, `plan-feature`, `git-workflow`, `pr`).
+- `agents/` ➔ 6 papéis universais (`researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`). O instalador Codex projeta definições marcadas como subagentes para TOML a partir do Markdown canônico.
+- `skills/` ➔ 4 fluxos universais (`orchestrate-development`, `specify-change`, `implement-change`, `review-change`).
 
 ---
 

@@ -29,12 +29,13 @@ type agyToolCall struct {
 }
 
 type agyToolCallArgs struct {
-	CommandLine string `json:"CommandLine"`
-	Command     string `json:"command"`
-	Path        string `json:"Path"`
-	TargetFile  string `json:"TargetFile"`
-	FilePath    string `json:"file_path"`
-	LowerPath   string `json:"path"`
+	CommandLine string   `json:"CommandLine"`
+	Command     string   `json:"command"`
+	Path        string   `json:"Path"`
+	TargetFile  string   `json:"TargetFile"`
+	FilePath    string   `json:"file_path"`
+	LowerPath   string   `json:"path"`
+	TargetFiles []string `json:"target_files"`
 }
 
 type agyPreToolUseResponse struct {
@@ -78,7 +79,7 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		cmd = strings.TrimSpace(payload.ToolCall.Args.Command)
 	}
 
-	var targetPath string
+	var targetPaths []string
 	for _, candidate := range []string{
 		payload.ToolCall.Args.Path,
 		payload.ToolCall.Args.TargetFile,
@@ -86,9 +87,22 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		payload.ToolCall.Args.LowerPath,
 	} {
 		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			targetPath = trimmed
-			break
+			targetPaths = append(targetPaths, trimmed)
 		}
+	}
+	for _, candidate := range payload.ToolCall.Args.TargetFiles {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			targetPaths = append(targetPaths, trimmed)
+		}
+	}
+	targetPath := ""
+	if len(targetPaths) > 0 {
+		targetPath = targetPaths[0]
+	}
+	var targetPathList *TargetPathList
+	if len(targetPaths) > 1 {
+		paths := TargetPathList(targetPaths)
+		targetPathList = &paths
 	}
 
 	if cmd == "" && targetPath == "" {
@@ -106,10 +120,11 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	}
 
 	return PreToolUseInput{
-		ToolName:   strings.TrimSpace(payload.ToolCall.Name),
-		Command:    cmd,
-		TargetPath: targetPath,
-		CWD:        cwd,
+		ToolName:    strings.TrimSpace(payload.ToolCall.Name),
+		Command:     cmd,
+		TargetPath:  targetPath,
+		TargetPaths: targetPathList,
+		CWD:         cwd,
 	}, nil
 }
 

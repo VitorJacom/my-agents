@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -24,11 +25,14 @@ type codexPreToolUsePayload struct {
 }
 
 type codexToolInput struct {
-	Command    string `json:"command"`
-	Path       string `json:"path"`
-	FilePath   string `json:"file_path"`
-	TargetFile string `json:"target_file"`
+	Command     string   `json:"command"`
+	Path        string   `json:"path"`
+	FilePath    string   `json:"file_path"`
+	TargetFile  string   `json:"target_file"`
+	TargetFiles []string `json:"target_files"`
 }
+
+var applyPatchFilePattern = regexp.MustCompile(`(?m)^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+?)\s*$`)
 
 type codexPreToolUseResponse struct {
 	Decision string `json:"decision"`
@@ -66,16 +70,38 @@ func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 
 	cmd := strings.TrimSpace(payload.ToolInput.Command)
 
-	var targetPath string
+	var targetPaths []string
 	for _, candidate := range []string{
 		payload.ToolInput.Path,
 		payload.ToolInput.FilePath,
 		payload.ToolInput.TargetFile,
 	} {
 		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			targetPath = trimmed
-			break
+			targetPaths = append(targetPaths, trimmed)
 		}
+	}
+	for _, candidate := range payload.ToolInput.TargetFiles {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			targetPaths = append(targetPaths, trimmed)
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(payload.ToolName), "apply_patch") {
+		for _, match := range applyPatchFilePattern.FindAllStringSubmatch(cmd, -1) {
+			if len(match) == 2 {
+				if trimmed := strings.TrimSpace(match[1]); trimmed != "" {
+					targetPaths = append(targetPaths, trimmed)
+				}
+			}
+		}
+	}
+	targetPath := ""
+	if len(targetPaths) > 0 {
+		targetPath = targetPaths[0]
+	}
+	var targetPathList *TargetPathList
+	if len(targetPaths) > 1 {
+		paths := TargetPathList(targetPaths)
+		targetPathList = &paths
 	}
 
 	if cmd == "" && targetPath == "" {
@@ -83,10 +109,11 @@ func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	}
 
 	return PreToolUseInput{
-		ToolName:   strings.TrimSpace(payload.ToolName),
-		Command:    cmd,
-		TargetPath: targetPath,
-		CWD:        strings.TrimSpace(payload.CWD),
+		ToolName:    strings.TrimSpace(payload.ToolName),
+		Command:     cmd,
+		TargetPath:  targetPath,
+		TargetPaths: targetPathList,
+		CWD:         strings.TrimSpace(payload.CWD),
 	}, nil
 }
 

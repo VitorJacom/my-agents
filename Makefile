@@ -13,7 +13,7 @@ vet:
 	go vet ./...
 
 test:
-	go test -race -cover ./...
+	go run ./cmd/aidd contract-integration-gate --repo . --go-test-packages './...' --go-cover-packages './internal/...' --min-coverage 85 --json
 
 demo: build
 	./$(BINARY) verify

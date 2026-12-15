@@ -18,11 +18,16 @@ var (
 
 // PreToolUseInput is the normalized representation of a PreToolUse hook payload.
 type PreToolUseInput struct {
-	ToolName   string
-	Command    string
-	TargetPath string
-	CWD        string
+	ToolName    string
+	Command     string
+	TargetPath  string
+	TargetPaths *TargetPathList
+	CWD         string
 }
+
+// TargetPathList preserves PreToolUseInput's comparability for adapter tests
+// while carrying every file touched by a multi-file edit operation.
+type TargetPathList []string
 
 // HookDecision is the runtime-agnostic guard decision returned by the harness.
 type HookDecision struct {

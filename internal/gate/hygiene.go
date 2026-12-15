@@ -20,14 +20,14 @@ import (
 type ViolationCode string
 
 const (
-	ViolationOutOfScopeFile      ViolationCode = "OUT_OF_SCOPE_FILE"
-	ViolationUnremovedReplace    ViolationCode = "UNREMOVED_REPLACEMENT"
-	ViolationDanglingReference   ViolationCode = "DANGLING_REFERENCE"
-	ViolationForbiddenSuffix     ViolationCode = "FORBIDDEN_SUFFIX"
-	ViolationOrphanFile          ViolationCode = "ORPHAN_FILE"
-	ViolationOrphanSymbol        ViolationCode = "ORPHAN_SYMBOL"
-	ViolationDocDrift            ViolationCode = "DOC_DRIFT"
-	defaultHygieneGitTimeout                   = 30 * time.Second
+	ViolationOutOfScopeFile    ViolationCode = "OUT_OF_SCOPE_FILE"
+	ViolationUnremovedReplace  ViolationCode = "UNREMOVED_REPLACEMENT"
+	ViolationDanglingReference ViolationCode = "DANGLING_REFERENCE"
+	ViolationForbiddenSuffix   ViolationCode = "FORBIDDEN_SUFFIX"
+	ViolationOrphanFile        ViolationCode = "ORPHAN_FILE"
+	ViolationOrphanSymbol      ViolationCode = "ORPHAN_SYMBOL"
+	ViolationDocDrift          ViolationCode = "DOC_DRIFT"
+	defaultHygieneGitTimeout                 = 30 * time.Second
 )
 
 // HygieneViolation describes a single actionable hygiene failure for agent self-correction.
@@ -39,8 +39,12 @@ type HygieneViolation struct {
 
 // HygieneReport aggregates the deterministic outcome of all 5 hygiene stages.
 type HygieneReport struct {
-	Passed     bool               `json:"passed"`
-	Violations []HygieneViolation `json:"violations"`
+	Passed      bool               `json:"passed"`
+	Violations  []HygieneViolation `json:"violations"`
+	WorkflowID  string             `json:"workflow_id,omitempty"`
+	BoltID      string             `json:"bolt_id,omitempty"`
+	Commit      string             `json:"commit,omitempty"`
+	Fingerprint string             `json:"implementation_fingerprint,omitempty"`
 }
 
 // HygieneRequest configures a hygiene audit over a git repository/worktree.

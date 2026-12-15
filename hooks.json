@@ -7,11 +7,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --runtime agy; else echo \"FAIL [guard]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); [ -x \"$root/bin/aidd\" ] || [ ! -x \"$root/../bin/aidd\" ] || root=\"$root/..\"; if [ -x \"$root/bin/aidd\" ]; then exec \"$root/bin/aidd\" guard --runtime agy --workflow; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --runtime agy --workflow; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --runtime agy --workflow; else echo \"FAIL [guard]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           },
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); [ -x \"$root/bin/aidd\" ] || [ ! -x \"$root/../bin/aidd\" ] || root=\"$root/..\"; if [ -x \"$root/bin/aidd\" ]; then exec \"$root/bin/aidd\" guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           }
         ]
       },
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); [ -x \"$root/bin/aidd\" ] || [ ! -x \"$root/../bin/aidd\" ] || root=\"$root/..\"; if [ -x \"$root/bin/aidd\" ]; then exec \"$root/bin/aidd\" guard --golden-rule --runtime agy --workflow; elif command -v aidd >/dev/null 2>&1; then exec aidd guard --golden-rule --runtime agy --workflow; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd guard --golden-rule --runtime agy --workflow; else echo \"FAIL [guard/workflow-write]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
           }
         ]
       }
@@ -31,7 +31,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd context --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd context --runtime agy; else echo \"FAIL [context]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
+        "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); [ -x \"$root/bin/aidd\" ] || [ ! -x \"$root/../bin/aidd\" ] || root=\"$root/..\"; if [ -x \"$root/bin/aidd\" ]; then exec \"$root/bin/aidd\" context --runtime agy; elif command -v aidd >/dev/null 2>&1; then exec aidd context --runtime agy; elif command -v go >/dev/null 2>&1; then exec go run ./cmd/aidd context --runtime agy; else echo \"FAIL [context]: aidd binary not found and Go toolchain unavailable. Run make build.\" >&2; exit 1; fi'"
       }
     ]
   }
