@@ -1,4 +1,4 @@
-name: E2E Runtime Smoke
+name: CLI Version and Install Smoke (No Model Calls)
 
 on:
   schedule:
@@ -15,12 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: e2e-runtime-smoke-${{ github.ref }}
+  group: cli-install-smoke-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  e2e-smoke:
-    name: Real Runtime Binary Smoke (Codex / AGY)
+  cli-install-smoke:
+    name: CLI Versions and aidd Install Dry Run (Codex / AGY)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           make build
 
-      - name: Run E2E runtime smoke tests
+      - name: Check CLI versions and aidd install dry run (no authentication)
         run: |
           set -euo pipefail
-          go test -tags=e2e -v ./cmd/aidd -run TestE2E
+          go test -tags=e2e -v ./cmd/aidd -run '^TestE2E_RealRuntimeBinaries$'

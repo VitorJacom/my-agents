@@ -25,6 +25,12 @@ Esta é uma interpretação operacional das fontes públicas, não uma decisão 
 - Fixtures, traces e diretórios de runtime são temporários. Os hooks apontam para o `bin/aidd` desta worktree. Nenhum plugin, hook, configuração ou binário global é instalado ou regravado.
 - O E2E executa agentes reais em modo não interativo e usa flags que dispensam confirmações/sandbox dentro de fixtures controladas. Por isso, `make e2e-live` é manual e opcional; não faz parte de `make test` nem deve receber repositórios, instruções ou dados não confiáveis.
 
+## Smoke hospedado de CLI
+
+O workflow [CLI Version and Install Smoke](../../.github/workflows/cli-install-smoke.yml) tem outro escopo: instala/verifica a versão fixada do Codex CLI, verifica o AGY se já estiver disponível no runner e executa `aidd install --dry-run` para cada CLI disponível. O teste não autentica os CLIs, não faz chamadas a modelos e não verifica o comportamento de agentes. Ele também não consome nem valida a evidência de `make e2e-live`; não trate um resultado verde do workflow como aprovação do perfil `runtime-hooks` ou `agent-workflow`.
+
+Use `make e2e-live` no ambiente local do desenvolvedor quando o perfil aplicável exigir validação de comportamento com agente real. Registre no [template de PR](../../.github/PULL_REQUEST_TEMPLATE.md) a decisão, perfil, SHA completo testado, versões dos CLIs e justificativa para perfil ignorado ou não aplicável. O workflow hospedado é apenas um smoke de disponibilidade e instalação.
+
 ## Limite desta nota
 
 Este arquivo registra propósito, modo de uso e evidências consultadas. Ele não altera os termos dos provedores, não cria uma exceção, não impede bloqueios automáticos e não garante reversão de uma decisão. Em caso de aviso ou suspensão, preservar o identificador do teste, horário, versões dos CLIs e logs sem credenciais; usar o processo oficial de recurso do provedor. A documentação do Antigravity prevê recurso para suspensão do acesso ao serviço; a OpenAI também disponibiliza recurso para suspensões ou encerramentos contestados. [Recurso Antigravity](https://antigravity.google/terms/) · [Recurso OpenAI](https://openai.com/policies/terms-of-use/)
@@ -37,4 +43,4 @@ O perfil `runtime-hooks` é coberto por `make e2e-live`. Alterações em `agents
 
 Uma evidência guarda um único commit e árvore. Portanto, cada ref enviada que exigir E2E precisa apontar para esse mesmo commit. Pushes de múltiplos alvos/árvores falham com instruções para validar e enviar os commits separadamente. Exclusões de refs e refs auxiliares como notas são ignoradas. Branches novas e tags de código são comparadas com o merge-base da branch padrão remota; se esse histórico não estiver disponível localmente, o gate falha e pede um `git fetch`.
 
-O gate é uma proteção local de conveniência: `git push --no-verify` pode ignorá-lo, e a evidência local é ignorada pelo Git. O template de PR deve registrar a decisão de E2E, o commit testado, as versões dos clientes e a justificativa quando o perfil não se aplica. GitHub Actions não verifica esta evidência local nem executa modelos.
+O gate é uma proteção local de conveniência: `git push --no-verify` pode ignorá-lo, e a evidência local é ignorada pelo Git. O [template de PR](../../.github/PULL_REQUEST_TEMPLATE.md) registra a decisão de E2E, o commit testado, as versões dos clientes e a justificativa quando o perfil não se aplica. GitHub Actions não verifica esta evidência local nem executa modelos; o [smoke hospedado](../../.github/workflows/cli-install-smoke.yml) só verifica versões e instalação em dry-run.
