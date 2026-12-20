@@ -181,7 +181,7 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 			Allowed: false,
 			Rule:    "workflow-command",
 			Reason:  "shell command is ambiguous while a workflow is active",
-			Hint:    "run one simple command per call without shell chaining (&&, ;) or redirections (>, <); use file write/patch tools to create or edit files",
+			Hint:    "run one simple command per call without &&, ;, >, or < (pipes like printf '{...}' | ./bin/mya workflow report <id> are allowed); use file write/patch tools to create or edit files",
 		}
 	}
 	if len(segments) == 1 && isMYAWorkflowCommand(segments[0]) {
@@ -194,6 +194,9 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
 	if len(segments) == 1 && isReadOnlyWorkflowCommand(segments[0]) {
+		return Result{Allowed: true, Rule: "workflow-command"}
+	}
+	if len(segments) == 1 && isArtifactDirCreationCommand(segments[0], workDir, repoRoot, active) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
 	if len(segments) == 1 && isSandboxCreationCommand(segments[0]) {
@@ -388,6 +391,48 @@ func chatApprovalEnabled(repoRoot string) bool {
 
 func isSandboxCreationCommand(args []string) bool {
 	return len(args) >= 3 && filepath.Base(args[0]) == "mya" && args[1] == "sandbox" && args[2] == "create"
+}
+
+func isArtifactDirCreationCommand(args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
+	if len(args) < 2 || filepath.Base(args[0]) != "mkdir" || len(active) == 0 {
+		return false
+	}
+	var targets []string
+	for _, arg := range args[1:] {
+		if arg == "-p" || arg == "--parents" {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return false
+		}
+		targets = append(targets, arg)
+	}
+	if len(targets) == 0 {
+		return false
+	}
+	resolvedRoot := repoRoot
+	if eval, err := filepath.EvalSymlinks(repoRoot); err == nil {
+		resolvedRoot = eval
+	}
+	for _, target := range targets {
+		absTarget := target
+		if !filepath.IsAbs(absTarget) {
+			absTarget = filepath.Join(workDir, absTarget)
+		}
+		absTarget = filepath.Clean(absTarget)
+		allowed := false
+		for _, state := range active {
+			artDir := filepath.Join(resolvedRoot, ".mya", "workflows", state.ID, "artifacts")
+			if absTarget == artDir || insidePath(absTarget, artDir) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
 }
 
 func isReadOnlyWorkflowCommand(args []string) bool {
