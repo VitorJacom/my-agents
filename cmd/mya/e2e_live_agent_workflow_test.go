@@ -56,7 +56,7 @@ func TestE2E_LiveAgentWorkflow(t *testing.T) {
 			}
 			t.Skipf("Codex plan session unavailable: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[features]\nmulti_agent = true\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[features]\nmulti_agent_v2 = true\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("CODEX_HOME", home)

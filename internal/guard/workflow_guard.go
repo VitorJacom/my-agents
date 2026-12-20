@@ -177,7 +177,12 @@ func isWorkflowShellTool(toolName string) bool {
 func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState) Result {
 	segments, err := tokenizeWorkflowCommand(command)
 	if err != nil || len(segments) == 0 {
-		return Result{Allowed: false, Rule: "workflow-command", Reason: "shell command is ambiguous while a workflow is active"}
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-command",
+			Reason:  "shell command is ambiguous while a workflow is active",
+			Hint:    "run one simple command per call without shell chaining (&&, ;) or redirections (>, <); use file write/patch tools to create or edit files",
+		}
 	}
 	if len(segments) == 1 && isMYAWorkflowCommand(segments[0]) {
 		return Result{Allowed: true, Rule: "workflow-command"}
