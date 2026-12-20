@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   cli-install-smoke:
-    name: CLI Versions and aidd Install Dry Run (Codex / AGY)
+    name: CLI Versions and mya Install Dry Run (Codex / AGY)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,12 +54,12 @@ jobs:
             echo "agy binary not present on runner; agy subtest will be skipped."
           fi
 
-      - name: Build aidd binary
+      - name: Build mya binary
         run: |
           set -euo pipefail
           make build
 
-      - name: Check CLI versions and aidd install dry run (no authentication)
+      - name: Check CLI versions and mya install dry run (no authentication)
         run: |
           set -euo pipefail
-          go test -tags=e2e -v ./cmd/aidd -run '^TestE2E_RealRuntimeBinaries$'
+          go test -tags=e2e -v ./cmd/mya -run '^TestE2E_RealRuntimeBinaries$'

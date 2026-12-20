@@ -18,7 +18,7 @@ func TestRegisterAndDispatchHappyPath(t *testing.T) {
 	err := Register(Command{
 		Name:    "echo",
 		Summary: "Echoes arguments",
-		Usage:   "aidd echo [args...]",
+		Usage:   "mya echo [args...]",
 		Run: func(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			gotArgs = append([]string(nil), args...)
 			input, _ := io.ReadAll(stdin)
@@ -83,7 +83,7 @@ func TestDispatchHelpFlags(t *testing.T) {
 				t.Fatalf("Dispatch(%q) = %d, want 0", flag, code)
 			}
 			out := stdout.String()
-			if !strings.Contains(out, "Usage: aidd <command>") || !strings.Contains(out, "version") || !strings.Contains(out, "Print version") || !strings.Contains(out, "bare") {
+			if !strings.Contains(out, "Usage: mya <command>") || !strings.Contains(out, "version") || !strings.Contains(out, "Print version") || !strings.Contains(out, "bare") {
 				t.Fatalf("unexpected help output: %q", out)
 			}
 			if stderr.Len() != 0 {

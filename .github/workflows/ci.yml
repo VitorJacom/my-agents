@@ -35,8 +35,8 @@ jobs:
       - name: Unit & integration tests with race detector and >= 85% internal coverage
         run: |
           set -euo pipefail
-          git config --global user.name "AIDD CI"
-          git config --global user.email "aidd-ci@example.invalid"
+          git config --global user.name "MYA CI"
+          git config --global user.email "mya-ci@example.invalid"
           make test
 
       - name: Run closed-loop harness verification (make demo)
@@ -54,7 +54,7 @@ jobs:
                   json.load(f)
           with open("hooks.json") as f:
               raw = f.read()
-          for required in ("aidd guard", "aidd context"):
+          for required in ("mya guard", "mya context"):
               if required not in raw:
                   sys.exit(f"hooks.json missing required command: {required}")
           print("plugin.json and hooks.json validated successfully.")

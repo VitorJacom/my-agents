@@ -100,7 +100,7 @@ func Dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	enabled, logPath, cleanArgs := ResolveDevTraceConfig(args, os.Getenv)
 
 	if len(cleanArgs) == 0 {
-		fmt.Fprintln(stderr, "aidd: missing subcommand")
+		fmt.Fprintln(stderr, "mya: missing subcommand")
 		printUsage(stderr)
 		return 1
 	}
@@ -116,7 +116,7 @@ func Dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	registryMu.RUnlock()
 
 	if !ok {
-		fmt.Fprintf(stderr, "aidd: unknown command %q\nRun 'aidd --help' for usage.\n", name)
+		fmt.Fprintf(stderr, "mya: unknown command %q\nRun 'mya --help' for usage.\n", name)
 		return 1
 	}
 
@@ -130,7 +130,7 @@ func Dispatch(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: aidd <command> [arguments]")
+	fmt.Fprintln(w, "Usage: mya <command> [arguments]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Available commands:")
 	cmds := List()

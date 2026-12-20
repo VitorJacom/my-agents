@@ -273,7 +273,7 @@ func TestWorkflowStoreDetectsConcurrentUpdateAndTruncatedEventLog(t *testing.T) 
 	if err := engine.store.Commit(second, "stale_writer", time.Now()); !errors.Is(err, ErrConcurrentUpdate) {
 		t.Fatalf("stale update error = %v, want ErrConcurrentUpdate", err)
 	}
-	logPath := filepath.Join(root, ".aidd", "workflows", state.ID, eventsFileName)
+	logPath := filepath.Join(root, ".mya", "workflows", state.ID, eventsFileName)
 	f, err := os.OpenFile(logPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)

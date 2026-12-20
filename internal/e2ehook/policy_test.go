@@ -12,8 +12,8 @@ func TestRequiredProfiles(t *testing.T) {
 		want  []string
 	}{
 		{name: "docs only", paths: []string{"README.md", "docs/testing/usage.md"}, want: []string{}},
-		{name: "runtime hooks", paths: []string{"hooks.json", ".aidd.json", "internal/guard/guard.go", "internal/installer/install.go"}, want: []string{RuntimeHooks}},
-		{name: "shared CLI dispatch", paths: []string{"cmd/aidd/main.go", "internal/cli/registry.go"}, want: []string{RuntimeHooks}},
+		{name: "runtime hooks", paths: []string{"hooks.json", ".mya.json", "internal/guard/guard.go", "internal/installer/install.go"}, want: []string{RuntimeHooks}},
+		{name: "shared CLI dispatch", paths: []string{"cmd/mya/main.go", "internal/cli/registry.go"}, want: []string{RuntimeHooks}},
 		{name: "agent workflow", paths: []string{"internal/workflow/engine.go"}, want: []string{AgentWorkflow}},
 		{name: "embedding manifest conservatively covers both", paths: []string{"assets.go"}, want: []string{AgentWorkflow, RuntimeHooks}},
 		{name: "mixed paths sorted and unique", paths: []string{"skills/planner/SKILL.md", "hooks.json", "agents/planner/agent.md"}, want: []string{AgentWorkflow, RuntimeHooks}},

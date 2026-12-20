@@ -103,7 +103,7 @@ func RunGoTestWithCoverage(ctx context.Context, repoDir string, packages, coverP
 	if len(packages) == 0 {
 		packages = []string{"./..."}
 	}
-	profile, err := os.CreateTemp("", "aidd-go-coverage-*.out")
+	profile, err := os.CreateTemp("", "mya-go-coverage-*.out")
 	if err != nil {
 		return 127, 0, "", fmt.Errorf("create temporary Go coverage profile: %w", err)
 	}

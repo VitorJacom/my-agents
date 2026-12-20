@@ -16,9 +16,9 @@ func TestNormalizeCanonicalPathV2(t *testing.T) {
 		{"./internal/foo/bar.go", "internal/foo/bar.go"},
 		{"/workspace/my-agents/internal/foo/bar.go", "internal/foo/bar.go"},
 		{" /workspace/my-agents/internal/foo/bar_test.go ", "internal/foo/bar_test.go"},
-		{"cmd/aidd/main.go", "cmd/aidd/main.go"},
-		{"./cmd/aidd/main.go", "cmd/aidd/main.go"},
-		{"/workspace/my-agents/cmd/aidd/main.go", "cmd/aidd/main.go"},
+		{"cmd/mya/main.go", "cmd/mya/main.go"},
+		{"./cmd/mya/main.go", "cmd/mya/main.go"},
+		{"/workspace/my-agents/cmd/mya/main.go", "cmd/mya/main.go"},
 	}
 
 	for _, tc := range tests {
@@ -38,18 +38,18 @@ func TestVerifyPersonaConfinementV2HappyPath(t *testing.T) {
 	}{
 		{
 			name:       "qa edits Go tests under internal and cmd while coder edits Go production files",
-			qaFiles:    []string{"internal/foo/bar_test.go", "cmd/aidd/main_test.go"},
-			coderFiles: []string{"internal/foo/bar.go", "cmd/aidd/main.go"},
+			qaFiles:    []string{"internal/foo/bar_test.go", "cmd/mya/main_test.go"},
+			coderFiles: []string{"internal/foo/bar.go", "cmd/mya/main.go"},
 		},
 		{
 			name: "absolute paths for allowed Go test and production edits",
 			qaFiles: []string{
 				"/workspace/my-agents/internal/gate/confinement_go_test.go",
-				"/workspace/my-agents/cmd/aidd/main_test.go",
+				"/workspace/my-agents/cmd/mya/main_test.go",
 			},
 			coderFiles: []string{
 				"/workspace/my-agents/internal/gate/integration_gate.go",
-				"/workspace/my-agents/cmd/aidd/main.go",
+				"/workspace/my-agents/cmd/mya/main.go",
 			},
 		},
 		{
@@ -92,8 +92,8 @@ func TestVerifyPersonaConfinementV2Violations(t *testing.T) {
 		},
 		{
 			name:       "coder modifying cmd Go test file",
-			coderFiles: []string{"cmd/aidd/main_test.go"},
-			wantSubstr: "coder violou a Trava Anti-Fraude ao modificar arquivo de teste: 'cmd/aidd/main_test.go'",
+			coderFiles: []string{"cmd/mya/main_test.go"},
+			wantSubstr: "coder violou a Trava Anti-Fraude ao modificar arquivo de teste: 'cmd/mya/main_test.go'",
 		},
 		{
 			name:       "coder modifying root Go test file",
@@ -117,13 +117,13 @@ func TestVerifyPersonaConfinementV2Violations(t *testing.T) {
 		},
 		{
 			name:       "qa modifying cmd production Go file",
-			qaFiles:    []string{"cmd/aidd/main.go"},
-			wantSubstr: "qa-engineer modificou arquivo de produção proibido: 'cmd/aidd/main.go'",
+			qaFiles:    []string{"cmd/mya/main.go"},
+			wantSubstr: "qa-engineer modificou arquivo de produção proibido: 'cmd/mya/main.go'",
 		},
 		{
 			name:       "qa modifying absolute cmd production Go file",
-			qaFiles:    []string{"/workspace/my-agents/cmd/aidd/main.go"},
-			wantSubstr: "qa-engineer modificou arquivo de produção proibido: 'cmd/aidd/main.go'",
+			qaFiles:    []string{"/workspace/my-agents/cmd/mya/main.go"},
+			wantSubstr: "qa-engineer modificou arquivo de produção proibido: 'cmd/mya/main.go'",
 		},
 	}
 
@@ -144,7 +144,7 @@ func TestVerifyPersonaConfinementV2Violations(t *testing.T) {
 	t.Run("multiple v2 violations joined with pipe", func(t *testing.T) {
 		t.Parallel()
 		ok, msg := VerifyPersonaConfinement(
-			[]string{"/workspace/repo/internal/foo/bar.go", "/workspace/repo/cmd/aidd/main.go"},
+			[]string{"/workspace/repo/internal/foo/bar.go", "/workspace/repo/cmd/mya/main.go"},
 			[]string{"/workspace/repo/internal/foo/bar_test.go"},
 		)
 		if ok {

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestCodexHooksResolveLocalAIDDBeforeGlobal(t *testing.T) {
+func TestCodexHooksResolveLocalMYABeforeGlobal(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "adapters", "codex", "hooks.json"))
 	if err != nil {
 		t.Fatalf("read Codex hooks: %v", err)
@@ -49,13 +49,13 @@ func assertCodexHookResolutionOrder(t *testing.T, command string) {
 	t.Helper()
 
 	markers := []string{
-		`[ -x "$root/bin/aidd" ]`,
-		`exec "$root/bin/aidd"`,
-		`[ -f "$root/go.mod" ] && [ -d "$root/cmd/aidd" ] && command -v go >/dev/null 2>&1`,
+		`[ -x "$root/bin/mya" ]`,
+		`exec "$root/bin/mya"`,
+		`[ -f "$root/go.mod" ] && [ -d "$root/cmd/mya" ] && command -v go >/dev/null 2>&1`,
 		`cd "$root" || exit 1`,
-		`exec go run ./cmd/aidd`,
-		`command -v aidd >/dev/null 2>&1`,
-		`exec aidd`,
+		`exec go run ./cmd/mya`,
+		`command -v mya >/dev/null 2>&1`,
+		`exec mya`,
 	}
 
 	lastIndex := -1

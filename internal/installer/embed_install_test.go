@@ -171,9 +171,9 @@ func TestInstall_FromSourceFS(t *testing.T) {
 		for _, mustContain := range []string{
 			"user-post-write-hook",
 			"user-bash-audit",
-			"aidd context --runtime codex",
-			"aidd guard --runtime codex",
-			"aidd guard --golden-rule --runtime codex",
+			"mya context --runtime codex",
+			"mya guard --runtime codex",
+			"mya guard --golden-rule --runtime codex",
 		} {
 			if !strings.Contains(hooks1, mustContain) {
 				t.Errorf("first hooks.json missing %q:\n%s", mustContain, hooks1)
@@ -197,7 +197,7 @@ func TestInstall_FromSourceFS(t *testing.T) {
 			t.Errorf("codex install from SourceFS not idempotent:\nfirst:\n%s\nsecond:\n%s", hooks1, hooks2)
 		}
 		if count := strings.Count(hooks2, "--runtime codex"); count != 3 {
-			t.Errorf("expected exactly 3 aidd --runtime codex handlers, got %d:\n%s", count, hooks2)
+			t.Errorf("expected exactly 3 mya --runtime codex handlers, got %d:\n%s", count, hooks2)
 		}
 		if got := readFileString(t, filepath.Join(dst, "rules", "AGENTS.md")); got != "# Harness Rules\n" {
 			t.Errorf("rules/AGENTS.md = %q, want %q", got, "# Harness Rules\n")
@@ -219,7 +219,7 @@ func TestInstall_FromSourceFS(t *testing.T) {
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if command -v aidd >/dev/null 2>&1; then exec aidd guard --runtime agy; fi'"
+            "command": "sh -c 'if command -v mya >/dev/null 2>&1; then exec mya guard --runtime agy; fi'"
           }
         ]
       }

@@ -20,8 +20,8 @@
     "internal/workflow/waves_test.go",
     "internal/workflow/cli_test.go",
     "internal/workflow/write_policy_test.go",
-    "cmd/aidd/cmd_workflow.go",
-    "cmd/aidd/e2e_live_runtime_test.go",
+    "cmd/mya/cmd_workflow.go",
+    "cmd/mya/e2e_live_runtime_test.go",
     "internal/cli/registry.go",
     "internal/guard/guard.go",
     "internal/guard/workflow_guard.go",
@@ -68,17 +68,17 @@
     "PROJECT_CONTEXT.md"
   ],
   "entrypoints": [
-    "cmd/aidd/cmd_workflow.go"
+    "cmd/mya/cmd_workflow.go"
   ],
   "public_outputs": [
-    "aidd workflow start",
-    "aidd workflow next",
-    "aidd workflow report",
-    "aidd workflow approve",
-    "aidd workflow status",
-    "aidd workflow list",
-    "aidd context",
-    "aidd contract-integration-gate --workflow-id",
+    "mya workflow start",
+    "mya workflow next",
+    "mya workflow report",
+    "mya workflow approve",
+    "mya workflow status",
+    "mya workflow list",
+    "mya context",
+    "mya contract-integration-gate --workflow-id",
     "AuthorizeWrite",
     "AuthorizeWriteForBolt",
     "ErrWorkflowWriteBlocked",

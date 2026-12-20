@@ -156,7 +156,7 @@ func TestRunCLI_HappyPath_FileAndStdin(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("flag %s: expected exit 0, got %d", flag, code)
 			}
-			if !strings.Contains(stdout.String(), "Usage: aidd validate-interface-contract") {
+			if !strings.Contains(stdout.String(), "Usage: mya validate-interface-contract") {
 				t.Fatalf("flag %s: unexpected help output: %q", flag, stdout.String())
 			}
 		}

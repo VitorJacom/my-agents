@@ -18,7 +18,7 @@ func TestAuthorizeWriteAllowsUnmanagedRepositoriesAndInitializationArtifacts(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	artifact := filepath.Join(root, ".aidd", "workflows", state.ID, "artifacts", "requirements.md")
+	artifact := filepath.Join(root, ".mya", "workflows", state.ID, "artifacts", "requirements.md")
 	if err := engine.AuthorizeWrite(artifact); err != nil {
 		t.Fatalf("active initialization should allow workflow artifact writes: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestAuthorizeWriteRequiresCurrentApprovalsAndExactSandboxTargets(t *testing
 	if err := engine.AuthorizeWrite(filepath.Join(sandbox, "internal", "other.go")); !errors.Is(err, ErrWorkflowWriteBlocked) {
 		t.Fatalf("out-of-target write = %v, want ErrWorkflowWriteBlocked", err)
 	}
-	if err := engine.AuthorizeWrite(filepath.Join(root, ".aidd", "workflows", state.ID, "artifacts", "new.md")); !errors.Is(err, ErrWorkflowWriteBlocked) {
+	if err := engine.AuthorizeWrite(filepath.Join(root, ".mya", "workflows", state.ID, "artifacts", "new.md")); !errors.Is(err, ErrWorkflowWriteBlocked) {
 		t.Fatalf("artifact writes after Inception = %v, want ErrWorkflowWriteBlocked", err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.go")
@@ -112,7 +112,7 @@ func TestAuthorizeWriteBlocksTamperedArtifactAndArtifactRootSymlink(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	artifactRoot := filepath.Join(root, ".aidd", "workflows", state.ID, "artifacts")
+	artifactRoot := filepath.Join(root, ".mya", "workflows", state.ID, "artifacts")
 	outside := filepath.Join(t.TempDir(), "artifact-outside")
 	if err := os.MkdirAll(outside, 0o700); err != nil {
 		t.Fatal(err)

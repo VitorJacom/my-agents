@@ -19,7 +19,7 @@ func initDocDriftRepo(t *testing.T, docs ...string) string {
 
 	writeFile(t, dir, "go.mod", "module example.com/docdrift\n\ngo 1.22\n")
 	writeFile(t, dir, "internal/app/app.go", "package app\n\nfunc Run() string { return \"ok\" }\n")
-	writeFile(t, dir, "cmd/aidd/main.go", "package main\n\nimport \"example.com/docdrift/internal/app\"\n\nfunc main() { _ = app.Run() }\n")
+	writeFile(t, dir, "cmd/mya/main.go", "package main\n\nimport \"example.com/docdrift/internal/app\"\n\nfunc main() { _ = app.Run() }\n")
 	writeFile(t, dir, "agents/coder.md", "# Coder\n")
 	writeFile(t, dir, "skills/loop/SKILL.md", "# Loop\n")
 	writeFile(t, dir, "rules/AGENTS.md", "# Rules\n")
@@ -54,16 +54,16 @@ func TestDetectStructuralSurfaceChanges(t *testing.T) {
 		{Status: "A", Path: "internal/app/service_test.go"},
 		{Status: "D", Path: "internal/app/legacy_test.go"},
 		{Status: "M", Path: "internal/app/app.go"},
-		{Status: "R", Path: "cmd/aidd/renamed.go", OldPath: "cmd/aidd/old.go"},
+		{Status: "R", Path: "cmd/mya/renamed.go", OldPath: "cmd/mya/old.go"},
 		{Status: "A", Path: "docs/notes.md"},
 		{Status: "A", Path: "rules/new_rule.md"},
-		{Status: "A", Path: "cmd/aidd/sub.go"},
+		{Status: "A", Path: "cmd/mya/sub.go"},
 	}
 
 	got := detectStructuralSurfaceChanges(entries)
 	want := []string{
 		"agents/old.md",
-		"cmd/aidd/sub.go",
+		"cmd/mya/sub.go",
 		"internal/app/service.go",
 		"rules/new_rule.md",
 		"skills/new/SKILL.md",
@@ -128,7 +128,7 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 			content string
 		}{
 			{name: "internal", relPath: "internal/app/helper.go", content: "package app\n\nfunc helper() {}\n"},
-			{name: "cmd", relPath: "cmd/aidd/extra.go", content: "package main\n\nfunc extra() {}\n"},
+			{name: "cmd", relPath: "cmd/mya/extra.go", content: "package main\n\nfunc extra() {}\n"},
 			{name: "agents", relPath: "agents/reviewer.md", content: "# Reviewer\n"},
 			{name: "skills", relPath: "skills/audit/SKILL.md", content: "# Audit\n"},
 			{name: "rules", relPath: "rules/SECURITY.md", content: "# Security\n"},
@@ -213,7 +213,7 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				dir := initDocDriftRepo(t, "PROJECT_CONTEXT.md", "README.md")
 				runGitTest(t, dir, "checkout", "-b", "feat/cli-surface")
-				writeFile(t, dir, "cmd/aidd/main.go", tc.body)
+				writeFile(t, dir, "cmd/mya/main.go", tc.body)
 				runGitTest(t, dir, "add", ".")
 				runGitTest(t, dir, "commit", "-m", "feat: add CLI surface")
 
@@ -228,7 +228,7 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 				if !ok {
 					t.Fatalf("expected DOC_DRIFT for %s, got %+v", tc.name, rep.Violations)
 				}
-				if !strings.Contains(v.Target, "cmd/aidd/main.go") || strings.TrimSpace(v.Action) == "" {
+				if !strings.Contains(v.Target, "cmd/mya/main.go") || strings.TrimSpace(v.Action) == "" {
 					t.Fatalf("unexpected DOC_DRIFT violation: %+v", v)
 				}
 			})
@@ -241,8 +241,8 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 			body string
 		}{
 			{
-				name: "AIDD_NEW_VAR constant",
-				body: "package app\n\nconst envKey = \"AIDD_NEW_VAR\"\n\nfunc Run() string { return envKey }\n",
+				name: "MYA_NEW_VAR constant",
+				body: "package app\n\nconst envKey = \"MYA_NEW_VAR\"\n\nfunc Run() string { return envKey }\n",
 			},
 			{
 				name: "os.Getenv",
@@ -311,7 +311,7 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 				dir := initDocDriftRepo(t, "PROJECT_CONTEXT.md", "README.md")
 				runGitTest(t, dir, "checkout", "-b", "feat/with-docs")
 				writeFile(t, dir, "internal/app/feature.go", "package app\n\nfunc Feature() {}\n")
-				writeFile(t, dir, "cmd/aidd/main.go", "package main\n\nfunc main() { MustRegister(\"feature\") }\n")
+				writeFile(t, dir, "cmd/mya/main.go", "package main\n\nfunc main() { MustRegister(\"feature\") }\n")
 				writeFile(t, dir, docFile, "# "+docFile+"\n\nDocumented new feature and CLI command.\n")
 				runGitTest(t, dir, "add", ".")
 				runGitTest(t, dir, "commit", "-m", "feat: add feature and update docs")
@@ -416,7 +416,7 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 	t.Run("fail-closed error handling when checkDocDrift receives invalid baseRef", func(t *testing.T) {
 		dir := initDocDriftRepo(t, "PROJECT_CONTEXT.md", "README.md")
 		entries := []diffEntry{
-			{Status: "M", Path: "cmd/aidd/main.go"},
+			{Status: "M", Path: "cmd/mya/main.go"},
 		}
 
 		_, err := checkDocDrift(ctx, dir, "refs/heads/nonexistent-base-ref", 5*time.Second, entries, nil)
@@ -439,14 +439,14 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 
 	t.Run("empty baseRef falls back to HEAD diff and doc/config files are skipped", func(t *testing.T) {
 		dir := initDocDriftRepo(t, "PROJECT_CONTEXT.md")
-		// Modify cmd/aidd/main.go in working tree (uncommitted) with a new CLI flag.
-		writeFile(t, dir, "cmd/aidd/main.go", "package main\n\nfunc main() { _ = fs.Bool(\"trace\", false, \"trace\") }\n")
-		// Also create a modified config/doc file containing AIDD_ var to verify isDocOrConfigFile skip.
-		writeFile(t, dir, "config.json", "{\"env\":\"AIDD_SHOULD_SKIP\"}\n")
+		// Modify cmd/mya/main.go in working tree (uncommitted) with a new CLI flag.
+		writeFile(t, dir, "cmd/mya/main.go", "package main\n\nfunc main() { _ = fs.Bool(\"trace\", false, \"trace\") }\n")
+		// Also create a modified config/doc file containing MYA_ var to verify isDocOrConfigFile skip.
+		writeFile(t, dir, "config.json", "{\"env\":\"MYA_SHOULD_SKIP\"}\n")
 
 		entries := []diffEntry{
 			{Status: "M", Path: "config.json"},
-			{Status: "M", Path: "cmd/aidd/main.go"},
+			{Status: "M", Path: "cmd/mya/main.go"},
 		}
 		violations, err := checkDocDrift(ctx, dir, "", 5*time.Second, entries, nil)
 		if err != nil {
@@ -455,8 +455,8 @@ func TestHygieneStage5_DocDriftGuard(t *testing.T) {
 		if len(violations) != 1 || violations[0].Code != ViolationDocDrift {
 			t.Fatalf("expected 1 DOC_DRIFT violation, got %+v", violations)
 		}
-		if violations[0].Target != "cmd/aidd/main.go" {
-			t.Fatalf("expected Target=cmd/aidd/main.go only, got %q", violations[0].Target)
+		if violations[0].Target != "cmd/mya/main.go" {
+			t.Fatalf("expected Target=cmd/mya/main.go only, got %q", violations[0].Target)
 		}
 		// Ensure config.json was not flagged.
 		if _, statErr := os.Stat(filepath.Join(dir, "config.json")); statErr != nil {

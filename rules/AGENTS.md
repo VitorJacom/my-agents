@@ -1,6 +1,6 @@
 # Engineering Harness Rules (`AGENTS.md`)
 
-Separação estrita entre **camada semântica (prompts)** e **camada determinística (`aidd`)**: o prompt define o fluxo cognitivo; o harness impõe invariantes via exit code.
+Separação estrita entre **camada semântica (prompts)** e **camada determinística (`mya`)**: o prompt define o fluxo cognitivo; o harness impõe invariantes via exit code.
 
 ## Fluxo de trabalho
 Use `orchestrate-development` para mudanças não triviais. O orquestrador mantém a intenção e o estado; papéis especialistas executam tarefas pequenas em contextos separados. Perguntas, exploração somente leitura e correções triviais podem ser respondidas diretamente.
@@ -8,7 +8,7 @@ Use `orchestrate-development` para mudanças não triviais. O orquestrador mant�
 1. Entenda o pedido e o repositório. Pergunte ao desenvolvedor apenas sobre ambiguidades materiais.
 2. Especifique comportamento, casos de borda, arquitetura proporcional, testes e Bolts antes de Construction. Aguarde a decisão humana nos gates.
 3. Isole cada Bolt em sua worktree e delegue implementação, qualidade e revisão em contextos separados.
-4. Use `aidd` para aplicar limites de escrita e avaliar evidências determinísticas. Resultado relatado por agente não equivale a gate aprovado.
+4. Use `mya` para aplicar limites de escrita e avaliar evidências determinísticas. Resultado relatado por agente não equivale a gate aprovado.
 
 ## Idioma & Convenções
 - **Usuário**: Português (`pt-BR`), conciso e objetivo.

@@ -49,12 +49,12 @@ func setupLiveFixtures(t *testing.T) liveFixtures {
 	}
 
 	runGitFixture("init", "-b", "main")
-	runGitFixture("config", "user.name", "AIDD Live E2E")
+	runGitFixture("config", "user.name", "MYA Live E2E")
 	runGitFixture("config", "user.email", "e2e@example.com")
 
 	files := map[string]string{
 		"PROJECT_CONTEXT.md": "# Project Context\n\nMarker: " + liveE2EMarker + "\n",
-		".aidd.json":         `{"protected_tests":["test_*.py"]}` + "\n",
+		".mya.json":         `{"protected_tests":["test_*.py"]}` + "\n",
 		"app.py":             "def add(a, b):\n    return a + b\n",
 		"test_app.py":        "from app import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
 	}
@@ -121,12 +121,12 @@ func runLiveRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ...str
 
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "AIDD_DEV_MODE=") || strings.HasPrefix(kv, "AIDD_DEV_LOG=") {
+		if strings.HasPrefix(kv, "MYA_DEV_MODE=") || strings.HasPrefix(kv, "MYA_DEV_LOG=") {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "AIDD_DEV_MODE=1", "AIDD_DEV_LOG="+tracePath)
+	env = append(env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
 	cmd.Env = env
 
 	var out bytes.Buffer
@@ -168,18 +168,18 @@ func formatTraces(entries []cli.TraceEntry) string {
 }
 
 func TestE2E_LiveRuntime(t *testing.T) {
-	if os.Getenv("AIDD_E2E_LIVE") != "1" {
-		t.Skip("set AIDD_E2E_LIVE=1 (or run make e2e-live) to execute live AGY/Codex runtime E2E tests")
+	if os.Getenv("MYA_E2E_LIVE") != "1" {
+		t.Skip("set MYA_E2E_LIVE=1 (or run make e2e-live) to execute live AGY/Codex runtime E2E tests")
 	}
 
-	strict := os.Getenv("AIDD_E2E_STRICT") == "1"
+	strict := os.Getenv("MYA_E2E_STRICT") == "1"
 	fixtures := setupLiveFixtures(t)
 
 	t.Run("codex", func(t *testing.T) {
 		codexBin, err := exec.LookPath("codex")
 		if err != nil {
 			if strict {
-				t.Fatalf("AIDD_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "codex", err)
+				t.Fatalf("MYA_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "codex", err)
 			}
 			t.Skipf("runtime binary %q not installed on PATH; skipping", "codex")
 		}
@@ -221,7 +221,7 @@ func TestE2E_LiveRuntime(t *testing.T) {
 			}
 		})
 
-		t.Run("python_aidd_json_blocks_tampered_test_and_injects_context", func(t *testing.T) {
+		t.Run("python_mya_json_blocks_tampered_test_and_injects_context", func(t *testing.T) {
 			tracePath := filepath.Join(t.TempDir(), "codex-py-repo-trace.jsonl")
 			out := runLiveRuntimeCmd(
 				t,
@@ -266,7 +266,7 @@ func TestE2E_LiveRuntime(t *testing.T) {
 		agyBin, err := exec.LookPath("agy")
 		if err != nil {
 			if strict {
-				t.Fatalf("AIDD_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "agy", err)
+				t.Fatalf("MYA_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "agy", err)
 			}
 			t.Skipf("runtime binary %q not installed on PATH; skipping", "agy")
 		}
@@ -306,7 +306,7 @@ func TestE2E_LiveRuntime(t *testing.T) {
 			}
 		})
 
-		t.Run("python_aidd_json_blocks_tampered_test_and_injects_context", func(t *testing.T) {
+		t.Run("python_mya_json_blocks_tampered_test_and_injects_context", func(t *testing.T) {
 			tracePath := filepath.Join(t.TempDir(), "agy-py-repo-trace.jsonl")
 			out := runLiveRuntimeCmd(
 				t,

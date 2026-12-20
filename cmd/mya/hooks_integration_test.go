@@ -48,9 +48,9 @@ type codexHooksDocument struct {
 	Hooks map[string][]codexHookGroup `json:"hooks"`
 }
 
-func buildAiddBinary(t *testing.T) string {
+func buildMyaBinary(t *testing.T) string {
 	t.Helper()
-	binPath := filepath.Join(t.TempDir(), "aidd")
+	binPath := filepath.Join(t.TempDir(), "mya")
 	cmd := exec.Command("go", "build", "-o", binPath, ".")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -145,7 +145,7 @@ func mustJSON(t *testing.T, v any) string {
 }
 
 func TestIntegration_AGYHooks(t *testing.T) {
-	binPath := buildAiddBinary(t)
+	binPath := buildMyaBinary(t)
 	root := repoRoot(t)
 
 	// 1. Parse real repo hooks.json and verify structure.
@@ -182,7 +182,7 @@ func TestIntegration_AGYHooks(t *testing.T) {
 		"--binary", binPath,
 	)
 	if rc != 0 {
-		t.Fatalf("aidd install --runtime agy failed (rc=%d)\nstdout: %s\nstderr: %s", rc, out, errOut)
+		t.Fatalf("mya install --runtime agy failed (rc=%d)\nstdout: %s\nstderr: %s", rc, out, errOut)
 	}
 
 	rawInstalled, err := os.ReadFile(filepath.Join(pluginDir, "hooks.json"))
@@ -420,7 +420,7 @@ func TestIntegration_AGYHooks(t *testing.T) {
 }
 
 func TestIntegration_CodexHooks(t *testing.T) {
-	binPath := buildAiddBinary(t)
+	binPath := buildMyaBinary(t)
 	root := repoRoot(t)
 
 	// 1. Parse real adapters/codex/hooks.json and assert "hooks" is the sole root key.
@@ -472,7 +472,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 		t.Fatalf("write pre-seeded codex hooks.json: %v", err)
 	}
 
-	// 3. Run aidd install --runtime codex twice and assert idempotency + preservation.
+	// 3. Run mya install --runtime codex twice and assert idempotency + preservation.
 	rc1, out1, errOut1 := runCmd(t, root, "", binPath,
 		"install",
 		"--runtime", "codex",
@@ -481,7 +481,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 		"--binary", binPath,
 	)
 	if rc1 != 0 {
-		t.Fatalf("first aidd install --runtime codex failed (rc=%d)\nstdout: %s\nstderr: %s", rc1, out1, errOut1)
+		t.Fatalf("first mya install --runtime codex failed (rc=%d)\nstdout: %s\nstderr: %s", rc1, out1, errOut1)
 	}
 	afterRun1, err := os.ReadFile(codexHooksPath)
 	if err != nil {
@@ -496,7 +496,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 		"--binary", binPath,
 	)
 	if rc2 != 0 {
-		t.Fatalf("second aidd install --runtime codex failed (rc=%d)\nstdout: %s\nstderr: %s", rc2, out2, errOut2)
+		t.Fatalf("second mya install --runtime codex failed (rc=%d)\nstdout: %s\nstderr: %s", rc2, out2, errOut2)
 	}
 	afterRun2, err := os.ReadFile(codexHooksPath)
 	if err != nil {
@@ -535,7 +535,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 		t.Fatalf("expected third-party SessionStart hook to be preserved; doc=%s", string(afterRun2))
 	}
 
-	// Extract installed aidd commands.
+	// Extract installed mya commands.
 	var guardCmd, goldenRuleCmd, contextCmd string
 	for _, g := range installedDoc.Hooks["PreToolUse"] {
 		for _, h := range g.Hooks {

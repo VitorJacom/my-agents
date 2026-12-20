@@ -10,14 +10,14 @@ Use somente quando o workflow confirmar que Inception e o plano do Bolt atual fo
 ## Ciclo por Bolt
 
 1. Leia o Bolt e suas aprovações do estado local. Confirme objetivo, regra de domínio, critérios, bordas, dependências, arquivos-alvo, evidência de teste e Definition of Done. Se houver alteração material, retorne a especificação ao gate humano.
-2. Crie a worktree pelo comando `aidd sandbox create <nome-curto>` na etapa autorizada. Reporte o caminho retornado; o engine só libera implementação em uma worktree Git existente, registrada e aprovada.
+2. Crie a worktree pelo comando `mya sandbox create <nome-curto>` na etapa autorizada. Reporte o caminho retornado; o engine só libera implementação em uma worktree Git existente, registrada e aprovada.
 3. Despache `implementer` em contexto novo com o contrato, a worktree e somente os arquivos-alvo necessários. O implementer faz a menor mudança que satisfaz os critérios, executa os checks permitidos e informa um identificador de contexto, resumo, arquivos alterados, evidências e bloqueios.
 4. Reporte a conclusão ao workflow com `stage`, `outcome` e `context_id`. O engine calcula e vincula o snapshot de implementação ao sandbox; omita fingerprints. Não aceite um report de QA como prova do que foi executado.
 5. Despache `quality-engineer` em contexto novo, sem histórico privado do implementer. Entregue critérios aprovados, bordas, diff/sandbox e comandos de verificação. QA verifica o comportamento a partir do contrato, relata saída e limites, e não altera implementação. A evidência reportada inclui `gate`, `verdict` e `checks` executados; omita `fingerprint`, que o engine associa ao snapshot atual. O guard define quais arquivos de teste podem ser escritos.
 6. Reporte o resultado de QA para avançar o workflow à etapa Review. Antes de reportar a conclusão do reviewer, execute o gate determinístico no sandbox ativo e vincule o resultado ao workflow:
 
    ```sh
-   aidd contract-integration-gate --workflow-id <id> --workflow-repo <caminho-absoluto-da-raiz> --repo <caminho-absoluto-da-worktree> --go-test-packages './...' --go-cover-packages './internal/...' --min-coverage 85 --json
+   mya contract-integration-gate --workflow-id <id> --workflow-repo <caminho-absoluto-da-raiz> --repo <caminho-absoluto-da-worktree> --go-test-packages './...' --go-cover-packages './internal/...' --min-coverage 85 --json
    ```
 
    Para projetos Go, use `--go-test-packages`: o gate executa `go test -race` dentro da worktree, calcula a cobertura do perfil temporário e rejeita cobertura manual. Para outras stacks, use o adapter de cobertura da stack e passe a evidência medida. O gate grava checks, cobertura, commit e fingerprint; recusa saída antiga ou simulada. Um PASS relatado por agente continua `reported_unverified` até essa execução.

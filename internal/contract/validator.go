@@ -128,7 +128,7 @@ func ExtractPillarText(section string, patterns []string) (string, bool) {
 	return fullText, true
 }
 
-// ValidateInterfaceContract validates a plan document against the AIDD Interface Contract Gate.
+// ValidateInterfaceContract validates a plan document against the MYA Interface Contract Gate.
 func ValidateInterfaceContract(content string) ValidationResult {
 	if strings.TrimSpace(content) == "" {
 		return ValidationResult{
@@ -250,9 +250,9 @@ func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func printCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: aidd validate-interface-contract [file|-]")
+	fmt.Fprintln(w, "Usage: mya validate-interface-contract [file|-]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Portão determinístico de validação estrita do Interface Contract (AIDD).")
+	fmt.Fprintln(w, "Portão determinístico de validação estrita do Interface Contract (MYA).")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Arguments:")
 	fmt.Fprintln(w, "  file        Caminho do arquivo contendo o plano (ex: implementation_plan.md). Se omitido ou '-', lê de stdin.")

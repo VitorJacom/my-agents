@@ -12,13 +12,13 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "metrics-collector",
 		Summary: "Collect and render subagent telemetry metrics from transcripts",
-		Usage:   "aidd metrics-collector --agents '<json>' [--task <id>] [--markdown] [--brain-dir <path>]",
+		Usage:   "mya metrics-collector --agents '<json>' [--task <id>] [--markdown] [--brain-dir <path>]",
 		Run:     runMetricsCollector,
 	})
 	cli.MustRegister(cli.Command{
 		Name:    "metrics",
 		Summary: "Alias for metrics-collector",
-		Usage:   "aidd metrics --agents '<json>' [--task <id>] [--markdown] [--brain-dir <path>]",
+		Usage:   "mya metrics --agents '<json>' [--task <id>] [--markdown] [--brain-dir <path>]",
 		Run:     runMetricsCollector,
 	})
 }

@@ -179,10 +179,10 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 	if err != nil || len(segments) == 0 {
 		return Result{Allowed: false, Rule: "workflow-command", Reason: "shell command is ambiguous while a workflow is active"}
 	}
-	if len(segments) == 1 && isAIDDWorkflowCommand(segments[0]) {
+	if len(segments) == 1 && isMYAWorkflowCommand(segments[0]) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
-	if len(segments) == 1 && isAIDDApprovalCommand(segments[0]) && chatApprovalEnabled(repoRoot) {
+	if len(segments) == 1 && isMYAApprovalCommand(segments[0]) && chatApprovalEnabled(repoRoot) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
 	if len(segments) == 1 && isWorkflowIntegrationGateCommand(engine, segments[0], workDir, repoRoot, active) {
@@ -213,7 +213,7 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 }
 
 func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
-	if len(args) < 3 || filepath.Base(args[0]) != "aidd" || (args[1] != "contract-integration-gate" && args[1] != "gate") || len(active) != 1 {
+	if len(args) < 3 || filepath.Base(args[0]) != "mya" || (args[1] != "contract-integration-gate" && args[1] != "gate") || len(active) != 1 {
 		return false
 	}
 	state := active[0]
@@ -349,12 +349,12 @@ func tokenizeWorkflowCommand(command string) ([][]string, error) {
 	return segments, nil
 }
 
-func isAIDDWorkflowCommand(args []string) bool {
-	if len(args) < 3 || filepath.Base(args[0]) != "aidd" || args[1] != "workflow" {
+func isMYAWorkflowCommand(args []string) bool {
+	if len(args) < 3 || filepath.Base(args[0]) != "mya" || args[1] != "workflow" {
 		return false
 	}
 	// Approval is a human action and must be executed outside the agent's
-	// intercepted tool path unless .aidd.json explicitly opts into chat mode.
+	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
 	case "start", "next", "report", "status", "list":
 		return true
@@ -363,8 +363,8 @@ func isAIDDWorkflowCommand(args []string) bool {
 	}
 }
 
-func isAIDDApprovalCommand(args []string) bool {
-	if len(args) < 2 || filepath.Base(args[0]) != "aidd" {
+func isMYAApprovalCommand(args []string) bool {
+	if len(args) < 2 || filepath.Base(args[0]) != "mya" {
 		return false
 	}
 	if args[1] == "approve" {
@@ -382,7 +382,7 @@ func chatApprovalEnabled(repoRoot string) bool {
 }
 
 func isSandboxCreationCommand(args []string) bool {
-	return len(args) >= 3 && filepath.Base(args[0]) == "aidd" && args[1] == "sandbox" && args[2] == "create"
+	return len(args) >= 3 && filepath.Base(args[0]) == "mya" && args[1] == "sandbox" && args[2] == "create"
 }
 
 func isReadOnlyWorkflowCommand(args []string) bool {
@@ -565,7 +565,7 @@ func insidePath(target, root string) bool {
 }
 
 func pipelineFeedsWorkflow(segments [][]string) bool {
-	if len(segments) < 2 || !isAIDDWorkflowCommand(segments[len(segments)-1]) {
+	if len(segments) < 2 || !isMYAWorkflowCommand(segments[len(segments)-1]) {
 		return false
 	}
 	for _, segment := range segments[:len(segments)-1] {

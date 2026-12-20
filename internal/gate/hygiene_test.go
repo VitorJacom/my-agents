@@ -429,12 +429,12 @@ func unexportedFunc() {}
 	})
 
 	t.Run("matchesAnyTarget supports exact, glob, and recursive patterns", func(t *testing.T) {
-		targets := []string{"cmd/aidd/main.go", "internal/gate/**", "internal/cli/**/*.go", "pkg/*.go"}
+		targets := []string{"cmd/mya/main.go", "internal/gate/**", "internal/cli/**/*.go", "pkg/*.go"}
 		cases := []struct {
 			path string
 			want bool
 		}{
-			{"cmd/aidd/main.go", true},
+			{"cmd/mya/main.go", true},
 			{"internal/gate/sub/deep.go", true},
 			{"internal/cli/sub/registry.go", true},
 			{"internal/cli/sub/notes.txt", false},

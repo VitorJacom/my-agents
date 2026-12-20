@@ -15,10 +15,10 @@ func TestEvidenceRejectsSymlinkDirectories(t *testing.T) {
 		setup func(t *testing.T, repo, outside string)
 	}{
 		{
-			name: ".aidd symlink",
+			name: ".mya symlink",
 			setup: func(t *testing.T, repo, outside string) {
 				t.Helper()
-				if err := os.Symlink(outside, filepath.Join(repo, ".aidd")); err != nil {
+				if err := os.Symlink(outside, filepath.Join(repo, ".mya")); err != nil {
 					t.Skipf("symlinks unavailable: %v", err)
 				}
 			},
@@ -27,10 +27,10 @@ func TestEvidenceRejectsSymlinkDirectories(t *testing.T) {
 			name: "e2e symlink",
 			setup: func(t *testing.T, repo, outside string) {
 				t.Helper()
-				if err := os.Mkdir(filepath.Join(repo, ".aidd"), 0o700); err != nil {
+				if err := os.Mkdir(filepath.Join(repo, ".mya"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Symlink(outside, filepath.Join(repo, ".aidd", "e2e")); err != nil {
+				if err := os.Symlink(outside, filepath.Join(repo, ".mya", "e2e")); err != nil {
 					t.Skipf("symlinks unavailable: %v", err)
 				}
 			},
@@ -43,8 +43,8 @@ func TestEvidenceRejectsSymlinkDirectories(t *testing.T) {
 			outside := t.TempDir()
 			test.setup(t, repo, outside)
 			// A symlink replacing an ignored directory may not match the
-			// directory-only .aidd/ ignore rule; keep it ignored like local state.
-			writeFile(t, repo, filepath.Join(".git", "info", "exclude"), ".aidd\n")
+			// directory-only .mya/ ignore rule; keep it ignored like local state.
+			writeFile(t, repo, filepath.Join(".git", "info", "exclude"), ".mya\n")
 
 			if _, err := Run(context.Background(), repo, RuntimeHooks, goodClients(), time.Now(), func() error { return nil }, func() error { return nil }); !errors.Is(err, ErrUnsafePath) {
 				t.Fatalf("Run() error = %v, want ErrUnsafePath", err)
@@ -62,7 +62,7 @@ func TestEvidenceRejectsSymlinkDirectories(t *testing.T) {
 func TestEvidenceRejectsSymlinkRecordFile(t *testing.T) {
 	repo := newEvidenceRepo(t)
 	outside := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(repo, ".aidd", "e2e"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".mya", "e2e"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(outside, "sentinel.json")

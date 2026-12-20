@@ -225,7 +225,7 @@ func TestRunCLI_HappyPathTerminalAndMarkdown(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	t.Setenv("AIDD_BRAIN_DIR", brainDir)
+	t.Setenv("MYA_BRAIN_DIR", brainDir)
 	rc = RunCLI([]string{
 		"--agents", `{"Planner":"c1"}`,
 		"--markdown",
@@ -392,7 +392,7 @@ func TestRunCLI_ErrorCases(t *testing.T) {
 }
 
 func TestRunCLI_NilWritersAndDefaultBrainDir(t *testing.T) {
-	t.Setenv("AIDD_BRAIN_DIR", "")
+	t.Setenv("MYA_BRAIN_DIR", "")
 	rc := RunCLI([]string{"--agents", `{"Planner":"nonexistent-cid"}`}, nil, nil)
 	if rc != 0 {
 		t.Fatalf("expected exit 0 with nil writers and default brain dir, got %d", rc)

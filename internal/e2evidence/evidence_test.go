@@ -231,7 +231,7 @@ func newEvidenceRepo(t *testing.T) string {
 	gitFixture(t, repo, "init", "-q")
 	gitFixture(t, repo, "config", "user.name", "Evidence Test")
 	gitFixture(t, repo, "config", "user.email", "evidence@example.invalid")
-	writeFile(t, repo, ".gitignore", ".aidd/\n")
+	writeFile(t, repo, ".gitignore", ".mya/\n")
 	writeFile(t, repo, "source.txt", "initial\n")
 	gitFixture(t, repo, "add", ".gitignore", "source.txt")
 	gitFixture(t, repo, "commit", "-m", "initial")

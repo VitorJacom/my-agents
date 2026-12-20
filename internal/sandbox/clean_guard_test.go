@@ -82,12 +82,12 @@ func TestCleanRefusesActiveWorkflowWorktreeEvenWithForce(t *testing.T) {
 	}
 
 	// Write minimal Inception artifacts and approve Inception + Bolt plan.
-	artifactDir := filepath.Join(repo, ".aidd", "workflows", state.ID, "artifacts")
+	artifactDir := filepath.Join(repo, ".mya", "workflows", state.ID, "artifacts")
 	if err := os.MkdirAll(artifactDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeArt := func(key, name, body string) workflow.Artifact {
-		rel := filepath.ToSlash(filepath.Join(".aidd", "workflows", state.ID, "artifacts", name))
+		rel := filepath.ToSlash(filepath.Join(".mya", "workflows", state.ID, "artifacts", name))
 		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(rel)), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}

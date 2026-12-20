@@ -53,8 +53,8 @@ func cleanGitPath(raw string) string {
 func agentWorkflowPath(name string) bool {
 	return under(name, "agents") || under(name, "skills") ||
 		name == "rules/AGENTS.md" || under(name, "internal/workflow") ||
-		name == "cmd/aidd/cmd_workflow.go" ||
-		name == "cmd/aidd/e2e_live_agent_workflow_test.go" ||
+		name == "cmd/mya/cmd_workflow.go" ||
+		name == "cmd/mya/e2e_live_agent_workflow_test.go" ||
 		name == "assets.go" ||
 		name == "internal/ctxloader/workflow_context.go" ||
 		name == "internal/ctxloader/workflow_context_test.go"
@@ -62,14 +62,14 @@ func agentWorkflowPath(name string) bool {
 
 func runtimeHooksPath(name string) bool {
 	if name == "hooks.json" || name == "plugin.json" || under(name, "adapters") ||
-		name == ".aidd.json" || under(name, "internal/adapter") || under(name, "internal/guard") || under(name, "internal/installer") ||
-		under(name, "internal/ctxloader") || under(name, "internal/cli") || name == "cmd/aidd/main.go" || name == "assets.go" {
+		name == ".mya.json" || under(name, "internal/adapter") || under(name, "internal/guard") || under(name, "internal/installer") ||
+		under(name, "internal/ctxloader") || under(name, "internal/cli") || name == "cmd/mya/main.go" || name == "assets.go" {
 		return true
 	}
 	switch name {
-	case "cmd/aidd/cmd_guard.go", "cmd/aidd/cmd_context.go", "cmd/aidd/cmd_install.go",
-		"cmd/aidd/e2e_live_runtime_isolated_test.go",
-		"cmd/aidd/e2e_live_runtime_test.go":
+	case "cmd/mya/cmd_guard.go", "cmd/mya/cmd_context.go", "cmd/mya/cmd_install.go",
+		"cmd/mya/e2e_live_runtime_isolated_test.go",
+		"cmd/mya/e2e_live_runtime_test.go":
 		return true
 	default:
 		return false

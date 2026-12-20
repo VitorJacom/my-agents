@@ -98,8 +98,8 @@ func TestArch_DevModeIsolation(t *testing.T) {
 			if readErr != nil {
 				return readErr
 			}
-			if strings.Contains(string(data), "AIDD_DEV_MODE") {
-				t.Errorf("%s references AIDD_DEV_MODE outside internal/cli/", slash)
+			if strings.Contains(string(data), "MYA_DEV_MODE") {
+				t.Errorf("%s references MYA_DEV_MODE outside internal/cli/", slash)
 			}
 			return nil
 		})

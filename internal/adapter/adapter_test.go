@@ -208,12 +208,12 @@ func TestAGYEncodePreToolUse(t *testing.T) {
 			{
 				name:       "hint only",
 				decision:   HookDecision{Allowed: false, Hint: "check path"},
-				wantReason: "blocked by aidd guard — check path",
+				wantReason: "blocked by mya guard — check path",
 			},
 			{
 				name:       "default reason",
 				decision:   HookDecision{Allowed: false},
-				wantReason: "blocked by aidd guard",
+				wantReason: "blocked by mya guard",
 			},
 		}
 

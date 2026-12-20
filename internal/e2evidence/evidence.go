@@ -24,7 +24,7 @@ const (
 	SchemaVersion = 1
 	RuntimeHooks  = "runtime-hooks"
 	AgentWorkflow = "agent-workflow"
-	recordPath    = ".aidd/e2e/evidence.json"
+	recordPath    = ".mya/e2e/evidence.json"
 	maxVersionLen = 120
 )
 
@@ -233,14 +233,14 @@ func currentIdentity(ctx context.Context, repoRoot string) (identity, error) {
 }
 
 func writeRecord(repoRoot string, item Record) error {
-	_, aiddDir, dir, evidenceFile, err := evidencePaths(repoRoot, true, item.Profile)
+	_, myaDir, dir, evidenceFile, err := evidencePaths(repoRoot, true, item.Profile)
 	if err != nil {
 		return err
 	}
 	if err := validateEvidenceFile(evidenceFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.Chmod(aiddDir, 0o700); err != nil {
+	if err := os.Chmod(myaDir, 0o700); err != nil {
 		return fmt.Errorf("e2e evidence: restrict local state permissions: %w", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
@@ -289,7 +289,7 @@ func writeRecord(repoRoot string, item Record) error {
 // evidencePaths checks every local-state path with Lstat before any operation
 // that could follow it. Created directories are resolved and constrained to
 // the repository root.
-func evidencePaths(repoRoot string, create bool, profile string) (root, aiddDir, e2eDir, evidenceFile string, err error) {
+func evidencePaths(repoRoot string, create bool, profile string) (root, myaDir, e2eDir, evidenceFile string, err error) {
 	filename, err := evidenceFilename(profile)
 	if err != nil {
 		return "", "", "", "", err
@@ -303,7 +303,7 @@ func evidencePaths(repoRoot string, create bool, profile string) (root, aiddDir,
 		return "", "", "", "", fmt.Errorf("e2e evidence: resolve repository path: %w", err)
 	}
 	current := root
-	for _, component := range []string{".aidd", "e2e"} {
+	for _, component := range []string{".mya", "e2e"} {
 		current = filepath.Join(current, component)
 		info, statErr := os.Lstat(current)
 		if errors.Is(statErr, fs.ErrNotExist) && create {
@@ -326,13 +326,13 @@ func evidencePaths(repoRoot string, create bool, profile string) (root, aiddDir,
 			return "", "", "", "", ErrUnsafePath
 		}
 		current = resolved
-		if component == ".aidd" {
-			aiddDir = current
+		if component == ".mya" {
+			myaDir = current
 		}
 	}
 	e2eDir = current
 	evidenceFile = filepath.Join(e2eDir, filename)
-	return root, aiddDir, e2eDir, evidenceFile, nil
+	return root, myaDir, e2eDir, evidenceFile, nil
 }
 
 func validateEvidenceFile(path string) error {
@@ -404,5 +404,5 @@ func PathForProfile(repoRoot, profile string) string {
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(repoRoot, ".aidd", "e2e", filename)
+	return filepath.Join(repoRoot, ".mya", "e2e", filename)
 }

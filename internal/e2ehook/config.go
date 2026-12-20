@@ -13,7 +13,7 @@ import (
 
 const (
 	hooksPathKey = "core.hooksPath"
-	ownerKey     = "aidd.e2eEvidenceHook"
+	ownerKey     = "mya.e2eEvidenceHook"
 	ownedValue   = "managed-v1"
 	projectHooks = ".githooks"
 )

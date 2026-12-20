@@ -60,7 +60,7 @@ func TestLoadProjectConfig(t *testing.T) {
 			t.Fatalf("expected nil error, got %v", err)
 		}
 		if found {
-			t.Fatal("expected found=false for missing .aidd.json")
+			t.Fatal("expected found=false for missing .mya.json")
 		}
 		if len(cfg.ProtectedTests) != 0 || cfg.DisableGoldenRule {
 			t.Fatalf("expected zero ProjectConfig, got %+v", cfg)
@@ -83,7 +83,7 @@ func TestLoadProjectConfig(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if !found {
-			t.Fatal("expected found=true for existing .aidd.json")
+			t.Fatal("expected found=true for existing .mya.json")
 		}
 		want := []string{"test_*.py", "*.test.ts", "src/**/*.spec.ts"}
 		if !slices.Equal(cfg.ProtectedTests, want) {
@@ -103,10 +103,10 @@ func TestLoadProjectConfig(t *testing.T) {
 
 		_, found, err := LoadProjectConfig(dir)
 		if !found {
-			t.Fatal("expected found=true when malformed .aidd.json exists")
+			t.Fatal("expected found=true when malformed .mya.json exists")
 		}
 		if err == nil {
-			t.Fatal("expected error for malformed .aidd.json")
+			t.Fatal("expected error for malformed .mya.json")
 		}
 		if !strings.Contains(err.Error(), ProjectConfigFilename) {
 			t.Fatalf("expected error to mention %s, got %q", ProjectConfigFilename, err.Error())
@@ -122,10 +122,10 @@ func TestLoadProjectConfig(t *testing.T) {
 
 		_, found, err := LoadProjectConfig(dir)
 		if found {
-			t.Fatal("expected found=false when reading .aidd.json fails")
+			t.Fatal("expected found=false when reading .mya.json fails")
 		}
 		if err == nil {
-			t.Fatal("expected error when .aidd.json is a directory")
+			t.Fatal("expected error when .mya.json is a directory")
 		}
 		if !strings.Contains(err.Error(), ProjectConfigFilename) {
 			t.Fatalf("expected error to mention %s, got %q", ProjectConfigFilename, err.Error())
@@ -151,7 +151,7 @@ func TestIsGoldenRuleBypassed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := IsGoldenRuleBypassed(func(key string) string {
-				if key != "AIDD_ALLOW_TEST_EDIT" {
+				if key != "MYA_ALLOW_TEST_EDIT" {
 					t.Fatalf("unexpected env key %q", key)
 				}
 				return tc.value
@@ -163,14 +163,14 @@ func TestIsGoldenRuleBypassed(t *testing.T) {
 	}
 
 	t.Run("nil envLookup falls back to os.Getenv", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "1")
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "1")
 		if !IsGoldenRuleBypassed(nil) {
-			t.Fatal("expected true when AIDD_ALLOW_TEST_EDIT=1")
+			t.Fatal("expected true when MYA_ALLOW_TEST_EDIT=1")
 		}
 
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "0")
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "0")
 		if IsGoldenRuleBypassed(nil) {
-			t.Fatal("expected false when AIDD_ALLOW_TEST_EDIT=0")
+			t.Fatal("expected false when MYA_ALLOW_TEST_EDIT=0")
 		}
 	})
 }
@@ -185,8 +185,8 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		return fmt.Sprintf(`{"tool_name":"Bash","tool_input":{"command":"go test ./..."},"cwd":%q}`, cwd)
 	}
 
-	t.Run("multi-stack .aidd.json blocks protected tests and allows production files", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "")
+	t.Run("multi-stack .mya.json blocks protected tests and allows production files", func(t *testing.T) {
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "")
 
 		dir := initMultiStackGitRepo(t, map[string]string{
 			ProjectConfigFilename: `{"protected_tests": ["test_*.py", "*.test.ts", "src/**/*.spec.ts"]}`,
@@ -273,8 +273,8 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit --protected overrides .aidd.json protected_tests", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "")
+	t.Run("explicit --protected overrides .mya.json protected_tests", func(t *testing.T) {
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "")
 
 		dir := initMultiStackGitRepo(t, map[string]string{
 			ProjectConfigFilename: `{"protected_tests": ["test_*.py"]}`,
@@ -314,8 +314,8 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		}
 	})
 
-	t.Run("disable_golden_rule true in .aidd.json allows tampered tests with warning", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "")
+	t.Run("disable_golden_rule true in .mya.json allows tampered tests with warning", func(t *testing.T) {
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "")
 
 		dir := initMultiStackGitRepo(t, map[string]string{
 			ProjectConfigFilename: `{"disable_golden_rule": true}`,
@@ -329,16 +329,16 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !resDiff.Allowed || !strings.Contains(resDiff.Reason, "disabled by .aidd.json") {
-			t.Fatalf("expected allowed with 'disabled by .aidd.json' reason, got %+v", resDiff)
+		if !resDiff.Allowed || !strings.Contains(resDiff.Reason, "disabled by .mya.json") {
+			t.Fatalf("expected allowed with 'disabled by .mya.json' reason, got %+v", resDiff)
 		}
 
 		resEdit, err := CheckProtectedFileEdit(ctx, dir, "sample_test.go", nil, 10*time.Second)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !resEdit.Allowed || !strings.Contains(resEdit.Reason, "disabled by .aidd.json") {
-			t.Fatalf("expected CheckProtectedFileEdit allowed with 'disabled by .aidd.json' reason, got %+v", resEdit)
+		if !resEdit.Allowed || !strings.Contains(resEdit.Reason, "disabled by .mya.json") {
+			t.Fatalf("expected CheckProtectedFileEdit allowed with 'disabled by .mya.json' reason, got %+v", resEdit)
 		}
 
 		// Runtime: agy
@@ -347,7 +347,7 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("agy: expected exit 0, got %d (stderr=%q)", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "disabled by .aidd.json") {
+		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "disabled by .mya.json") {
 			t.Fatalf("agy: expected warning on stderr, got %q", stderr.String())
 		}
 		var agyResp map[string]string
@@ -368,13 +368,13 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if stdout.Len() != 0 {
 			t.Fatalf("codex: expected empty stdout on allow, got %q", stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "disabled by .aidd.json") {
+		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "disabled by .mya.json") {
 			t.Fatalf("codex: expected warning on stderr, got %q", stderr.String())
 		}
 	})
 
-	t.Run("AIDD_ALLOW_TEST_EDIT=1 bypasses golden rule with warning", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "1")
+	t.Run("MYA_ALLOW_TEST_EDIT=1 bypasses golden rule with warning", func(t *testing.T) {
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "1")
 
 		dir := initMultiStackGitRepo(t, map[string]string{
 			"sample_test.go": "package sample\n",
@@ -387,16 +387,16 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !resDiff.Allowed || !strings.Contains(resDiff.Reason, "AIDD_ALLOW_TEST_EDIT") {
-			t.Fatalf("expected allowed with AIDD_ALLOW_TEST_EDIT reason, got %+v", resDiff)
+		if !resDiff.Allowed || !strings.Contains(resDiff.Reason, "MYA_ALLOW_TEST_EDIT") {
+			t.Fatalf("expected allowed with MYA_ALLOW_TEST_EDIT reason, got %+v", resDiff)
 		}
 
 		resEdit, err := CheckProtectedFileEdit(ctx, dir, "sample_test.go", nil, 10*time.Second)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if !resEdit.Allowed || !strings.Contains(resEdit.Reason, "AIDD_ALLOW_TEST_EDIT") {
-			t.Fatalf("expected CheckProtectedFileEdit allowed with AIDD_ALLOW_TEST_EDIT reason, got %+v", resEdit)
+		if !resEdit.Allowed || !strings.Contains(resEdit.Reason, "MYA_ALLOW_TEST_EDIT") {
+			t.Fatalf("expected CheckProtectedFileEdit allowed with MYA_ALLOW_TEST_EDIT reason, got %+v", resEdit)
 		}
 
 		// Runtime: agy
@@ -405,7 +405,7 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("agy: expected exit 0, got %d (stderr=%q)", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "AIDD_ALLOW_TEST_EDIT") {
+		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "MYA_ALLOW_TEST_EDIT") {
 			t.Fatalf("agy: expected bypass warning on stderr, got %q", stderr.String())
 		}
 		var agyResp map[string]string
@@ -426,13 +426,13 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		if stdout.Len() != 0 {
 			t.Fatalf("codex: expected empty stdout on allow, got %q", stdout.String())
 		}
-		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "AIDD_ALLOW_TEST_EDIT") {
+		if !strings.Contains(stderr.String(), "WARN [guard/golden-rule]") || !strings.Contains(stderr.String(), "MYA_ALLOW_TEST_EDIT") {
 			t.Fatalf("codex: expected bypass warning on stderr, got %q", stderr.String())
 		}
 	})
 
-	t.Run("malformed .aidd.json fails closed across direct calls and runtimes", func(t *testing.T) {
-		t.Setenv("AIDD_ALLOW_TEST_EDIT", "")
+	t.Run("malformed .mya.json fails closed across direct calls and runtimes", func(t *testing.T) {
+		t.Setenv("MYA_ALLOW_TEST_EDIT", "")
 
 		dir := initMultiStackGitRepo(t, map[string]string{
 			ProjectConfigFilename: `{invalid-json`,
@@ -440,10 +440,10 @@ func TestGoldenRule_ProjectConfigAndBypass(t *testing.T) {
 		})
 
 		if _, err := CheckGoldenRule(ctx, dir, "main", nil, 10*time.Second); err == nil {
-			t.Fatal("expected CheckGoldenRule to return error on malformed .aidd.json")
+			t.Fatal("expected CheckGoldenRule to return error on malformed .mya.json")
 		}
 		if _, err := CheckProtectedFileEdit(ctx, dir, "sample_test.go", nil, 10*time.Second); err == nil {
-			t.Fatal("expected CheckProtectedFileEdit to return error on malformed .aidd.json")
+			t.Fatal("expected CheckProtectedFileEdit to return error on malformed .mya.json")
 		}
 
 		// Runtime: agy -> {"decision":"deny"}, exit 0, stderr diagnostic

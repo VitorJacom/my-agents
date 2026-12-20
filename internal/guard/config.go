@@ -11,7 +11,7 @@ import (
 )
 
 // ProjectConfigFilename is the optional per-repository configuration file for guard policies.
-const ProjectConfigFilename = ".aidd.json"
+const ProjectConfigFilename = ".mya.json"
 
 // ProjectConfig defines repository-level overrides for guard enforcement.
 type ProjectConfig struct {
@@ -23,7 +23,7 @@ type ProjectConfig struct {
 	ApprovalMode string `json:"approval_mode,omitempty"`
 }
 
-// LoadProjectConfig reads and parses .aidd.json from repoDir if present.
+// LoadProjectConfig reads and parses .mya.json from repoDir if present.
 // When the file does not exist, it returns (ProjectConfig{}, false, nil).
 func LoadProjectConfig(repoDir string) (ProjectConfig, bool, error) {
 	cfgPath := filepath.Join(repoDir, ProjectConfigFilename)
@@ -44,19 +44,19 @@ func LoadProjectConfig(repoDir string) (ProjectConfig, bool, error) {
 	return cfg, true, nil
 }
 
-// IsGoldenRuleBypassed reports whether AIDD_ALLOW_TEST_EDIT enables an explicit
+// IsGoldenRuleBypassed reports whether MYA_ALLOW_TEST_EDIT enables an explicit
 // Golden Rule bypass ("1" or "true", case-insensitive).
 func IsGoldenRuleBypassed(envLookup func(string) string) bool {
 	if envLookup == nil {
 		envLookup = os.Getenv
 	}
-	val := strings.ToLower(strings.TrimSpace(envLookup("AIDD_ALLOW_TEST_EDIT")))
+	val := strings.ToLower(strings.TrimSpace(envLookup("MYA_ALLOW_TEST_EDIT")))
 	return val == "1" || val == "true"
 }
 
 func resolveGoldenRulePolicy(repoDir string, explicitPrefixes []string) (prefixes []string, bypassReason string, err error) {
 	if IsGoldenRuleBypassed(os.Getenv) {
-		return nil, "golden-rule bypassed via AIDD_ALLOW_TEST_EDIT", nil
+		return nil, "golden-rule bypassed via MYA_ALLOW_TEST_EDIT", nil
 	}
 
 	cfg, found, err := LoadProjectConfig(repoDir)
@@ -64,7 +64,7 @@ func resolveGoldenRulePolicy(repoDir string, explicitPrefixes []string) (prefixe
 		return nil, "", err
 	}
 	if found && cfg.DisableGoldenRule {
-		return nil, "golden-rule disabled by .aidd.json", nil
+		return nil, "golden-rule disabled by .mya.json", nil
 	}
 
 	prefixes = parseProtectedPatterns(explicitPrefixes)
@@ -78,4 +78,100 @@ func resolveGoldenRulePolicy(repoDir string, explicitPrefixes []string) (prefixe
 		return defaultPatterns, "", nil
 	}
 	return prefixes, "", nil
+}
+
+// InitOptions controls how InitProjectConfig initializes a consumer repository.
+type InitOptions struct {
+	RepoDir       string
+	ChatApproval  bool
+	Force         bool
+	SkipGitignore bool
+}
+
+// InitResult reports what InitProjectConfig created or updated.
+type InitResult struct {
+	ConfigPath       string
+	ApprovalMode     string
+	GitignoreUpdated bool
+}
+
+// InitProjectConfig creates .mya.json in opts.RepoDir (defaulting to
+// approval_mode "terminal", or "chat" when opts.ChatApproval is true) and
+// ensures .mya/ is listed in .gitignore unless opts.SkipGitignore is set.
+func InitProjectConfig(opts InitOptions) (InitResult, error) {
+	repoDir := strings.TrimSpace(opts.RepoDir)
+	if repoDir == "" {
+		repoDir = "."
+	}
+
+	cfgPath := filepath.Join(repoDir, ProjectConfigFilename)
+	if !opts.Force {
+		if _, err := os.Stat(cfgPath); err == nil {
+			return InitResult{}, fmt.Errorf("guard: %s already exists (use --force to overwrite)", ProjectConfigFilename)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return InitResult{}, fmt.Errorf("guard: failed checking %s: %w", ProjectConfigFilename, err)
+		}
+	}
+
+	mode := "terminal"
+	if opts.ChatApproval {
+		mode = "chat"
+	}
+
+	cfg := ProjectConfig{
+		ApprovalMode: mode,
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return InitResult{}, fmt.Errorf("guard: failed encoding %s: %w", ProjectConfigFilename, err)
+	}
+	raw = append(raw, '\n')
+
+	if err := os.WriteFile(cfgPath, raw, 0o644); err != nil {
+		return InitResult{}, fmt.Errorf("guard: failed writing %s: %w", ProjectConfigFilename, err)
+	}
+
+	res := InitResult{
+		ConfigPath:   cfgPath,
+		ApprovalMode: mode,
+	}
+
+	if !opts.SkipGitignore {
+		updated, err := ensureGitignoreEntry(filepath.Join(repoDir, ".gitignore"), ".mya/")
+		if err != nil {
+			return res, err
+		}
+		res.GitignoreUpdated = updated
+	}
+
+	return res, nil
+}
+
+func ensureGitignoreEntry(gitignorePath, entry string) (bool, error) {
+	raw, err := os.ReadFile(gitignorePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("guard: failed reading .gitignore: %w", err)
+	}
+
+	content := string(raw)
+	trimmedEntry := strings.TrimSuffix(entry, "/")
+	for _, line := range strings.Split(content, "\n") {
+		clean := strings.TrimSpace(line)
+		if clean == entry || clean == trimmedEntry {
+			return false, nil
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(content)
+	if len(content) > 0 && !strings.HasSuffix(content, "\n") {
+		b.WriteByte('\n')
+	}
+	b.WriteString(entry)
+	b.WriteByte('\n')
+
+	if err := os.WriteFile(gitignorePath, []byte(b.String()), 0o644); err != nil {
+		return false, fmt.Errorf("guard: failed updating .gitignore: %w", err)
+	}
+	return true, nil
 }

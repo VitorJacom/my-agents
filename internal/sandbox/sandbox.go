@@ -349,10 +349,10 @@ func (m *Manager) runGit(ctx context.Context, dir string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// RunCLI executes the `aidd sandbox` subcommand (`create`, `list`, `clean`, `integrate`).
+// RunCLI executes the `mya sandbox` subcommand (`create`, `list`, `clean`, `integrate`).
 func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: aidd sandbox <create|list|clean|integrate> [flags] [name]")
+		fmt.Fprintln(stderr, "Usage: mya sandbox <create|list|clean|integrate> [flags] [name]")
 		return 1
 	}
 

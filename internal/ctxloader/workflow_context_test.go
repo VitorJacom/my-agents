@@ -34,7 +34,7 @@ func TestCollectAndRenderIncludesCompactActiveWorkflow(t *testing.T) {
 		t.Fatalf("workflow summary = %+v", item)
 	}
 	rendered := Render(snapshot)
-	for _, want := range []string{"## Active AIDD Workflows", state.ID, "Add active workflow context", "next: initialize"} {
+	for _, want := range []string{"## Active MYA Workflows", state.ID, "Add active workflow context", "next: initialize"} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered context missing %q:\n%s", want, rendered)
 		}
@@ -43,7 +43,7 @@ func TestCollectAndRenderIncludesCompactActiveWorkflow(t *testing.T) {
 
 func TestRenderOmitsWorkflowSectionWhenNoActiveWorkflow(t *testing.T) {
 	rendered := Render(Snapshot{Branch: "main", LastCommit: "abc", GitStatus: "clean"})
-	if strings.Contains(rendered, "Active AIDD Workflows") {
+	if strings.Contains(rendered, "Active MYA Workflows") {
 		t.Fatalf("empty workflow section rendered:\n%s", rendered)
 	}
 }
@@ -58,7 +58,7 @@ func TestCollectFailsOnCorruptWorkflowInsteadOfHidingIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statePath := filepath.Join(repo, ".aidd", "workflows", state.ID, "state.json")
+	statePath := filepath.Join(repo, ".mya", "workflows", state.ID, "state.json")
 	if err := os.WriteFile(statePath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -37,7 +37,7 @@ func TestCheckPushReportsExactAgentWorkflowCommandWhenEvidenceMissing(t *testing
 }
 
 func TestAgentWorkflowScenarioFileRequiresAgentWorkflowProfile(t *testing.T) {
-	got := RequiredProfiles([]string{"cmd/aidd/e2e_live_agent_workflow_test.go"})
+	got := RequiredProfiles([]string{"cmd/mya/e2e_live_agent_workflow_test.go"})
 	if len(got) != 1 || got[0] != AgentWorkflow {
 		t.Fatalf("RequiredProfiles(e2e_live_agent_workflow_test.go) = %v, want [%s]", got, AgentWorkflow)
 	}

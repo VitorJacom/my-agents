@@ -19,7 +19,7 @@ import (
 
 func TestWorkflowWritePolicyAllowsArtifactAndDeniesSourceBeforeApproval(t *testing.T) {
 	root, engine, state := workflowFixture(t, false)
-	artifact := filepath.Join(root, ".aidd", "workflows", state.ID, "artifacts", "requirements.md")
+	artifact := filepath.Join(root, ".mya", "workflows", state.ID, "artifacts", "requirements.md")
 	if err := engine.AuthorizeWrite(artifact); err != nil {
 		t.Fatalf("artifact write should be allowed: %v", err)
 	}
@@ -30,7 +30,7 @@ func TestWorkflowWritePolicyAllowsArtifactAndDeniesSourceBeforeApproval(t *testi
 
 func TestWorkflowArtifactDirectorySymlinkCannotEscapeRepository(t *testing.T) {
 	root, engine, state := workflowFixture(t, false)
-	artifactDir := filepath.Join(root, ".aidd", "workflows", state.ID, "artifacts")
+	artifactDir := filepath.Join(root, ".mya", "workflows", state.ID, "artifacts")
 	outside := filepath.Join(t.TempDir(), "outside-artifacts")
 	if err := os.MkdirAll(outside, 0o700); err != nil {
 		t.Fatal(err)
@@ -172,15 +172,15 @@ func TestWorkflowPolicyKeepsApprovalOutsideAgentToolCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, command := range []string{
-		"aidd workflow approve " + state.ID,
-		"printf '{}' | aidd workflow approve " + state.ID,
+		"mya workflow approve " + state.ID,
+		"printf '{}' | mya workflow approve " + state.ID,
 	} {
 		result := authorizeWorkflowCommand(engine, command, root, root, active)
 		if result.Allowed {
 			t.Fatalf("agent command %q must not approve a human gate", command)
 		}
 	}
-	result := authorizeWorkflowCommand(engine, "aidd workflow status --json "+state.ID, root, root, active)
+	result := authorizeWorkflowCommand(engine, "mya workflow status --json "+state.ID, root, root, active)
 	if !result.Allowed {
 		t.Fatalf("read-only workflow status should remain available: %+v", result)
 	}
@@ -190,7 +190,7 @@ func TestWorkflowShellAllowlistRejectsCommandExecutionAndMakeTargets(t *testing.
 	unsafe := [][]string{
 		{"go", "test", "-exec=sh -c true", "./..."},
 		{"go", "build", "-toolexec=sh -c true", "./..."},
-		{"go", "build", "./cmd/aidd"},
+		{"go", "build", "./cmd/mya"},
 		{"go", "vet", "-vettool=./tool", "./..."},
 		{"make", "test"},
 		{"find", ".", "-fls", "output.txt"},
@@ -217,7 +217,7 @@ func TestWorkflowCommandParserAndToolClassification(t *testing.T) {
 			t.Errorf("ambiguous shell command %q should be rejected", command)
 		}
 	}
-	segments, err := tokenizeWorkflowCommand("printf '{}' | aidd workflow report wf-123")
+	segments, err := tokenizeWorkflowCommand("printf '{}' | mya workflow report wf-123")
 	if err != nil || !pipelineFeedsWorkflow(segments) {
 		t.Fatalf("safe report pipeline rejected: segments=%q err=%v", segments, err)
 	}
@@ -269,11 +269,11 @@ func TestWorkflowCommandAuthorizationAcrossStages(t *testing.T) {
 		command string
 		allowed bool
 	}{
-		{"aidd workflow status " + state.ID, true},
+		{"mya workflow status " + state.ID, true},
 		{"ls -la", true},
 		{"git branch", false},
 		{"go test -race -cover ./...", false}, // Not in the approved Bolt sandbox.
-		{"aidd sandbox create unexpected", false},
+		{"mya sandbox create unexpected", false},
 	} {
 		result := authorizeWorkflowCommand(engine, tc.command, root, root, states)
 		if result.Allowed != tc.allowed {
@@ -321,7 +321,7 @@ func TestWorkflowIntegrationGateCommandIsAllowedOnlyForBoundReviewStage(t *testi
 		t.Fatal(err)
 	}
 	sandbox := filepath.Join(root, ".worktrees", "bolt")
-	command := "aidd contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'go test ./...' --coverage 90 --json"
+	command := "mya contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'go test ./...' --coverage 90 --json"
 	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); !result.Allowed {
 		t.Fatalf("bound integration gate was denied: %+v", result)
 	}
@@ -329,7 +329,7 @@ func TestWorkflowIntegrationGateCommandIsAllowedOnlyForBoundReviewStage(t *testi
 	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); result.Allowed {
 		t.Fatal("simulated test exit code should not be allowed in a workflow gate")
 	}
-	command = "aidd contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'rm -rf .' --coverage 90 --json"
+	command = "mya contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'rm -rf .' --coverage 90 --json"
 	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); result.Allowed {
 		t.Fatal("arbitrary shell command should not be accepted as a workflow gate test")
 	}
@@ -343,7 +343,7 @@ func TestWorkflowPrepareSandboxCommandIsOnlyAllowedAtSandboxStage(t *testing.T) 
 	keys := []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"}
 	artifacts := make([]workflow.Artifact, 0, len(keys))
 	for _, key := range keys {
-		relative := filepath.Join(".aidd", "workflows", state.ID, "artifacts", key+".md")
+		relative := filepath.Join(".mya", "workflows", state.ID, "artifacts", key+".md")
 		contents := []byte(key + "\n")
 		absolute := filepath.Join(root, relative)
 		if err := os.MkdirAll(filepath.Dir(absolute), 0o700); err != nil {
@@ -365,7 +365,7 @@ func TestWorkflowPrepareSandboxCommandIsOnlyAllowedAtSandboxStage(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := authorizeWorkflowCommand(engine, "aidd sandbox create aidlc-bolt", root, root, states)
+	result := authorizeWorkflowCommand(engine, "mya sandbox create aidlc-bolt", root, root, states)
 	if !result.Allowed {
 		t.Fatalf("sandbox creation at prepare stage denied: %+v", result)
 	}
@@ -417,7 +417,7 @@ func workflowFixture(t *testing.T, approved bool) (string, *workflow.Engine, wor
 	keys := []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"}
 	artifacts := make([]workflow.Artifact, 0, len(keys))
 	for _, key := range keys {
-		relative := filepath.Join(".aidd", "workflows", state.ID, "artifacts", key+".md")
+		relative := filepath.Join(".mya", "workflows", state.ID, "artifacts", key+".md")
 		absolute := filepath.Join(root, relative)
 		if err := os.MkdirAll(filepath.Dir(absolute), 0o700); err != nil {
 			t.Fatal(err)

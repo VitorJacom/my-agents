@@ -12,13 +12,13 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "contract-integration-gate",
 		Summary: "Validate Join Point convergence, coverage, reconciliation loop, and persona confinement",
-		Usage:   "aidd contract-integration-gate [flags]",
+		Usage:   "mya contract-integration-gate [flags]",
 		Run:     runContractIntegrationGate,
 	})
 	cli.MustRegister(cli.Command{
 		Name:    "gate",
 		Summary: "Alias for contract-integration-gate",
-		Usage:   "aidd gate [flags]",
+		Usage:   "mya gate [flags]",
 		Run:     runContractIntegrationGate,
 	})
 }

@@ -13,7 +13,7 @@ build/
 # Sandbox / Ambiente de Testes Isolado
 /sandbox/
 .worktrees/
-.aidd/
+.mya/
 
 # Sistema Operacional e IDEs
 .DS_Store
@@ -21,7 +21,7 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Arquivos Efêmeros de Ciclo de Vida do Agente (AIDD)
+# Arquivos Efêmeros de Ciclo de Vida do Agente (MYA)
 task.md
 implementation_plan.md
 walkthrough.md

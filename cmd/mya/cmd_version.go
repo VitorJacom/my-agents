@@ -17,13 +17,13 @@ var (
 func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "version",
-		Summary: "Print the aidd CLI version and commit",
-		Usage:   "aidd version",
+		Summary: "Print the mya CLI version and commit",
+		Usage:   "mya version",
 		Run:     runVersion,
 	})
 }
 
 func runVersion(_ context.Context, _ []string, _ io.Reader, stdout, _ io.Writer) int {
-	fmt.Fprintf(stdout, "aidd %s (%s)\n", Version, Commit)
+	fmt.Fprintf(stdout, "mya %s (%s)\n", Version, Commit)
 	return 0
 }

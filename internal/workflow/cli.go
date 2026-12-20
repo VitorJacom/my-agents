@@ -27,7 +27,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: aidd workflow <start|next|report|approve|status|list> [flags] [id]")
+		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|status|list> [flags] [id]")
 		return 1
 	}
 

@@ -16,7 +16,7 @@ import (
 
 func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 || !validEvidenceAction(args[0]) {
-		fmt.Fprintln(stderr, "Usage: aidd verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [--profile runtime-hooks|agent-workflow] [--repo <dir>]")
+		fmt.Fprintln(stderr, "Usage: mya verify e2e-evidence <run|check|pre-push|hook-install|hook-remove> [--profile runtime-hooks|agent-workflow] [--repo <dir>]")
 		return 1
 	}
 	action := args[0]
@@ -57,7 +57,7 @@ func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdo
 			return cmd.Run()
 		}, func() error {
 			testName := liveE2ETestName(*profile)
-			cmd := exec.CommandContext(ctx, "go", "test", "-tags=e2e", "-v", "-timeout", "300s", "./cmd/aidd", "-run", testName)
+			cmd := exec.CommandContext(ctx, "go", "test", "-tags=e2e", "-v", "-timeout", "300s", "./cmd/mya", "-run", testName)
 			cmd.Dir = *repo
 			cmd.Env = liveE2EEnvironmentForProfile(os.Environ(), *profile)
 			cmd.Stdout = stdout
@@ -105,7 +105,7 @@ func runE2EEvidenceCLI(ctx context.Context, args []string, stdin io.Reader, stdo
 			fmt.Fprintf(stderr, "FAIL [e2e-evidence/hook-remove]: %v\n", err)
 			return 2
 		}
-		fmt.Fprintln(stdout, "PASS [e2e-evidence/hook-remove]: only the hook setting installed by aidd was removed")
+		fmt.Fprintln(stdout, "PASS [e2e-evidence/hook-remove]: only the hook setting installed by mya was removed")
 		return 0
 	}
 	return 1
@@ -124,12 +124,12 @@ func liveE2EEnvironment(environment []string) []string {
 	result := make([]string, 0, len(environment)+2)
 	for _, entry := range environment {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "AIDD_E2E_LIVE" || key == "AIDD_E2E_STRICT" {
+		if key == "MYA_E2E_LIVE" || key == "MYA_E2E_STRICT" {
 			continue
 		}
 		result = append(result, entry)
 	}
-	return append(result, "AIDD_E2E_LIVE=1", "AIDD_E2E_STRICT=1")
+	return append(result, "MYA_E2E_LIVE=1", "MYA_E2E_STRICT=1")
 }
 
 func liveE2EEnvironmentForProfile(environment []string, profile string) []string {
@@ -137,12 +137,12 @@ func liveE2EEnvironmentForProfile(environment []string, profile string) []string
 	result := make([]string, 0, len(base)+1)
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if key == "AIDD_E2E_PROFILE" {
+		if key == "MYA_E2E_PROFILE" {
 			continue
 		}
 		result = append(result, entry)
 	}
-	return append(result, "AIDD_E2E_PROFILE="+profile)
+	return append(result, "MYA_E2E_PROFILE="+profile)
 }
 
 func liveE2ETestName(profile string) string {

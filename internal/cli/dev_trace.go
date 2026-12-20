@@ -22,8 +22,8 @@ const DefaultMaxPayloadBytes = 65536
 
 const (
 	devModeFlag        = "--dev-mode"
-	devModeEnvVar      = "AIDD_DEV_MODE"
-	devLogEnvVar       = "AIDD_DEV_LOG"
+	devModeEnvVar      = "MYA_DEV_MODE"
+	devLogEnvVar       = "MYA_DEV_LOG"
 	truncatedSuffix    = "... [truncated]"
 	tracePreviewMaxLen = 200
 )
@@ -35,7 +35,7 @@ type DevTraceConfig struct {
 	MaxPayloadBytes int
 }
 
-// TraceEntry represents a single JSONL wiretap record for an aidd invocation.
+// TraceEntry represents a single JSONL wiretap record for an mya invocation.
 type TraceEntry struct {
 	Timestamp  string   `json:"timestamp"`
 	DurationMs int64    `json:"duration_ms"`
@@ -97,10 +97,10 @@ func ResolveDevTraceConfig(args []string, envLookup func(string) string) (enable
 func defaultTraceLogPath() string {
 	if wd, err := os.Getwd(); err == nil && wd != "" {
 		if repoRoot, ok := findGitRoot(wd); ok {
-			return filepath.Join(repoRoot, ".aidd", "dev-trace.jsonl")
+			return filepath.Join(repoRoot, ".mya", "dev-trace.jsonl")
 		}
 	}
-	return filepath.Join(os.TempDir(), "aidd-dev-trace.jsonl")
+	return filepath.Join(os.TempDir(), "mya-dev-trace.jsonl")
 }
 
 func findGitRoot(startDir string) (string, bool) {
@@ -291,7 +291,7 @@ func replaceSecretValue(re *regexp.Regexp, s string) string {
 	})
 }
 
-// RunTraceCLI implements the `aidd trace` subcommand for inspecting or clearing dev traces.
+// RunTraceCLI implements the `mya trace` subcommand for inspecting or clearing dev traces.
 func RunTraceCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if stdout == nil {
 		stdout = io.Discard
@@ -316,7 +316,7 @@ func RunTraceCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr i
 	}
 
 	if *tail <= 0 {
-		fmt.Fprintf(stderr, "aidd trace: --tail must be greater than 0 (got %d)\n", *tail)
+		fmt.Fprintf(stderr, "mya trace: --tail must be greater than 0 (got %d)\n", *tail)
 		return 1
 	}
 
@@ -327,7 +327,7 @@ func RunTraceCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr i
 
 	if *clear {
 		if err := os.Remove(logPath); err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(stderr, "aidd trace: failed to clear log %s: %v\n", logPath, err)
+			fmt.Fprintf(stderr, "mya trace: failed to clear log %s: %v\n", logPath, err)
 			return 1
 		}
 		fmt.Fprintf(stdout, "Cleared dev trace log: %s\n", logPath)
@@ -340,7 +340,7 @@ func RunTraceCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr i
 			fmt.Fprintf(stdout, "No dev trace entries found (%s).\n", logPath)
 			return 0
 		}
-		fmt.Fprintf(stderr, "aidd trace: failed to open log %s: %v\n", logPath, err)
+		fmt.Fprintf(stderr, "mya trace: failed to open log %s: %v\n", logPath, err)
 		return 1
 	}
 	defer f.Close()
@@ -377,7 +377,7 @@ func RunTraceCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr i
 		if len(e.Args) > 0 {
 			cmdLine = cmdLine + " " + strings.Join(e.Args, " ")
 		}
-		fmt.Fprintf(stdout, "[%s] aidd %s | exit=%d | duration=%dms | dir=%s\n",
+		fmt.Fprintf(stdout, "[%s] mya %s | exit=%d | duration=%dms | dir=%s\n",
 			e.Timestamp, cmdLine, e.ExitCode, e.DurationMs, e.WorkDir)
 		if p := formatTracePreview(e.Stdin); p != "" {
 			fmt.Fprintf(stdout, "  stdin:  %s\n", p)

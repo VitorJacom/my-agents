@@ -79,7 +79,7 @@ func TestStoreLoadsAndMigratesPersistedV1WorkflowOnDisk(t *testing.T) {
 	}
 
 	// Downgrade persisted snapshot and WAL record to schema_version 1 to simulate
-	// an existing workflow written by an older aidd binary.
+	// an existing workflow written by an older mya binary.
 	dir := filepath.Join(root, workflowDirectory, state.ID)
 	v1State := state
 	v1State.SchemaVersion = 1

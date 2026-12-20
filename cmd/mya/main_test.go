@@ -16,6 +16,7 @@ func TestCompositionRoot_RegisteredCommands(t *testing.T) {
 		"contract-integration-gate",
 		"gate",
 		"guard",
+		"init",
 		"install",
 		"metrics",
 		"metrics-collector",
@@ -81,8 +82,8 @@ func TestCompositionRoot_DispatchSmoke(t *testing.T) {
 		if rc != 0 {
 			t.Fatalf("expected exit 0 for version, got %d; stderr: %s", rc, stderr.String())
 		}
-		if !strings.HasPrefix(stdout.String(), "aidd ") {
-			t.Errorf("expected version output to start with %q, got %q", "aidd ", stdout.String())
+		if !strings.HasPrefix(stdout.String(), "mya ") {
+			t.Errorf("expected version output to start with %q, got %q", "mya ", stdout.String())
 		}
 	})
 

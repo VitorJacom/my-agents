@@ -39,7 +39,7 @@ Mudanças em `agents/`, `skills/`, `rules/AGENTS.md` e no motor/contexto de work
 
 ## Execution Wave
 
-Um Bolt sequencial: ampliar o armazenamento e o despacho por perfil; implementar o cenário live real para ambos os CLIs; ajustar a mensagem do pre-push e a documentação. Target files: `internal/e2evidence/`, `cmd/aidd/cmd_e2e_evidence.go`, `cmd/aidd/cmd_e2e_evidence_test.go`, `cmd/aidd/e2e_live_agent_workflow_test.go`, `internal/e2ehook/policy.go`, testes adjacentes, `Makefile`, `docs/testing/live-cli-plan-usage.md` e `README.md`.
+Um Bolt sequencial: ampliar o armazenamento e o despacho por perfil; implementar o cenário live real para ambos os CLIs; ajustar a mensagem do pre-push e a documentação. Target files: `internal/e2evidence/`, `cmd/mya/cmd_e2e_evidence.go`, `cmd/mya/cmd_e2e_evidence_test.go`, `cmd/mya/e2e_live_agent_workflow_test.go`, `internal/e2ehook/policy.go`, testes adjacentes, `Makefile`, `docs/testing/live-cli-plan-usage.md` e `README.md`.
 
 ## Verificação
 
@@ -47,4 +47,4 @@ Um Bolt sequencial: ampliar o armazenamento e o despacho por perfil; implementar
 - Failure modes offline: evidência de um perfil não satisfaz o outro; perfil desconhecido, stale, sujo ou arquivo de evidência inseguro falham.
 - Política: mudanças mistas requerem a união determinística dos perfis; somente docs gerais não requerem E2E live.
 - Live, somente sob solicitação explícita do desenvolvedor: Codex e AGY produzem o estado de aprovação pendente esperado usando suas CLIs e sessões existentes.
-- Gate local: `make test`, `make vet`, `aidd guard --golden-rule --base main` e `git diff --check`.
+- Gate local: `make test`, `make vet`, `mya guard --golden-rule --base main` e `git diff --check`.

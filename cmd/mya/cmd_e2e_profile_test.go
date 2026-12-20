@@ -22,8 +22,8 @@ func TestLiveE2EProfileDispatch(t *testing.T) {
 }
 
 func TestLiveE2EEnvironmentPinsProfileAndStrictMode(t *testing.T) {
-	got := liveE2EEnvironmentForProfile([]string{"PATH=/bin", "AIDD_E2E_LIVE=0", "AIDD_E2E_STRICT=0", "AIDD_E2E_PROFILE=wrong", "OTHER=value"}, e2evidence.AgentWorkflow)
-	want := []string{"PATH=/bin", "OTHER=value", "AIDD_E2E_LIVE=1", "AIDD_E2E_STRICT=1", "AIDD_E2E_PROFILE=agent-workflow"}
+	got := liveE2EEnvironmentForProfile([]string{"PATH=/bin", "MYA_E2E_LIVE=0", "MYA_E2E_STRICT=0", "MYA_E2E_PROFILE=wrong", "OTHER=value"}, e2evidence.AgentWorkflow)
+	want := []string{"PATH=/bin", "OTHER=value", "MYA_E2E_LIVE=1", "MYA_E2E_STRICT=1", "MYA_E2E_PROFILE=agent-workflow"}
 	if len(got) != len(want) {
 		t.Fatalf("liveE2EEnvironment() = %v, want %v", got, want)
 	}

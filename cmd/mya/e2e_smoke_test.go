@@ -13,9 +13,9 @@ import (
 )
 
 func TestE2E_RealRuntimeBinaries(t *testing.T) {
-	aiddBin := buildAiddBinary(t)
+	myaBin := buildMyaBinary(t)
 	root := repoRoot(t)
-	strict := os.Getenv("AIDD_E2E_STRICT") == "1"
+	strict := os.Getenv("MYA_E2E_STRICT") == "1"
 
 	for _, rt := range []string{"agy", "codex"} {
 		rt := rt
@@ -23,7 +23,7 @@ func TestE2E_RealRuntimeBinaries(t *testing.T) {
 			binPath, err := exec.LookPath(rt)
 			if err != nil {
 				if strict {
-					t.Fatalf("AIDD_E2E_STRICT=1: runtime binary %q not found on PATH: %v", rt, err)
+					t.Fatalf("MYA_E2E_STRICT=1: runtime binary %q not found on PATH: %v", rt, err)
 				}
 				t.Skipf("runtime binary %q not installed on PATH; skipping", rt)
 			}
@@ -39,7 +39,7 @@ func TestE2E_RealRuntimeBinaries(t *testing.T) {
 
 			targetDir := filepath.Join(t.TempDir(), rt)
 			installCmd := exec.Command(
-				aiddBin,
+				myaBin,
 				"install",
 				"--runtime", rt,
 				"--source", root,
@@ -52,7 +52,7 @@ func TestE2E_RealRuntimeBinaries(t *testing.T) {
 			installCmd.Stdout = &instOut
 			installCmd.Stderr = &instErr
 			if err := installCmd.Run(); err != nil {
-				t.Fatalf("aidd install --runtime %s --dry-run --json failed: %v\nstdout: %s\nstderr: %s", rt, err, instOut.String(), instErr.String())
+				t.Fatalf("mya install --runtime %s --dry-run --json failed: %v\nstdout: %s\nstderr: %s", rt, err, instOut.String(), instErr.String())
 			}
 
 			var report struct {

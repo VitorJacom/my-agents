@@ -324,9 +324,9 @@ func splitCSV(raw string) []string {
 }
 
 func printCLIUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: aidd contract-integration-gate [options]")
+	fmt.Fprintln(w, "usage: mya contract-integration-gate [options]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Portão determinístico de integração do contrato (Join Point) - AIDD")
+	fmt.Fprintln(w, "Portão determinístico de integração do contrato (Join Point) - MYA")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "options:")
 	fmt.Fprintln(w, "  -h, --help                 Mostra esta mensagem de ajuda e encerra")
@@ -393,7 +393,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&coderFiles, "coder-files", "", "Lista separada por vírgulas de arquivos tocados pelo Coder")
 	fs.StringVar(&contractPath, "contract", "", "Caminho para o contrato JSON da tarefa (target_files, replaces, allowed_naming_exceptions)")
 	fs.StringVar(&repoDir, "repo", ".", "Diretório do repositório/worktree para validação de higiene")
-	fs.StringVar(&workflowRepo, "workflow-repo", ".", "Raiz do repositório que contém o estado .aidd/workflows")
+	fs.StringVar(&workflowRepo, "workflow-repo", ".", "Raiz do repositório que contém o estado .mya/workflows")
 	fs.StringVar(&workflowID, "workflow-id", "", "Vincula o resultado ao Bolt ativo e fingerprint do workflow")
 	fs.StringVar(&baseRef, "base-ref", "", "Ref Git base para diff de higiene (ex: main ou HEAD)")
 	fs.BoolVar(&hygieneOnly, "hygiene-only", false, "Executa apenas as 4 etapas de higiene estática sem rodar a suíte de testes")

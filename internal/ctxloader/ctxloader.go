@@ -130,7 +130,7 @@ func Render(snap Snapshot) string {
 	fmt.Fprintf(&b, "- Last Commit: %s\n", snap.LastCommit)
 	fmt.Fprintf(&b, "- Working Tree: %s\n", snap.GitStatus)
 	if len(snap.ActiveWorkflows) > 0 {
-		b.WriteString("\n## Active AIDD Workflows\n")
+		b.WriteString("\n## Active MYA Workflows\n")
 		for _, item := range snap.ActiveWorkflows {
 			fmt.Fprintf(&b, "- %s (%s/%s, %s): %s — next: %s", item.ID, item.Phase, item.Stage, item.Status, item.Intent, item.NextAction)
 			if item.PendingSubject != "" {
@@ -157,7 +157,7 @@ func runGit(ctx context.Context, dir string, timeout time.Duration, args ...stri
 	return stdout.String(), nil
 }
 
-// RunCLI executes the `aidd context` subcommand for SessionStart hooks.
+// RunCLI executes the `mya context` subcommand for SessionStart hooks.
 func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("context", flag.ContinueOnError)
 	fs.SetOutput(stderr)

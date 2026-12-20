@@ -673,7 +673,7 @@ func runGit(ctx context.Context, dir string, timeout time.Duration, args ...stri
 	return stdout.String(), nil
 }
 
-// RunCLI executes the `aidd guard` subcommand.
+// RunCLI executes the `mya guard` subcommand.
 func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)

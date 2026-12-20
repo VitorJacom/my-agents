@@ -12,13 +12,13 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "validate-interface-contract",
 		Summary: "Validate the standardized Interface Contract section in plans and specs",
-		Usage:   "aidd validate-interface-contract [file|-]",
+		Usage:   "mya validate-interface-contract [file|-]",
 		Run:     runValidateInterfaceContract,
 	})
 	cli.MustRegister(cli.Command{
 		Name:    "contract",
 		Summary: "Alias for validate-interface-contract",
-		Usage:   "aidd contract [file|-]",
+		Usage:   "mya contract [file|-]",
 		Run:     runValidateInterfaceContract,
 	})
 }

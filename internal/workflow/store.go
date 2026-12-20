@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	workflowDirectory = ".aidd/workflows"
+	workflowDirectory = ".mya/workflows"
 	stateFileName     = "state.json"
 	eventsFileName    = "events.jsonl"
 	lockFileName      = ".workflow.lock"

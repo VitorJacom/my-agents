@@ -11,10 +11,10 @@ Use esta skill como entrada e interlocutor único do usuário em trabalho de eng
 
 Antes da primeira chamada ao CLI, selecione o prefixo e use-o explicitamente em cada comando desta skill, inclusive `list`, `start`, `status`, `next`, `report` e `approve`. Não dependa de alias ou função definidos em outro bloco de shell:
 
-- No checkout `my-agents`, use `./bin/aidd` se estiver disponível; caso contrário, execute `go run ./cmd/aidd` a partir da raiz do checkout.
-- Em projetos consumidores sem a fonte do harness (`go.mod` e `cmd/aidd`), use `aidd` encontrado no `PATH`.
+- No checkout `my-agents`, use `./bin/mya` se estiver disponível; caso contrário, execute `go run ./cmd/mya` a partir da raiz do checkout.
+- Em projetos consumidores sem a fonte do harness (`go.mod` e `cmd/mya`), use `mya` encontrado no `PATH`.
 
-Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em cada comando por `./bin/aidd`, `go run ./cmd/aidd` ou `aidd`, conforme o projeto. Execute os comandos a partir da raiz correspondente; use `--repo <raiz>` quando o processo não estiver nela.
+Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em cada comando por `./bin/mya`, `go run ./cmd/mya` ou `mya`, conforme o projeto. Execute os comandos a partir da raiz correspondente; use `--repo <raiz>` quando o processo não estiver nela.
 
 ## Condução
 
@@ -34,13 +34,13 @@ Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em c
    Reports são um único objeto JSON enviado por `stdin` a `{CLI} workflow report <workflow-id>`.
 
 5. Em Initialization, inspecione projeto, Git e worktrees. Em Ideation, quando solicitada, reúna evidências e compare alternativas relevantes; reporte a direção para o gate humano.
-6. Em Inception, conduza `specify-change`. Entregue requisitos, casos de borda, arquitetura proporcional, plano de teste e Bolts pequenos. Escreva os artefatos somente em `.aidd/workflows/<workflow-id>/artifacts/` e reporte-os. Nenhum código de produção é editado nesta fase.
+6. Em Inception, conduza `specify-change`. Entregue requisitos, casos de borda, arquitetura proporcional, plano de teste e Bolts pequenos. Escreva os artefatos somente em `.mya/workflows/<workflow-id>/artifacts/` e reporte-os. Nenhum código de produção é editado nesta fase.
 7. Em cada gate `ask-human`, **nunca** peça aprovação vaga ("você aprova?") nem mande o usuário caçar arquivos ou revisar diffs brutos. Apresente direto no chat um resumo autocontido e curto:
    - **O que muda e por quê** (em 2–3 frases, sem repetir o que já foi decidido no planejamento);
    - **Arquivos tocados** e **evidências já validadas** pelos gates determinísticos;
    - **Riscos ou decisões abertas** que realmente exigem julgamento humano.
 
-   Se o repositório usa `"approval_mode": "chat"` em `.aidd.json`, assim que o usuário confirmar no chat, o orquestrador registra `{CLI} approve --yes` (ou `{CLI} approve --revise`/`{CLI} approve --reject`) diretamente. No modo estrito `"terminal"`, o usuário executa `{CLI} approve --yes` no terminal dele. Nunca aprove sem confirmação explícita do usuário. Depois, confira com `{CLI} workflow status` e retome com `{CLI} workflow next`.
+   Se o repositório usa `"approval_mode": "chat"` em `.mya.json`, assim que o usuário confirmar no chat, o orquestrador registra `{CLI} approve --yes` (ou `{CLI} approve --revise`/`{CLI} approve --reject`) diretamente. No modo estrito `"terminal"`, o usuário executa `{CLI} approve --yes` no terminal dele. Nunca aprove sem confirmação explícita do usuário. Depois, confira com `{CLI} workflow status` e retome com `{CLI} workflow next`.
 8. Em Construction, aprove cada plano de Bolt antes de criar o sandbox. Prepare a worktree indicada pelo workflow, reporte seu caminho e só então despache `implementer` em um contexto novo. Despache `quality-engineer` e `reviewer` em contextos novos, independentes do implementer. O engine atual mantém um Bolt ativo por workflow: até existir uma diretiva de wave com worktrees e contratos próprios por worker, não faça fan-out de escrita de Bolts; paralelize apenas pesquisa, análise e revisão read-only. Quando waves estiverem disponíveis, só execute Bolts independentes com arquivos disjuntos em worktrees diferentes, e integre os resultados um por vez.
 9. Resuma resultados dos especialistas, compare-os com o contrato e reporte findings/evidências sem colar logs extensos no contexto principal. Resultados de agente são relatos; use os gates determinísticos disponíveis e não trate afirmações `reported_unverified` como PASS verificado.
 10. Em Operation, registre resumo local, diff e evidências, peça aprovação do resultado integrado e devolva follow-ups. Merge, PR, publicação e deploy são ações separadas que só ocorrem quando o usuário as solicitar e aprovar.
@@ -60,9 +60,9 @@ Cada tarefa delegada inclui objetivo, contexto aprovado, papel, modo de trabalho
 
 Os hooks Codex localizam a raiz do repositório a partir do diretório atual e seguem a mesma seleção do CLI descrita acima:
 
-1. Use `root/bin/aidd` quando existir e for executável.
-2. Sem esse binário, execute `go run ./cmd/aidd` a partir da raiz do checkout `my-agents`.
-3. Em projetos consumidores sem a fonte do harness, use o `aidd` global encontrado no `PATH`.
+1. Use `root/bin/mya` quando existir e for executável.
+2. Sem esse binário, execute `go run ./cmd/mya` a partir da raiz do checkout `my-agents`.
+3. Em projetos consumidores sem a fonte do harness, use o `mya` global encontrado no `PATH`.
 
 Assim, a worktree do harness usa seu próprio código, enquanto projetos consumidores sem a fonte continuam usando a instalação global.
 

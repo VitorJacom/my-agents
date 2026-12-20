@@ -8,7 +8,7 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "trace",
 		Summary: "Inspect or clear deterministic Dev Mode wiretap trace logs",
-		Usage:   "aidd trace [--tail <N>] [--blocks-only] [--clear] [--log-path <path>]",
+		Usage:   "mya trace [--tail <N>] [--blocks-only] [--clear] [--log-path <path>]",
 		Run:     cli.RunTraceCLI,
 	})
 }

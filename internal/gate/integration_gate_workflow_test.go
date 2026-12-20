@@ -98,7 +98,7 @@ func workflowGateFixture(t *testing.T, failingTest bool) (string, string, *workf
 	if _, err := engine.Report(state.ID, workflow.StageResult{Stage: workflow.StageInitialize, Outcome: workflow.ResultComplete}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	artifactDir := filepath.Join(repo, ".aidd", "workflows", state.ID, "artifacts")
+	artifactDir := filepath.Join(repo, ".mya", "workflows", state.ID, "artifacts")
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func workflowGateFixture(t *testing.T, failingTest bool) (string, string, *workf
 		if err := os.WriteFile(path, []byte(item.key+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		artifacts = append(artifacts, workflow.Artifact{Key: item.key, Path: filepath.ToSlash(filepath.Join(".aidd", "workflows", state.ID, "artifacts", item.file))})
+		artifacts = append(artifacts, workflow.Artifact{Key: item.key, Path: filepath.ToSlash(filepath.Join(".mya", "workflows", state.ID, "artifacts", item.file))})
 	}
 	bolt := workflow.Bolt{ID: "bolt-1", Goal: "bind one slice", AcceptanceCriteria: []string{"result is bound"}, EdgeCases: []string{"stale result is rejected"}, TargetFiles: []string{"main.go"}, TestEvidence: []string{"integration gate"}, DefinitionOfDone: []string{"gate passes"}}
 	if _, err := engine.Report(state.ID, workflow.StageResult{Stage: workflow.StageSpecify, Outcome: workflow.ResultComplete, Artifacts: artifacts, Bolts: []workflow.Bolt{bolt}}, time.Now()); err != nil {

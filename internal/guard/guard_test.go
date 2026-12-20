@@ -24,9 +24,9 @@ func TestCheckCommand(t *testing.T) {
 	}{
 		// Happy paths
 		{name: "safe go test", command: "go test -race -cover ./...", wantAllow: true, wantRule: "command-safety"},
-		{name: "safe project rm", command: "rm -rf ./bin/aidd", wantAllow: true, wantRule: "command-safety"},
+		{name: "safe project rm", command: "rm -rf ./bin/mya", wantAllow: true, wantRule: "command-safety"},
 		{name: "safe dist rm", command: "rm -rf dist", wantAllow: true, wantRule: "command-safety"},
-		{name: "safe tmp rm", command: "rm -rf /tmp/aidd-test", wantAllow: true, wantRule: "command-safety"},
+		{name: "safe tmp rm", command: "rm -rf /tmp/mya-test", wantAllow: true, wantRule: "command-safety"},
 		{name: "safe nested home project rm", command: "rm -rf /home/alice/project/dist", wantAllow: true, wantRule: "command-safety"},
 		{name: "safe non-recursive rm", command: "rm -f /etc/placeholder", wantAllow: true, wantRule: "command-safety"},
 		{name: "safe feature branch push", command: "git push origin refactor/v2-harness", wantAllow: true, wantRule: "command-safety"},

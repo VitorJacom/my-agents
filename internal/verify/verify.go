@@ -61,7 +61,7 @@ func Run(ctx context.Context) (Report, error) {
 	started := time.Now()
 	report := Report{Passed: true}
 
-	tmpRepo, err := os.MkdirTemp("", "aidd-verify-*")
+	tmpRepo, err := os.MkdirTemp("", "mya-verify-*")
 	if err != nil {
 		return Report{}, fmt.Errorf("verify: failed creating temp workspace: %w", err)
 	}
@@ -73,7 +73,7 @@ func Run(ctx context.Context) (Report, error) {
 
 	mgr := sandbox.NewManager(tmpRepo)
 
-	// Scenario 1: Concurrent Sandbox Isolation (aidd sandbox)
+	// Scenario 1: Concurrent Sandbox Isolation (mya sandbox)
 	s1Start := time.Now()
 	wtA, errA := mgr.Create(ctx, "task-a", "main")
 	wtB, errB := mgr.Create(ctx, "task-b", "main")
@@ -93,7 +93,7 @@ func Run(ctx context.Context) (Report, error) {
 	}
 	appendScenario(&report, 1, "Sandbox Isolation (concurrent worktrees)", s1Start, s1Passed, s1Detail)
 
-	// Scenario 2: PreToolUse Guardrail Block (aidd guard)
+	// Scenario 2: PreToolUse Guardrail Block (mya guard)
 	s2Start := time.Now()
 	hookJSON := strings.NewReader(`{"CommandLine":"git push --force origin main"}`)
 	extracted, extErr := guard.ExtractCommandFromHookJSON(hookJSON)
@@ -105,7 +105,7 @@ func Run(ctx context.Context) (Report, error) {
 			fmt.Sprintf("expected destructive command to be blocked (extErr=%v, res=%+v)", extErr, guardRes),
 		))
 
-	// Scenario 3: Invalid Contract, Golden Rule & Hygiene Debt Violation (aidd contract + aidd guard + aidd gate)
+	// Scenario 3: Invalid Contract, Golden Rule & Hygiene Debt Violation (mya contract + mya guard + mya gate)
 	s3Start := time.Now()
 	badContract := contract.ValidateInterfaceContract(invalidContractSample)
 	protectedFile := filepath.Join(wtA.Path, "internal", "demo", "demo_test.go")
@@ -135,7 +135,7 @@ func Run(ctx context.Context) (Report, error) {
 				badContract.Valid, goldenErr, hygieneFail.Passed, hygieneErr),
 		))
 
-	// Scenario 4: Compliance, Integration Gate, Real Telemetry & Cleanup (aidd contract + guard + gate + metrics + sandbox)
+	// Scenario 4: Compliance, Integration Gate, Real Telemetry & Cleanup (mya contract + guard + gate + metrics + sandbox)
 	s4Start := time.Now()
 	// Revert tampered protected test, remove orphan _v2 file, and apply valid production edit.
 	_ = os.RemoveAll(orphanDir)
@@ -273,7 +273,7 @@ func parseGoTestCoverage(output string) (float64, error) {
 }
 
 func collectVerifyTelemetry(tmpRepo string, started time.Time) (metrics.MetricsReport, string, error) {
-	brainDir := filepath.Join(tmpRepo, ".aidd-brain")
+	brainDir := filepath.Join(tmpRepo, ".mya-brain")
 	logDir := filepath.Join(brainDir, "verify-run", ".system_generated", "logs")
 	if err := os.MkdirAll(logDir, 0o755); err != nil {
 		return metrics.MetricsReport{}, "", err
@@ -308,10 +308,10 @@ func runGit(ctx context.Context, dir string, args ...string) error {
 	cmd := exec.CommandContext(tctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=AIDD Verify",
-		"GIT_AUTHOR_EMAIL=verify@aidd.local",
-		"GIT_COMMITTER_NAME=AIDD Verify",
-		"GIT_COMMITTER_EMAIL=verify@aidd.local",
+		"GIT_AUTHOR_NAME=MYA Verify",
+		"GIT_AUTHOR_EMAIL=verify@mya.local",
+		"GIT_COMMITTER_NAME=MYA Verify",
+		"GIT_COMMITTER_EMAIL=verify@mya.local",
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -321,7 +321,7 @@ func runGit(ctx context.Context, dir string, args ...string) error {
 	return nil
 }
 
-// RunCLI executes the `aidd verify` closed-loop proof command.
+// RunCLI executes the `mya verify` closed-loop proof command.
 func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -348,7 +348,7 @@ func formatReport(stdout io.Writer, report Report, asJSON bool) int {
 		return 1
 	}
 
-	fmt.Fprintln(stdout, "=== AIDD Harness Verification Loop ===")
+	fmt.Fprintln(stdout, "=== MYA Harness Verification Loop ===")
 	for _, s := range report.Scenarios {
 		tag := "PASS"
 		if !s.Passed {

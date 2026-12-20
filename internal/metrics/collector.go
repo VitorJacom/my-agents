@@ -346,7 +346,7 @@ func resolveBrainDir(flagVal string) string {
 	if strings.TrimSpace(flagVal) != "" {
 		return flagVal
 	}
-	if envVal := strings.TrimSpace(os.Getenv("AIDD_BRAIN_DIR")); envVal != "" {
+	if envVal := strings.TrimSpace(os.Getenv("MYA_BRAIN_DIR")); envVal != "" {
 		return envVal
 	}
 	home, err := os.UserHomeDir()

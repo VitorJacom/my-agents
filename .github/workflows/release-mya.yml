@@ -1,4 +1,4 @@
-name: Release aidd CLI
+name: Release mya CLI
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-aidd-${{ github.ref }}
+  group: release-mya-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -68,16 +68,16 @@ jobs:
         include:
           - goos: linux
             goarch: amd64
-            artifact: aidd-linux-amd64
+            artifact: mya-linux-amd64
           - goos: linux
             goarch: arm64
-            artifact: aidd-linux-arm64
+            artifact: mya-linux-arm64
           - goos: darwin
             goarch: amd64
-            artifact: aidd-darwin-amd64
+            artifact: mya-darwin-amd64
           - goos: darwin
             goarch: arm64
-            artifact: aidd-darwin-arm64
+            artifact: mya-darwin-arm64
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -102,7 +102,7 @@ jobs:
           echo "Building dist/${{ matrix.artifact }} (GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} VERSION=${VERSION} COMMIT=${COMMIT})..."
           CGO_ENABLED=0 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
             go build -trimpath -ldflags="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT}" \
-            -o "dist/${{ matrix.artifact }}" ./cmd/aidd
+            -o "dist/${{ matrix.artifact }}" ./cmd/mya
 
           chmod +x "dist/${{ matrix.artifact }}"
           ls -lh "dist/${{ matrix.artifact }}"
@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
 
           cd dist
-          for bin in aidd-linux-amd64 aidd-linux-arm64 aidd-darwin-amd64 aidd-darwin-arm64; do
+          for bin in mya-linux-amd64 mya-linux-arm64 mya-darwin-amd64 mya-darwin-arm64; do
             if [[ ! -f "$bin" ]]; then
               echo "::error::Expected binary artifact '$bin' is missing from dist/."
               exit 1
@@ -144,10 +144,10 @@ jobs:
           done
 
           sha256sum \
-            aidd-linux-amd64 \
-            aidd-linux-arm64 \
-            aidd-darwin-amd64 \
-            aidd-darwin-arm64 \
+            mya-linux-amd64 \
+            mya-linux-arm64 \
+            mya-darwin-amd64 \
+            mya-darwin-arm64 \
             > checksums.txt
 
           echo "Generated checksums.txt:"
@@ -173,10 +173,10 @@ jobs:
           fi
 
           ASSETS=(
-            "dist/aidd-linux-amd64"
-            "dist/aidd-linux-arm64"
-            "dist/aidd-darwin-amd64"
-            "dist/aidd-darwin-arm64"
+            "dist/mya-linux-amd64"
+            "dist/mya-linux-arm64"
+            "dist/mya-darwin-amd64"
+            "dist/mya-darwin-arm64"
             "dist/checksums.txt"
           )
 
@@ -186,7 +186,7 @@ jobs:
           else
             echo "Creating GitHub Release '${RELEASE_TAG}'..."
             gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
-              --title "aidd ${RELEASE_TAG}" \
+              --title "mya ${RELEASE_TAG}" \
               --generate-notes
           fi
 

@@ -21,8 +21,8 @@ func TestWorkflowGuardApprovalModeTerminalVsChat(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, cmd := range []string{"./bin/aidd approve --yes", "./bin/aidd workflow approve --yes"} {
-		// Default (no .aidd.json): terminal mode blocks agent approval commands.
+	for _, cmd := range []string{"./bin/mya approve --yes", "./bin/mya workflow approve --yes"} {
+		// Default (no .mya.json): terminal mode blocks agent approval commands.
 		res := checkWorkflowPreToolUse(context.Background(), adapter.PreToolUseInput{
 			ToolName: "run_command",
 			Command:  cmd,
@@ -40,17 +40,17 @@ func TestWorkflowGuardApprovalModeTerminalVsChat(t *testing.T) {
 	}
 	if res := checkWorkflowPreToolUse(context.Background(), adapter.PreToolUseInput{
 		ToolName: "run_command",
-		Command:  "./bin/aidd approve --yes",
+		Command:  "./bin/mya approve --yes",
 		CWD:      root,
 	}, 5*time.Second); res.Allowed {
-		t.Fatal("terminal mode should block aidd approve")
+		t.Fatal("terminal mode should block mya approve")
 	}
 
-	// Chat mode allows aidd approve / workflow approve while still blocking arbitrary writes.
+	// Chat mode allows mya approve / workflow approve while still blocking arbitrary writes.
 	if err := os.WriteFile(cfgPath, []byte(`{"approval_mode":"chat"}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{"./bin/aidd approve --yes", "./bin/aidd workflow approve --yes"} {
+	for _, cmd := range []string{"./bin/mya approve --yes", "./bin/mya workflow approve --yes"} {
 		res := checkWorkflowPreToolUse(context.Background(), adapter.PreToolUseInput{
 			ToolName: "run_command",
 			Command:  cmd,

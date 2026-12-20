@@ -9,7 +9,7 @@ func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "context",
 		Summary: "Load PROJECT_CONTEXT.md and live volatile git state (SessionStart hook)",
-		Usage:   "aidd context [--repo <dir>] [--json]",
+		Usage:   "mya context [--repo <dir>] [--json]",
 		Run:     ctxloader.RunCLI,
 	})
 }

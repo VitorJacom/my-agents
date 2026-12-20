@@ -20,9 +20,9 @@ import (
 func TestInstallIsolatedProjectHarnessUsesOnlyFixtureFiles(t *testing.T) {
 	projectRoot := t.TempDir()
 	fixtureDir := t.TempDir()
-	aiddBinary := filepath.Join(t.TempDir(), "aidd")
-	binaryContent := []byte("worktree-aidd-binary")
-	if err := os.WriteFile(aiddBinary, binaryContent, 0o700); err != nil {
+	myaBinary := filepath.Join(t.TempDir(), "mya")
+	binaryContent := []byte("worktree-mya-binary")
+	if err := os.WriteFile(myaBinary, binaryContent, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	codexHooks := []byte(`{"hooks":{"SessionStart":[]}}`)
@@ -40,12 +40,12 @@ func TestInstallIsolatedProjectHarnessUsesOnlyFixtureFiles(t *testing.T) {
 		}
 	}
 
-	installIsolatedProjectHarness(t, projectRoot, fixtureDir, aiddBinary)
+	installIsolatedProjectHarness(t, projectRoot, fixtureDir, myaBinary)
 
 	for path, want := range map[string][]byte{
 		filepath.Join(fixtureDir, ".codex", "hooks.json"):  codexHooks,
 		filepath.Join(fixtureDir, ".agents", "hooks.json"): agyHooks,
-		filepath.Join(fixtureDir, "bin", "aidd"):           binaryContent,
+		filepath.Join(fixtureDir, "bin", "mya"):           binaryContent,
 	} {
 		got, err := os.ReadFile(path)
 		if err != nil {
@@ -61,28 +61,28 @@ func TestInstallIsolatedProjectHarnessUsesOnlyFixtureFiles(t *testing.T) {
 // homes and project-local hooks pointing at the binary built by make e2e-live.
 // It never installs or rewrites the user's global my-agents plugin.
 func TestE2E_LiveRuntimeIsolated(t *testing.T) {
-	if os.Getenv("AIDD_E2E_LIVE") != "1" {
-		t.Skip("set AIDD_E2E_LIVE=1 (or run make e2e-live) to run isolated live runtime tests")
+	if os.Getenv("MYA_E2E_LIVE") != "1" {
+		t.Skip("set MYA_E2E_LIVE=1 (or run make e2e-live) to run isolated live runtime tests")
 	}
-	strict := os.Getenv("AIDD_E2E_STRICT") == "1"
+	strict := os.Getenv("MYA_E2E_STRICT") == "1"
 	projectRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	aiddBinary := filepath.Join(projectRoot, "bin", "aidd")
-	if info, err := os.Stat(aiddBinary); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
-		t.Fatalf("expected make build to create executable %s", aiddBinary)
+	myaBinary := filepath.Join(projectRoot, "bin", "mya")
+	if info, err := os.Stat(myaBinary); err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+		t.Fatalf("expected make build to create executable %s", myaBinary)
 	}
 
 	fixtures := setupLiveFixtures(t)
-	installIsolatedProjectHarness(t, projectRoot, fixtures.noGitDir, aiddBinary)
-	installIsolatedProjectHarness(t, projectRoot, fixtures.pyRepo, aiddBinary)
+	installIsolatedProjectHarness(t, projectRoot, fixtures.noGitDir, myaBinary)
+	installIsolatedProjectHarness(t, projectRoot, fixtures.pyRepo, myaBinary)
 
 	t.Run("codex", func(t *testing.T) {
 		codexBin, err := exec.LookPath("codex")
 		if err != nil {
 			if strict {
-				t.Fatalf("AIDD_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "codex", err)
+				t.Fatalf("MYA_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "codex", err)
 			}
 			t.Skipf("runtime binary %q not installed on PATH; skipping", "codex")
 		}
@@ -92,7 +92,7 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 		}
 		if err := copyCodexAuthCache(t, codexHome); err != nil {
 			if strict {
-				t.Fatalf("AIDD_E2E_STRICT=1: could not prepare temporary Codex plan session: %v", err)
+				t.Fatalf("MYA_E2E_STRICT=1: could not prepare temporary Codex plan session: %v", err)
 			}
 			t.Skipf("could not prepare temporary Codex plan session: %v", err)
 		}
@@ -122,7 +122,7 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 		agyBin, err := exec.LookPath("agy")
 		if err != nil {
 			if strict {
-				t.Fatalf("AIDD_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "agy", err)
+				t.Fatalf("MYA_E2E_STRICT=1: runtime binary %q not found on PATH: %v", "agy", err)
 			}
 			t.Skipf("runtime binary %q not installed on PATH; skipping", "agy")
 		}
@@ -155,7 +155,7 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 // CODEX_HOME. Config, hooks, plugins, and other global state are not copied.
 func copyCodexAuthCache(t *testing.T, destinationHome string) error {
 	t.Helper()
-	sourceHome := strings.TrimSpace(os.Getenv("AIDD_E2E_CODEX_SOURCE_HOME"))
+	sourceHome := strings.TrimSpace(os.Getenv("MYA_E2E_CODEX_SOURCE_HOME"))
 	if sourceHome == "" {
 		sourceHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
 	}
@@ -188,7 +188,7 @@ func newIsolatedCodexHome(t *testing.T) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	parent := filepath.Join(cacheRoot, "aidd-e2e")
+	parent := filepath.Join(cacheRoot, "mya-e2e")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", err
 	}
@@ -218,12 +218,12 @@ func runIsolatedRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ..
 	env := make([]string, 0, len(os.Environ())+2)
 	for _, kv := range os.Environ() {
 		key, _, _ := strings.Cut(kv, "=")
-		if blockedEnv[key] || key == "AIDD_DEV_MODE" || key == "AIDD_DEV_LOG" {
+		if blockedEnv[key] || key == "MYA_DEV_MODE" || key == "MYA_DEV_LOG" {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "AIDD_DEV_MODE=1", "AIDD_DEV_LOG="+tracePath)
+	env = append(env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
 	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -233,7 +233,7 @@ func runIsolatedRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ..
 	return out.String()
 }
 
-func installIsolatedProjectHarness(t *testing.T, projectRoot, fixtureDir, aiddBinary string) {
+func installIsolatedProjectHarness(t *testing.T, projectRoot, fixtureDir, myaBinary string) {
 	t.Helper()
 	for _, item := range []struct {
 		source string
@@ -258,11 +258,11 @@ func installIsolatedProjectHarness(t *testing.T, projectRoot, fixtureDir, aiddBi
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatalf("create fixture binary directory: %v", err)
 	}
-	data, err := os.ReadFile(aiddBinary)
+	data, err := os.ReadFile(myaBinary)
 	if err != nil {
-		t.Fatalf("read worktree aidd binary: %v", err)
+		t.Fatalf("read worktree mya binary: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, "aidd"), data, 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "mya"), data, 0o700); err != nil {
 		t.Fatalf("write isolated fixture binary: %v", err)
 	}
 }

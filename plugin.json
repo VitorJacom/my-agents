@@ -1,6 +1,6 @@
 {
   "name": "my-agents",
-  "version": "2.0.0",
+  "version": "0.1.0",
   "description": "Deterministic Go engineering harness and minimal AGY plugin surface (guard, sandbox, contract, gate, verify)",
   "author": "Vitor",
   "repository": {

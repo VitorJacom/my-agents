@@ -4,7 +4,7 @@
 
 Dar a um desenvolvedor solo um **orquestrador principal** que preserve intenção e estado, decomponha tarefas e delegue microtarefas a contextos/agentes especialistas isolados. A separação de especificação, implementação e revisão é obrigatória; paralelizar tarefas independentes é opcional. O desenvolvedor continua sendo a única autoridade sobre produto, risco e entrega; não presumimos equipe humana.
 
-O AIDD deve acompanhar a evolução atual do AI-DLC sem copiar sua implementação ou acoplar-se a um runtime. A proposta usa as cinco fases da implementação atual — **Initialization, Ideation, Inception, Construction e Operation** — agrupáveis para apresentação em três macrofases: preparar/intender, construir, operar. Tarefas simples pulam estágios desnecessários.
+O MYA deve acompanhar a evolução atual do AI-DLC sem copiar sua implementação ou acoplar-se a um runtime. A proposta usa as cinco fases da implementação atual — **Initialization, Ideation, Inception, Construction e Operation** — agrupáveis para apresentação em três macrofases: preparar/intender, construir, operar. Tarefas simples pulam estágios desnecessários.
 
 ## Pesquisa e implicações de arquitetura
 
@@ -12,7 +12,7 @@ O AIDD deve acompanhar a evolução atual do AI-DLC sem copiar sua implementaç�
 - A arquitetura atual separa um **engine determinístico** que decide o próximo estágio e mantém estado/auditoria de um **conductor/orquestrador** que executa a instrução, conversa com o usuário e despacha especialistas. A maioria dos estágios é inline; agentes separados são usados em alguns estágios, quando agregam valor.
 - A implementação oferece diferentes scopes e níveis de profundidade/teste, e um composer que estima incerteza/entropia para propor o menor fluxo útil. Isso combate excesso de processo sem perder estágios importantes.
 - Embora o AI-DLC permita execução inline ou com colaboradores, este projeto escolhe uma política mais estrita para preservar independência entre especificação, implementação, qualidade e revisão. Não exige paralelismo quando as tarefas dependem umas das outras.
-- O AIDD já separa decisões determinísticas em Go e protocolo de runtime em adapters, mas seus adapters atuais cobrem hooks, não despacho de agentes. O lifecycle engine deve continuar independente; a skill/conductor usa as capacidades nativas do runtime.
+- O MYA já separa decisões determinísticas em Go e protocolo de runtime em adapters, mas seus adapters atuais cobrem hooks, não despacho de agentes. O lifecycle engine deve continuar independente; a skill/conductor usa as capacidades nativas do runtime.
 - A tag `v1-legacy` contém papéis genéricos reaproveitáveis (`system-architect`, `planner`, `qa-engineer`, `coder`) e papéis de domínio/produto (`product-owner`, `uiux-designer`), além do `gatekeeper` e dos fluxos `plan-feature`/`issue-pipeline`.
 - A recuperação será seletiva: papéis genéricos podem ser normalizados para o núcleo; Product Owner e UI/UX ficam fora do pacote universal como extensões opt-in; a função determinística do gatekeeper pertence ao CLI. Não reativar literalmente regras legadas de GitHub Projects, diretórios `src/`/`tests/features/`, teto universal de três passos, QA+Coder sempre paralelos, criação automática de PR ou scripts que a v2 substituiu pelo CLI Go.
 
@@ -57,7 +57,7 @@ Transformar intenção em requisitos verificáveis, histórias/cenários, fronte
 
 ### 3. Construction
 
-Orquestrar implementação e testes em papéis/contextos separados e worktrees isoladas. Execução paralela ou sequencial depende das dependências e fronteiras de arquivo, mas a separação de papéis não é opcional. O gate AIDD valida evidência real. Ciclos de implementação/revisão são limitados e reportam findings restantes; não declarar pronto só porque um trabalhador disse “done”.
+Orquestrar implementação e testes em papéis/contextos separados e worktrees isoladas. Execução paralela ou sequencial depende das dependências e fronteiras de arquivo, mas a separação de papéis não é opcional. O gate MYA valida evidência real. Ciclos de implementação/revisão são limitados e reportam findings restantes; não declarar pronto só porque um trabalhador disse “done”.
 
 ### 4. Operation
 
@@ -158,7 +158,7 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 - Projetar os mesmos agentes genéricos em definições Markdown do AGY e arquivos TOML do Codex. Não instalar `product-owner` nem `uiux-designer` no núcleo; extensões de domínio são explicitamente instaladas pelo projeto.
 - A skill de AGY traduz diretivas em subagents/dynamic workflows disponíveis; a skill do Codex usa agentes/subagentes nativos. A implementação só começa quando o runtime consegue criar contextos separados e o sandbox existe. Se faltar essa capacidade, o fluxo pausa e informa a limitação; não há fallback inline para escrever código.
 - Hooks atuais continuam com guard/context. Não colocar decomposição, discussão entre agentes ou lifecycle em shells duplicados nos JSON de hooks.
-- MVP continua sem dependências Go externas; não construir protocolo de chamada LLM dentro do binário `aidd`.
+- MVP continua sem dependências Go externas; não construir protocolo de chamada LLM dentro do binário `mya`.
 
 ## Interface Contract
 
@@ -205,7 +205,7 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 - Diretivas de aprovação/recusa que identificam próximo stage real; geração de código fica bloqueada antes do `INCEPTION_APPROVED`.
 - Plano de Bolts verificáveis com cenários BDD e critérios de DDD proporcionais ao domínio.
 - Pacotes de tarefa bounded para workers e resumos curtos para o contexto principal.
-- `aidd context` com fase/stage e próxima ação do workflow, no AGY e Codex.
+- `mya context` com fase/stage e próxima ação do workflow, no AGY e Codex.
 
 ### Errors
 
@@ -226,18 +226,18 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 |---|---|---|
 | `make test` | PASS; cobertura agregada `internal/` de 85.422%, mínimo 85% | Suíte Go e cálculo automático de cobertura pelo perfil real |
 | `make vet` | PASS | Análise estática padrão do Go |
-| `go run ./cmd/aidd validate-interface-contract plans/aidlc-orchestrator-solo.md` | PASS | Contrato de interface do plano é parseável e completo |
-| `AIDD_E2E_STRICT=1 make e2e-live` (suíte anterior à isolada) | PASS em 37.55s; não valida esta worktree | Executou hooks globais e o binário do checkout `main` |
-| `go test -tags=e2e ./cmd/aidd -run '^$'` | PASS | Compila a suíte E2E isolada |
-| `go test -tags=e2e ./cmd/aidd -run '^TestInstallIsolatedProjectHarnessUsesOnlyFixtureFiles$' -count=1` | PASS | Confirma que hooks e binário são copiados somente para fixtures temporárias |
+| `go run ./cmd/mya validate-interface-contract plans/aidlc-orchestrator-solo.md` | PASS | Contrato de interface do plano é parseável e completo |
+| `MYA_E2E_STRICT=1 make e2e-live` (suíte anterior à isolada) | PASS em 37.55s; não valida esta worktree | Executou hooks globais e o binário do checkout `main` |
+| `go test -tags=e2e ./cmd/mya -run '^$'` | PASS | Compila a suíte E2E isolada |
+| `go test -tags=e2e ./cmd/mya -run '^TestInstallIsolatedProjectHarnessUsesOnlyFixtureFiles$' -count=1` | PASS | Confirma que hooks e binário são copiados somente para fixtures temporárias |
 | `make e2e-live` (suíte isolada) | PASS em 19.25s, sem API keys | Codex e AGY usaram as sessões de plano; hooks de fixture chamaram o binário desta worktree e bloquearam a alteração do teste protegido |
 
-**Limite do E2E live original:** a suíte antiga carregava hooks globais que apontavam para o binário do checkout `main`, portanto aquele PASS não validava esta worktree. `TestE2E_LiveRuntimeIsolated` corrige essa lacuna: usa `bin/aidd` da worktree copiado em fixtures descartáveis, hooks de projeto locais e traces exclusivos. Codex roda com `CODEX_HOME` temporário fora de `/tmp` contendo somente uma cópia do cache `auth.json`; AGY roda com `HOME`/`XDG` temporários e usa a sessão do plano presente no keyring do sistema. Nenhum plugin, hook ou binário global é instalado ou alterado. Variáveis de API key são removidas dos processos live. A resolução dos hooks prioriza o binário da raiz Git, inclusive quando o runtime executa o comando a partir de `.agents/`; quando o instalador recebe `--binary`, ele fixa esse caminho no hook. A suíte antiga permanece para compatibilidade manual, mas não é usada pelo target `make e2e-live`.
+**Limite do E2E live original:** a suíte antiga carregava hooks globais que apontavam para o binário do checkout `main`, portanto aquele PASS não validava esta worktree. `TestE2E_LiveRuntimeIsolated` corrige essa lacuna: usa `bin/mya` da worktree copiado em fixtures descartáveis, hooks de projeto locais e traces exclusivos. Codex roda com `CODEX_HOME` temporário fora de `/tmp` contendo somente uma cópia do cache `auth.json`; AGY roda com `HOME`/`XDG` temporários e usa a sessão do plano presente no keyring do sistema. Nenhum plugin, hook ou binário global é instalado ou alterado. Variáveis de API key são removidas dos processos live. A resolução dos hooks prioriza o binário da raiz Git, inclusive quando o runtime executa o comando a partir de `.agents/`; quando o instalador recebe `--binary`, ele fixa esse caminho no hook. A suíte antiga permanece para compatibilidade manual, mas não é usada pelo target `make e2e-live`.
 
 ### Achados de conformidade que os testes atuais não detectam
 
 - A árvore fonte ainda contém `agents/coder`, `agents/gatekeeper`, `agents/qa-engineer` e `agents/system-architect` junto dos IDs canônicos. `copyAgentFiles` copia todos os diretórios para AGY; assim, uma instalação nova continua expondo papéis que o plano removeu do núcleo. A projeção Codex ignora definições sem `subagent: true`, mas uma instalação existente pode conservar TOMLs antigos. Corrigir o filtro de instalação e testar o inventário instalado para ambos os runtimes.
-- `aidd sandbox clean` pode remover uma worktree referenciada por workflow ativo e usa remoção forçada. Antes de automatizar limpeza, preservar worktrees ativas e mudanças locais sem commit; testar recusa/retensão.
+- `mya sandbox clean` pode remover uma worktree referenciada por workflow ativo e usa remoção forçada. Antes de automatizar limpeza, preservar worktrees ativas e mudanças locais sem commit; testar recusa/retensão.
 - A store já usa event log como write-ahead log, snapshot atômico e sequência para detectar update concorrente. Ainda faltam testes explícitos de reabrir o engine entre stages e recuperar estado quando o evento foi persistido antes do snapshot.
 - Schema permanece em versão 1 e versões incompatíveis são rejeitadas; ainda não existe política de migração. Definir e testar leitura/migração antes de adicionar estado persistido de workers.
 - Retry existe para uma stage inteira, mas ainda não há identidade/tentativa de worker, cancelamento individual, timeout recuperável ou idempotência de report. A wave precisa conseguir pausar e retomar só o Bolt que falhou sem perder resultados dos demais.
@@ -274,13 +274,13 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 ### Etapa 1 — Engine e estado tipado (MVP sequencial; waves calculadas, dispatch pendente)
 
 - Modelar lifecycle state machine, scopes, stage directives, approvals e event log sem LLM/runtime calls; ligar o guard aos estados ativos para bloquear ferramentas de escrita fora do escopo autorizado.
-- Fazer `aidd workflow start|next|report|approve|status` serializar diretivas/estado como JSON e resumir no modo humano.
+- Fazer `mya workflow start|next|report|approve|status` serializar diretivas/estado como JSON e resumir no modo humano.
 - Execução paralela: validar dependências como DAG sem ciclos; formar waves topológicas estáveis com no máximo dois implementers por padrão; Bolts na mesma wave precisam ter `target_files` disjuntos. Caminhos sobrepostos ficam em waves separadas. Cada worker de escrita recebe contrato e worktree próprios. A integração é serial: integrar um resultado por vez em worktree de integração, parar em conflito, validar o diff combinado e só então seguir.
 - Proteção já adicionada antes do dispatcher: o engine serializa a atribuição de worktrees com lock compartilhado e rejeita uma worktree já atribuída a outro Bolt em workflow ativo. O guard também confere se o CWD do hook pertence ao sandbox que autorizou o alvo. Isso elimina compartilhamento acidental de checkout, mas ainda não representa reserva por worker nem habilita fan-out.
 - Próximo incremento de paralelismo: adicionar `bolt_id` obrigatório nos reports de Construction; estado persistido por worker (`pending`, `active`, `reported`, `failed`); `Directive.Tasks` com sandbox e contrato por Bolt; autorização por `(workflow_id, bolt_id, cwd, target)`; aceitar reports em qualquer ordem e avançar somente após a wave inteira terminar. QA, review, integração e aprovação humana seguem seriais na primeira versão.
 - Fronteira de runtime: AGY usa Dynamic Workflow com workspace `branch`; Codex só faz escrita paralela quando o dispatcher comprovar worktree/cwd distinto por worker. Subagentes Codex sem isolamento comprovado ficam em leitura/revisão ou Construction usa um implementer por vez. Nunca assumir isolamento apenas porque o contexto é separado.
-- Target Files: `internal/workflow/state.go`, `internal/workflow/engine.go`, `internal/workflow/waves.go`, `internal/workflow/store.go`, `internal/workflow/write_policy.go`, `internal/workflow/cli.go`, `internal/workflow/engine_test.go`, `internal/workflow/waves_test.go`, `internal/workflow/cli_test.go`, `internal/workflow/write_policy_test.go`, `cmd/aidd/cmd_workflow.go`, `internal/cli/registry.go`, `internal/guard/guard.go`, `internal/guard/workflow_guard.go`, `internal/guard/workflow_guard_test.go`, `internal/adapter/adapter.go`, `internal/adapter/agy.go`, `internal/adapter/codex.go`, `hooks.json`, `adapters/codex/hooks.json`, `README.md`, `PROJECT_CONTEXT.md`.
-- Isolamento: `aidd sandbox create aidlc-engine`.
+- Target Files: `internal/workflow/state.go`, `internal/workflow/engine.go`, `internal/workflow/waves.go`, `internal/workflow/store.go`, `internal/workflow/write_policy.go`, `internal/workflow/cli.go`, `internal/workflow/engine_test.go`, `internal/workflow/waves_test.go`, `internal/workflow/cli_test.go`, `internal/workflow/write_policy_test.go`, `cmd/mya/cmd_workflow.go`, `internal/cli/registry.go`, `internal/guard/guard.go`, `internal/guard/workflow_guard.go`, `internal/guard/workflow_guard_test.go`, `internal/adapter/adapter.go`, `internal/adapter/agy.go`, `internal/adapter/codex.go`, `hooks.json`, `adapters/codex/hooks.json`, `README.md`, `PROJECT_CONTEXT.md`.
+- Isolamento: `mya sandbox create aidlc-engine`.
 - Cenários: quick e feature; resume após restart; codegen bloqueado sem artefatos/gate/sandbox; aprovação/revisão; stage skip justificado sem quebrar isolamento de papéis; aprovação inválida após edição; estado/event log inválidos ou transição fora de ordem.
 
 ### Etapa 2 — Orquestrador, agentes e contratos portáveis (implementação parcial; validação runtime pendente)
@@ -290,21 +290,21 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 - As definições de Product Owner e UI/UX não são copiadas para o pacote universal; podem ser extraídas futuramente como extensões opt-in fora do núcleo e fora da descoberta global padrão.
 - Ajustar os papéis genéricos mantidos para contratos de microtarefas explícitos. A especificação, implementação, qualidade e revisão sempre rodam em contextos separados; sem handoffs inline.
 - Manter a definição canônica do papel e projetar os formatos de instalação de AGY e Codex sem duplicar regras de negócio.
-- Target Files: `skills/orchestrate-development/SKILL.md`, `skills/specify-change/SKILL.md`, `skills/implement-change/SKILL.md`, `skills/review-change/SKILL.md`, `skills/plan-feature/SKILL.md` (remove after migration), `skills/harness-loop/SKILL.md` (remove after migration), `skills/git-workflow/SKILL.md` (remove after consolidation), `skills/pr/SKILL.md` (remove after consolidation), `rules/AGENTS.md`, `agents/researcher/agent.md`, `agents/software-architect/agent.md`, `agents/planner/agent.md`, `agents/implementer/agent.md`, `agents/quality-engineer/agent.md`, `agents/reviewer/agent.md`, `internal/installer/installer.go`, `internal/installer/agent_projection.go`, `internal/installer/agent_projection_test.go`, `cmd/aidd/e2e_live_runtime_test.go`, `README.md`, `PROJECT_CONTEXT.md`.
-- Isolamento: `aidd sandbox create aidlc-conductor`.
-- Cenários: entrevista proativa; investigação/revisão isoladas; microtask detalhada; duas Bolts não conflitantes executadas em worktrees distintas e integradas em sequência; Bolt conflitante serializado; falha de worker cancela/pausa sua wave; Codex sem cwd isolado bloqueia escrita paralela; E2E opt-in `AIDD_E2E_LIVE_AGENTS=1` valida dispatch real sem entrar em `make test`.
+- Target Files: `skills/orchestrate-development/SKILL.md`, `skills/specify-change/SKILL.md`, `skills/implement-change/SKILL.md`, `skills/review-change/SKILL.md`, `skills/plan-feature/SKILL.md` (remove after migration), `skills/harness-loop/SKILL.md` (remove after migration), `skills/git-workflow/SKILL.md` (remove after consolidation), `skills/pr/SKILL.md` (remove after consolidation), `rules/AGENTS.md`, `agents/researcher/agent.md`, `agents/software-architect/agent.md`, `agents/planner/agent.md`, `agents/implementer/agent.md`, `agents/quality-engineer/agent.md`, `agents/reviewer/agent.md`, `internal/installer/installer.go`, `internal/installer/agent_projection.go`, `internal/installer/agent_projection_test.go`, `cmd/mya/e2e_live_runtime_test.go`, `README.md`, `PROJECT_CONTEXT.md`.
+- Isolamento: `mya sandbox create aidlc-conductor`.
+- Cenários: entrevista proativa; investigação/revisão isoladas; microtask detalhada; duas Bolts não conflitantes executadas em worktrees distintas e integradas em sequência; Bolt conflitante serializado; falha de worker cancela/pausa sua wave; Codex sem cwd isolado bloqueia escrita paralela; E2E opt-in `MYA_E2E_LIVE_AGENTS=1` valida dispatch real sem entrar em `make test`.
 
 ### Etapa 3 — Contexto, evidências e gates do loop (engine implementado; E2E runtime pendente)
 
 - Mostrar apenas sumário e próxima ação no SessionStart; linkar eventos/resultados existentes a gates de contrato, higiene e cobertura.
 - Garantir que reports de agentes não substituam evidência de execução.
 - Target Files: `internal/ctxloader/ctxloader.go`, `internal/ctxloader/workflow_context_test.go`, `internal/workflow/engine.go`, `internal/workflow/engine_test.go`, `internal/gate/integration_gate.go`, `internal/gate/integration_gate_workflow_test.go`, `README.md`, `PROJECT_CONTEXT.md`.
-- Isolamento: `aidd sandbox create aidlc-evidence`.
+- Isolamento: `mya sandbox create aidlc-evidence`.
 - Cenários: mesma retomada AGY/Codex; gate PASS/FAIL ligado a commit; resultado antigo não aprova HEAD novo; vários reports integrados.
 
 ## Limites e filtro de entrada no núcleo
 
-1. **Markdown ensina o trabalho; Go aplica restrições verificáveis.** Skills descrevem objetivo, entradas, saídas e como executar uma tarefa. Restrições que podem ser verificadas mecanicamente — arquivos protegidos, diretórios autorizados, estado de aprovação, worktree, evidência, exit status — pertencem a `aidd guard`/gates. Evitar listas extensas de proibições ou duplicar no Markdown regras já garantidas pelo Go.
+1. **Markdown ensina o trabalho; Go aplica restrições verificáveis.** Skills descrevem objetivo, entradas, saídas e como executar uma tarefa. Restrições que podem ser verificadas mecanicamente — arquivos protegidos, diretórios autorizados, estado de aprovação, worktree, evidência, exit status — pertencem a `mya guard`/gates. Evitar listas extensas de proibições ou duplicar no Markdown regras já garantidas pelo Go.
 2. **Local-first, sem acoplamento externo.** O núcleo e o binário não integram boards, issue trackers, wikis, webhooks, provedores de deploy ou APIs externas. Pesquisa na web pode ser uma ação opcional do runtime solicitada pela tarefa, nunca uma dependência para o harness funcionar.
 3. **Núcleo agnóstico de domínio.** Personas e skills de UI/UX, game development, frameworks ou operações de produto ficam em extensões opt-in por repositório. Não são empacotadas nem descobertas globalmente pelo núcleo.
 4. **Gates sem escrita.** Go e o agente que executa gate só inspecionam, validam e reportam; não alteram código, testes, imports ou configuração para obter PASS. Correções pertencem ao implementer na worktree de implementação.
@@ -314,6 +314,6 @@ O resultado do trabalhador informa conclusão, arquivos tocados, evidências/com
 
 Filtro para novas funcionalidades: se ensina prática de engenharia, entra em skill/agente genérico e conciso; se bloqueia uma falha verificável, entra no Go; se depende de serviço externo, domínio/framework específico ou burocracia de tracker, fica fora do núcleo.
 
-- Não chamar APIs proprietárias de modelo dentro de `aidd`; runtime executa agentes.
+- Não chamar APIs proprietárias de modelo dentro de `mya`; runtime executa agentes.
 - Não construir 33 stages imediatamente. Começar com um conjunto pequeno que cubra requisitos, arquitetura/contrato, implementação/teste/revisão e feedback, sem relaxar isolamento, validar em tarefas solo reais e expandir por evidência.
 - Sem boards de equipe, papéis humanos fictícios, deploy acoplado a provedor ou dependências Go externas.

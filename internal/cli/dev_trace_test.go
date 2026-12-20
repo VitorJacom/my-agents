@@ -130,11 +130,11 @@ func TestDevModeParity(t *testing.T) {
 	for _, tc := range scenarios {
 		t.Run(tc.name, func(t *testing.T) {
 			offDir := t.TempDir()
-			offLog := filepath.Join(offDir, ".aidd", "dev-trace.jsonl")
+			offLog := filepath.Join(offDir, ".mya", "dev-trace.jsonl")
 
 			runOnce := func(devMode, logPath string) runResult {
-				t.Setenv("AIDD_DEV_MODE", devMode)
-				t.Setenv("AIDD_DEV_LOG", logPath)
+				t.Setenv("MYA_DEV_MODE", devMode)
+				t.Setenv("MYA_DEV_LOG", logPath)
 				var stdout, stderr bytes.Buffer
 				code := Dispatch(context.Background(), tc.args, tc.newStdin(), &stdout, &stderr)
 				return runResult{
@@ -149,13 +149,13 @@ func TestDevModeParity(t *testing.T) {
 				t.Fatalf("devMode=0 exitCode = %d, want %d", offRes.exitCode, tc.wantExitCode)
 			}
 			if _, err := os.Stat(offLog); !os.IsNotExist(err) {
-				t.Fatalf("expected no trace file when AIDD_DEV_MODE=0, stat err=%v", err)
+				t.Fatalf("expected no trace file when MYA_DEV_MODE=0, stat err=%v", err)
 			}
 			if _, err := os.Stat(filepath.Dir(offLog)); !os.IsNotExist(err) {
-				t.Fatalf("expected no .aidd dir when AIDD_DEV_MODE=0, stat err=%v", err)
+				t.Fatalf("expected no .mya dir when MYA_DEV_MODE=0, stat err=%v", err)
 			}
 
-			onLog := filepath.Join(t.TempDir(), ".aidd", "dev-trace.jsonl")
+			onLog := filepath.Join(t.TempDir(), ".mya", "dev-trace.jsonl")
 			if tc.unwritable {
 				onLog = "/dev/null/sub/trace.jsonl"
 			}
@@ -235,7 +235,7 @@ func TestResolveDevTraceConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("AIDD_DEV_MODE env values", func(t *testing.T) {
+	t.Run("MYA_DEV_MODE env values", func(t *testing.T) {
 		cases := []struct {
 			val  string
 			want bool
@@ -250,21 +250,21 @@ func TestResolveDevTraceConfig(t *testing.T) {
 		}
 		for _, tc := range cases {
 			enabled, _, _ := ResolveDevTraceConfig([]string{"version"}, func(k string) string {
-				if k == "AIDD_DEV_MODE" {
+				if k == "MYA_DEV_MODE" {
 					return tc.val
 				}
 				return ""
 			})
 			if enabled != tc.want {
-				t.Fatalf("AIDD_DEV_MODE=%q -> enabled=%v, want %v", tc.val, enabled, tc.want)
+				t.Fatalf("MYA_DEV_MODE=%q -> enabled=%v, want %v", tc.val, enabled, tc.want)
 			}
 		}
 	})
 
-	t.Run("AIDD_DEV_LOG override vs git root vs tempdir outside git", func(t *testing.T) {
-		// Override via AIDD_DEV_LOG
+	t.Run("MYA_DEV_LOG override vs git root vs tempdir outside git", func(t *testing.T) {
+		// Override via MYA_DEV_LOG
 		_, logPath, _ := ResolveDevTraceConfig(nil, func(k string) string {
-			if k == "AIDD_DEV_LOG" {
+			if k == "MYA_DEV_LOG" {
 				return "/custom/path/trace.jsonl"
 			}
 			return ""
@@ -296,7 +296,7 @@ func TestResolveDevTraceConfig(t *testing.T) {
 			resolvedRepoDir = repoDir
 		}
 		_, gitLogPath, _ := ResolveDevTraceConfig(nil, func(string) string { return "" })
-		wantGitLog := filepath.Join(resolvedRepoDir, ".aidd", "dev-trace.jsonl")
+		wantGitLog := filepath.Join(resolvedRepoDir, ".mya", "dev-trace.jsonl")
 		if gitLogPath != wantGitLog {
 			t.Fatalf("git repo logPath = %q, want %q", gitLogPath, wantGitLog)
 		}
@@ -306,11 +306,11 @@ func TestResolveDevTraceConfig(t *testing.T) {
 		if err := os.Chdir(nonGitDir); err != nil {
 			t.Fatalf("Chdir nonGitDir: %v", err)
 		}
-		t.Setenv("AIDD_DEV_MODE", "")
-		t.Setenv("AIDD_DEV_LOG", "")
+		t.Setenv("MYA_DEV_MODE", "")
+		t.Setenv("MYA_DEV_LOG", "")
 		// Also test nil envLookup fallback to os.Getenv
 		_, tmpLogPath, _ := ResolveDevTraceConfig(nil, nil)
-		wantTmpLog := filepath.Join(os.TempDir(), "aidd-dev-trace.jsonl")
+		wantTmpLog := filepath.Join(os.TempDir(), "mya-dev-trace.jsonl")
 		if tmpLogPath != wantTmpLog {
 			t.Fatalf("outside git logPath = %q, want %q", tmpLogPath, wantTmpLog)
 		}
@@ -744,7 +744,7 @@ func TestRunTraceCLI(t *testing.T) {
 		if strings.Contains(out, "cmd1") || strings.Contains(out, "cmd2") || strings.Contains(out, "cmd3") {
 			t.Fatalf("expected only last 2 entries, got:\n%s", out)
 		}
-		if !strings.Contains(out, "aidd cmd4 --verbose") || !strings.Contains(out, "aidd cmd5") {
+		if !strings.Contains(out, "mya cmd4 --verbose") || !strings.Contains(out, "mya cmd5") {
 			t.Fatalf("missing expected tail entries in:\n%s", out)
 		}
 		if !strings.Contains(out, `line1\nline2`) || !strings.Contains(out, `err1\nerr2`) || !strings.Contains(out, "...") {
@@ -853,7 +853,7 @@ func TestRunTraceCLI(t *testing.T) {
 
 		// Env fallback when --log-path is omitted
 		envLog := filepath.Join(t.TempDir(), "env-trace.jsonl")
-		t.Setenv("AIDD_DEV_LOG", envLog)
+		t.Setenv("MYA_DEV_LOG", envLog)
 		stdout.Reset()
 		stderr.Reset()
 		if code := RunTraceCLI(context.Background(), nil, nil, &stdout, &stderr); code != 0 {
@@ -864,7 +864,7 @@ func TestRunTraceCLI(t *testing.T) {
 		}
 	})
 
-	t.Run("dispatch trace with AIDD_DEV_MODE=1 does not self-trace", func(t *testing.T) {
+	t.Run("dispatch trace with MYA_DEV_MODE=1 does not self-trace", func(t *testing.T) {
 		ResetRegistryForTest()
 		t.Cleanup(ResetRegistryForTest)
 
@@ -878,8 +878,8 @@ func TestRunTraceCLI(t *testing.T) {
 		})
 
 		logPath := filepath.Join(t.TempDir(), "no-self-trace.jsonl")
-		t.Setenv("AIDD_DEV_MODE", "1")
-		t.Setenv("AIDD_DEV_LOG", logPath)
+		t.Setenv("MYA_DEV_MODE", "1")
+		t.Setenv("MYA_DEV_LOG", logPath)
 
 		var stdout, stderr bytes.Buffer
 		if code := Dispatch(context.Background(), []string{"ping"}, nil, &stdout, &stderr); code != 0 {
@@ -896,7 +896,7 @@ func TestRunTraceCLI(t *testing.T) {
 		if code := Dispatch(context.Background(), []string{"trace"}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("Dispatch(trace) = %d, want 0 (stderr=%q)", code, stderr.String())
 		}
-		if !strings.Contains(stdout.String(), "aidd ping") {
+		if !strings.Contains(stdout.String(), "mya ping") {
 			t.Fatalf("expected trace output to show ping, got %q", stdout.String())
 		}
 

@@ -27,7 +27,7 @@ var (
 	}
 
 	cliSurfaceRe = regexp.MustCompile(`\b(?:MustRegister|cli\.Register|(?:fs|flag)\.(?:String|Bool|Int|Int64|Uint|Uint64|Float64|Duration|Var|Func)(?:Var)?)\s*\(`)
-	envSurfaceRe = regexp.MustCompile(`\bAIDD_[A-Z0-9_]+\b|\bos\.(?:Getenv|LookupEnv)\s*\(`)
+	envSurfaceRe = regexp.MustCompile(`\bMYA_[A-Z0-9_]+\b|\bos\.(?:Getenv|LookupEnv)\s*\(`)
 )
 
 // detectStructuralSurfaceChanges returns sorted unique paths of added or deleted non-test files

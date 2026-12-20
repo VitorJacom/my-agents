@@ -15,7 +15,7 @@ func TestE2EEvidenceCLI(t *testing.T) {
 	runEvidenceGit(t, repo, "init", "-q")
 	runEvidenceGit(t, repo, "config", "user.name", "CLI Test")
 	runEvidenceGit(t, repo, "config", "user.email", "cli@example.invalid")
-	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".aidd/\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte(".mya/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "source.txt"), []byte("source\n"), 0o600); err != nil {
@@ -50,8 +50,8 @@ func TestE2EEvidenceCLI(t *testing.T) {
 }
 
 func TestLiveE2EEnvironmentForcesStrictMode(t *testing.T) {
-	got := liveE2EEnvironment([]string{"PATH=/bin", "AIDD_E2E_LIVE=0", "AIDD_E2E_STRICT=0", "OTHER=value"})
-	want := []string{"PATH=/bin", "OTHER=value", "AIDD_E2E_LIVE=1", "AIDD_E2E_STRICT=1"}
+	got := liveE2EEnvironment([]string{"PATH=/bin", "MYA_E2E_LIVE=0", "MYA_E2E_STRICT=0", "OTHER=value"})
+	want := []string{"PATH=/bin", "OTHER=value", "MYA_E2E_LIVE=1", "MYA_E2E_STRICT=1"}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("liveE2EEnvironment() = %v, want %v", got, want)
 	}

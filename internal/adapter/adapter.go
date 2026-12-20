@@ -113,9 +113,9 @@ func formatDenyReason(decision HookDecision) string {
 	case reason != "":
 		return reason
 	case hint != "":
-		return "blocked by aidd guard — " + hint
+		return "blocked by mya guard — " + hint
 	default:
-		return "blocked by aidd guard"
+		return "blocked by mya guard"
 	}
 }
 

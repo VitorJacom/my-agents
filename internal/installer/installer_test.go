@@ -21,7 +21,7 @@ const sampleAGYHooks = `{
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard; fi'"
+            "command": "sh -c 'if [ -x ./bin/mya ]; then exec ./bin/mya guard; fi'"
           }
         ]
       }
@@ -32,7 +32,7 @@ const sampleAGYHooks = `{
     "SessionStart": [
       {
         "type": "command",
-        "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context; fi'"
+        "command": "sh -c 'if [ -x ./bin/mya ]; then exec ./bin/mya context; fi'"
       }
     ]
   }
@@ -46,7 +46,7 @@ const sampleCodexHooks = `{
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd context --runtime codex; fi'"
+            "command": "sh -c 'if [ -x ./bin/mya ]; then exec ./bin/mya context --runtime codex; fi'"
           }
         ]
       }
@@ -57,11 +57,11 @@ const sampleCodexHooks = `{
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --runtime codex; fi'"
+            "command": "sh -c 'if [ -x ./bin/mya ]; then exec ./bin/mya guard --runtime codex; fi'"
           },
           {
             "type": "command",
-            "command": "sh -c 'if [ -x ./bin/aidd ]; then exec ./bin/aidd guard --golden-rule --runtime codex; fi'"
+            "command": "sh -c 'if [ -x ./bin/mya ]; then exec ./bin/mya guard --golden-rule --runtime codex; fi'"
           }
         ]
       }
@@ -112,7 +112,7 @@ func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 		Runtime:    "AGY",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/usr/local/bin/aidd",
+		BinaryPath: "/usr/local/bin/mya",
 	})
 	if err != nil {
 		t.Fatalf("Install(agy) failed: %v", err)
@@ -136,10 +136,10 @@ func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 	}
 
 	hooks1 := readFileString(t, filepath.Join(dst, "hooks.json"))
-	if strings.Contains(hooks1, "./bin/aidd") {
-		t.Errorf("expected ./bin/aidd to be replaced with custom binary path, got:\n%s", hooks1)
+	if strings.Contains(hooks1, "./bin/mya") {
+		t.Errorf("expected ./bin/mya to be replaced with custom binary path, got:\n%s", hooks1)
 	}
-	if !strings.Contains(hooks1, "/usr/local/bin/aidd guard") {
+	if !strings.Contains(hooks1, "/usr/local/bin/mya guard") {
 		t.Errorf("expected custom binary path in guard command, got:\n%s", hooks1)
 	}
 	if got := readFileString(t, filepath.Join(dst, "plugin.json")); !strings.Contains(got, `"my-agents"`) {
@@ -157,7 +157,7 @@ func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 		Runtime:    "agy",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/usr/local/bin/aidd",
+		BinaryPath: "/usr/local/bin/mya",
 	})
 	if err != nil {
 		t.Fatalf("second Install(agy) failed: %v", err)
@@ -220,7 +220,7 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 		Runtime:    "Codex",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/opt/aidd/bin/aidd",
+		BinaryPath: "/opt/mya/bin/mya",
 	})
 	if err != nil {
 		t.Fatalf("Install(codex) failed: %v", err)
@@ -243,19 +243,19 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 	}
 
 	hooks1 := readFileString(t, filepath.Join(dst, "hooks.json"))
-	if strings.Contains(hooks1, "./bin/aidd") {
-		t.Errorf("expected ./bin/aidd to be replaced, got:\n%s", hooks1)
+	if strings.Contains(hooks1, "./bin/mya") {
+		t.Errorf("expected ./bin/mya to be replaced, got:\n%s", hooks1)
 	}
-	if !strings.Contains(hooks1, "/opt/aidd/bin/aidd guard --runtime codex") {
+	if !strings.Contains(hooks1, "/opt/mya/bin/mya guard --runtime codex") {
 		t.Errorf("expected custom binary in codex hooks, got:\n%s", hooks1)
 	}
 
-	// Re-run must be 100% idempotent with zero duplicate aidd entries.
+	// Re-run must be 100% idempotent with zero duplicate mya entries.
 	report2, err := Install(InstallOptions{
 		Runtime:    "codex",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/opt/aidd/bin/aidd",
+		BinaryPath: "/opt/mya/bin/mya",
 	})
 	if err != nil {
 		t.Fatalf("second Install(codex) failed: %v", err)
@@ -268,7 +268,7 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 		t.Errorf("codex install not idempotent:\nfirst:\n%s\nsecond:\n%s", hooks1, hooks2)
 	}
 	if count := strings.Count(hooks2, "--runtime codex"); count != 3 {
-		t.Errorf("expected exactly 3 aidd --runtime codex handlers, got %d:\n%s", count, hooks2)
+		t.Errorf("expected exactly 3 mya --runtime codex handlers, got %d:\n%s", count, hooks2)
 	}
 }
 
@@ -309,7 +309,7 @@ func TestInstall_Codex_PreservesThirdPartyHooksAndIdempotent(t *testing.T) {
       },
       {
         "hooks": [
-          {"type": "command", "command": "aidd context --runtime codex --stale"}
+          {"type": "command", "command": "mya context --runtime codex --stale"}
         ]
       }
     ],
@@ -318,7 +318,7 @@ func TestInstall_Codex_PreservesThirdPartyHooksAndIdempotent(t *testing.T) {
         "matcher": "Bash",
         "hooks": [
           {"type": "command", "command": "custom-bash-audit"},
-          {"type": "command", "command": "aidd guard --runtime codex --stale"}
+          {"type": "command", "command": "mya guard --runtime codex --stale"}
         ]
       }
     ]
@@ -348,16 +348,16 @@ func TestInstall_Codex_PreservesThirdPartyHooksAndIdempotent(t *testing.T) {
 		"third-party-session-init",
 		"direct-custom-session-hook",
 		"custom-bash-audit",
-		"aidd context --runtime codex",
-		"aidd guard --runtime codex",
-		"aidd guard --golden-rule --runtime codex",
+		"mya context --runtime codex",
+		"mya guard --runtime codex",
+		"mya guard --golden-rule --runtime codex",
 	} {
 		if !strings.Contains(hooks1, mustContain) {
 			t.Errorf("merged codex hooks missing %q:\n%s", mustContain, hooks1)
 		}
 	}
 	if strings.Contains(hooks1, "--stale") {
-		t.Errorf("expected stale aidd handlers to be removed:\n%s", hooks1)
+		t.Errorf("expected stale mya handlers to be removed:\n%s", hooks1)
 	}
 
 	// Second install must produce byte-for-byte identical hooks.json and same preserved fields.
@@ -377,7 +377,7 @@ func TestInstall_Codex_PreservesThirdPartyHooksAndIdempotent(t *testing.T) {
 		t.Errorf("codex merge install not idempotent:\nfirst:\n%s\nsecond:\n%s", hooks1, hooks2)
 	}
 	if count := strings.Count(hooks2, "--runtime codex"); count != 3 {
-		t.Errorf("expected exactly 3 aidd --runtime codex handlers, got %d:\n%s", count, hooks2)
+		t.Errorf("expected exactly 3 mya --runtime codex handlers, got %d:\n%s", count, hooks2)
 	}
 	if got := readFileString(t, filepath.Join(dst, "config.toml")); got != "model = \"o3\"\n" {
 		t.Errorf("unrelated target file modified: %q", got)
@@ -598,7 +598,7 @@ func TestRunCLI(t *testing.T) {
 	t.Run("happy_json", func(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "codex-out")
 		var stdout, stderr bytes.Buffer
-		rc := RunCLI(ctx, []string{"--runtime", "codex", "--source", src, "--target", dst, "--binary", "/bin/aidd", "--json"}, strings.NewReader(""), &stdout, &stderr)
+		rc := RunCLI(ctx, []string{"--runtime", "codex", "--source", src, "--target", dst, "--binary", "/bin/mya", "--json"}, strings.NewReader(""), &stdout, &stderr)
 		if rc != 0 {
 			t.Fatalf("expected exit 0, got %d; stderr: %s", rc, stderr.String())
 		}

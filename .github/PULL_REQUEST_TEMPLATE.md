@@ -18,6 +18,6 @@
 - Skip or not-required reason: <!-- explain why; use "none" when applicable -->
 
 `CLI Version and Install Smoke` in GitHub Actions checks CLI availability and
-`aidd install --dry-run`; it does not authenticate to a model or validate live
+`mya install --dry-run`; it does not authenticate to a model or validate live
 agent behavior. See [the testing guide](../docs/testing/live-cli-plan-usage.md)
 for the distinction and local E2E profiles.
