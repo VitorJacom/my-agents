@@ -345,7 +345,7 @@ func isManagedCodexHandler(handler map[string]any) bool {
 	if !ok {
 		return false
 	}
-	return strings.Contains(cmd, "mya ") && strings.Contains(cmd, "--runtime codex")
+	return (strings.Contains(cmd, "mya ") || strings.Contains(cmd, "aidd ")) && strings.Contains(cmd, "--runtime codex")
 }
 
 // replaceBinaryPath recursively pins the local project-binary branches to binaryPath.
@@ -578,9 +578,14 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 				report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
 			}
 			if report.Runtime == "agy" {
-				runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
-				if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, *dryRun); linkErr == nil && linked {
-					report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
+				_, canonicalStatErr := os.Stat(canonicalPath)
+				if *dryRun || canonicalStatErr == nil {
+					runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
+					if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, *dryRun); linkErr != nil {
+						fmt.Fprintf(stderr, "WARN [install]: runtime binary symlink skipped: %v\n", linkErr)
+					} else if linked {
+						report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
+					}
 				}
 			}
 		}
