@@ -51,16 +51,19 @@ type InstallOptions struct {
 	SourceDir  string // repository root containing canonical assets (takes precedence over SourceFS)
 	SourceFS   fs.FS  // optional filesystem containing canonical assets (used when SourceDir is empty)
 	TargetDir  string // destination root (e.g. ~/.gemini/config/plugins/my-agents or ~/.codex)
-	BinaryPath string // optional explicit path to aidd binary
+	BinaryPath string // optional explicit path to mya binary
 	DryRun     bool
 }
 
 // InstallReport summarizes files updated and unmanaged fields preserved during installation.
 type InstallReport struct {
-	Runtime         string   `json:"runtime"`
-	TargetDir       string   `json:"target_dir"`
-	UpdatedFiles    []string `json:"updated_files"`
-	PreservedFields []string `json:"preserved_fields,omitempty"`
+	Runtime           string   `json:"runtime"`
+	TargetDir         string   `json:"target_dir"`
+	CanonicalBinary   string   `json:"canonical_binary,omitempty"`
+	UpdatedFiles      []string `json:"updated_files"`
+	PreservedFields   []string `json:"preserved_fields,omitempty"`
+	DuplicateBinaries []string `json:"duplicate_binaries,omitempty"`
+	RemovedDuplicates []string `json:"removed_duplicates,omitempty"`
 }
 
 // Install projects canonical harness assets and merges hooks.json for the selected runtime.
@@ -278,7 +281,7 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 	return nil
 }
 
-// filterUnmanagedCodexEntries strips aidd-managed Codex hook handlers from an event slice
+// filterUnmanagedCodexEntries strips mya-managed Codex hook handlers from an event slice
 // while preserving all third-party matcher groups and handlers.
 func filterUnmanagedCodexEntries(eventName string, entries []any) ([]any, []string) {
 	kept := make([]any, 0, len(entries))
@@ -342,7 +345,7 @@ func isManagedCodexHandler(handler map[string]any) bool {
 	if !ok {
 		return false
 	}
-	return strings.Contains(cmd, "aidd ") && strings.Contains(cmd, "--runtime codex")
+	return strings.Contains(cmd, "mya ") && strings.Contains(cmd, "--runtime codex")
 }
 
 // replaceBinaryPath recursively pins the local project-binary branches to binaryPath.
@@ -352,8 +355,8 @@ func replaceBinaryPath(node any, binaryPath string) {
 		for k, val := range v {
 			if k == "command" {
 				if cmd, ok := val.(string); ok {
-					cmd = strings.ReplaceAll(cmd, "./bin/aidd", binaryPath)
-					cmd = strings.ReplaceAll(cmd, "$root/bin/aidd", binaryPath)
+					cmd = strings.ReplaceAll(cmd, "./bin/mya", binaryPath)
+					cmd = strings.ReplaceAll(cmd, "$root/bin/mya", binaryPath)
 					v[k] = cmd
 					continue
 				}
@@ -519,7 +522,7 @@ func writeJSONFile(path string, payload any, dryRun bool) error {
 	return nil
 }
 
-// RunCLI executes the `aidd install` subcommand.
+// RunCLI executes the `mya install` subcommand.
 func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -527,7 +530,8 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	runtimeFlag := fs.String("runtime", "", fmt.Sprintf("Target runtime adapter (%s)", strings.Join(adapter.SupportedRuntimes(), ", ")))
 	sourceFlag := fs.String("source", "", "Repository root directory (default: embedded assets)")
 	targetFlag := fs.String("target", "", "Destination directory (default: ~/.gemini/config/plugins/my-agents for agy, ~/.codex for codex)")
-	binaryFlag := fs.String("binary", "", "Optional explicit path to the aidd binary")
+	binaryFlag := fs.String("binary", "", "Optional explicit path to the mya binary")
+	cleanDuplicates := fs.Bool("clean-duplicates", false, "Remove duplicate mya/aidd binaries found outside ~/.local/bin/mya")
 	dryRun := fs.Bool("dry-run", false, "Preview installation without writing files")
 	asJSON := fs.Bool("json", false, "Emit structured JSON report")
 
@@ -537,7 +541,8 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 
 	sourceDir := strings.TrimSpace(*sourceFlag)
 	targetDir := strings.TrimSpace(*targetFlag)
-	if targetDir == "" && sourceDir == "" && defaultSourceFS != nil {
+	defaultGlobalInstall := targetDir == "" && sourceDir == "" && defaultSourceFS != nil
+	if defaultGlobalInstall {
 		resolvedTarget, err := DefaultTargetDir(*runtimeFlag)
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
@@ -558,6 +563,38 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		return 1
 	}
 
+	if canonicalPath, err := CanonicalBinaryPath(); err == nil {
+		report.CanonicalBinary = canonicalPath
+		srcBin := strings.TrimSpace(*binaryFlag)
+		if srcBin == "" {
+			if exe, exeErr := os.Executable(); exeErr == nil {
+				srcBin = exe
+			}
+		}
+		if defaultGlobalInstall {
+			if installed, instErr := InstallCanonicalBinary(srcBin, canonicalPath, *dryRun); instErr != nil {
+				fmt.Fprintf(stderr, "WARN [install]: canonical binary update skipped: %v\n", instErr)
+			} else if installed {
+				report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
+			}
+			if report.Runtime == "agy" {
+				runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
+				if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, *dryRun); linkErr == nil && linked {
+					report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
+				}
+			}
+		}
+		var extraDirs []string
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
+		}
+		dups := FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
+		report.DuplicateBinaries = dups
+		if *cleanDuplicates && len(dups) > 0 {
+			report.RemovedDuplicates = CleanDuplicateBinaries(dups, *dryRun)
+		}
+	}
+
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(report)
 		return 0
@@ -568,5 +605,11 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		mode = " (dry-run)"
 	}
 	fmt.Fprintf(stdout, "PASS [install/%s]%s: %d file(s) updated in %s\n", report.Runtime, mode, len(report.UpdatedFiles), report.TargetDir)
+	if len(report.DuplicateBinaries) > 0 && len(report.RemovedDuplicates) == 0 {
+		fmt.Fprintf(stderr, "WARN [install]: duplicate binaries detected outside %s: %s (re-run with --clean-duplicates to remove)\n", report.CanonicalBinary, strings.Join(report.DuplicateBinaries, ", "))
+	}
+	if len(report.RemovedDuplicates) > 0 {
+		fmt.Fprintf(stdout, "PASS [install]: removed duplicate binaries: %s\n", strings.Join(report.RemovedDuplicates, ", "))
+	}
 	return 0
 }
