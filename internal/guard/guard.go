@@ -96,6 +96,7 @@ var (
 	quotedStatementPattern    = regexp.MustCompile(`(?s)(?:"([^"\r\n]*)"|'([^'\r\n]*)')`)
 	deleteFromPattern         = regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
 	wherePattern              = regexp.MustCompile(`(?i)\bWHERE\b`)
+	sqliteAttachPattern       = regexp.MustCompile(`(?i)\battach\b`)
 )
 
 // CheckCommand evaluates a shell command string against deterministic safety rules.
@@ -385,15 +386,54 @@ func hasStateDirectorySegment(target string) bool {
 	stateDirs := map[string]bool{
 		"data": true, "db": true, "migrations": true, "prisma": true, "supabase": true,
 	}
-	for _, segment := range strings.Split(filepath.ToSlash(target), "/") {
-		if stateDirs[strings.ToLower(segment)] {
-			return true
+	generatedDirs := map[string]bool{
+		"build": true, "dist": true, ".next": true, "target": true, ".godot": true, "generated": true, "cache": true,
+	}
+	segments := strings.Split(filepath.ToSlash(target), "/")
+	hasDotDot := false
+	firstStateIdx := -1
+	firstGeneratedIdx := -1
+	hasMigrations := false
+	hasPrismaGenerated := false
+	for i, segment := range segments {
+		if segment == ".." {
+			hasDotDot = true
+		}
+		lower := strings.ToLower(segment)
+		if stateDirs[lower] && firstStateIdx < 0 {
+			firstStateIdx = i
+		}
+		if generatedDirs[lower] && firstGeneratedIdx < 0 {
+			firstGeneratedIdx = i
+		}
+		if lower == "migrations" {
+			hasMigrations = true
+		}
+		if i > 0 && strings.ToLower(segments[i-1]) == "prisma" && lower == "generated" {
+			hasPrismaGenerated = true
 		}
 	}
-	return false
+	if firstStateIdx < 0 {
+		return false
+	}
+	if !hasDotDot {
+		if firstGeneratedIdx >= 0 && firstGeneratedIdx < firstStateIdx {
+			return false
+		}
+		if hasPrismaGenerated && !hasMigrations {
+			return false
+		}
+	}
+	return true
 }
 
 func hasDestructiveSQL(command string) bool {
+	if isBenignSQLMentionCommand(command) {
+		return false
+	}
+	if isEphemeralSQLiteCommand(command) {
+		return false
+	}
 	if dropTablePattern.MatchString(command) || truncateTablePattern.MatchString(command) {
 		return true
 	}
@@ -421,6 +461,93 @@ func hasDestructiveSQL(command string) bool {
 		}
 	}
 	return false
+}
+
+func isBenignSQLMentionCommand(command string) bool {
+	if strings.Contains(command, "$(") || strings.Contains(command, "`") {
+		return false
+	}
+	if segments, err := tokenizeWorkflowCommand(command); err == nil && pipelineFeedsWorkflow(segments) {
+		return true
+	}
+	pipeParts := strings.Split(command, "|")
+	if len(pipeParts) > 1 {
+		// Any other pipe containing a DB or shell client must not be exempted.
+		if databaseCommandPattern.MatchString(command) {
+			return false
+		}
+		for _, part := range pipeParts {
+			toks := strings.Fields(part)
+			if len(toks) == 0 {
+				return false
+			}
+			base := strings.ToLower(filepath.Base(stripQuotes(toks[0])))
+			if base == "sh" || base == "bash" || base == "zsh" || base == "dash" {
+				return false
+			}
+		}
+	}
+	segments := segmentSplitPattern.Split(command, -1)
+	if len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		tokens := strings.Fields(seg)
+		if len(tokens) == 0 {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(stripQuotes(tokens[0])))
+		switch base {
+		case "grep", "rg", "echo", "cat", "head", "tail":
+			continue
+		case "go":
+			if len(tokens) >= 2 && strings.ToLower(stripQuotes(tokens[1])) == "test" {
+				continue
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isEphemeralSQLiteCommand(command string) bool {
+	if sqliteAttachPattern.MatchString(command) {
+		return false
+	}
+	segments, err := tokenizeWorkflowCommand(command)
+	if err != nil || len(segments) != 1 {
+		return false
+	}
+	tokens := segments[0]
+	if len(tokens) < 2 {
+		return false
+	}
+	if strings.ToLower(filepath.Base(stripQuotes(tokens[0]))) != "sqlite3" {
+		return false
+	}
+	for _, raw := range tokens[1:] {
+		tok := stripQuotes(raw)
+		if strings.HasPrefix(tok, "-") || tok == "" {
+			continue
+		}
+		if isTempTargetPath(tok) || isWorktreeTargetPath(tok) {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func isWorktreeTargetPath(raw string) bool {
+	slashed := filepath.ToSlash(raw)
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return strings.HasPrefix(slashed, ".worktrees/") || strings.Contains(slashed, "/.worktrees/")
 }
 
 func hasDestructiveDockerVolume(command string) bool {
