@@ -57,13 +57,14 @@ type InstallOptions struct {
 
 // InstallReport summarizes files updated and unmanaged fields preserved during installation.
 type InstallReport struct {
-	Runtime           string   `json:"runtime"`
-	TargetDir         string   `json:"target_dir"`
-	CanonicalBinary   string   `json:"canonical_binary,omitempty"`
-	UpdatedFiles      []string `json:"updated_files"`
-	PreservedFields   []string `json:"preserved_fields,omitempty"`
-	DuplicateBinaries []string `json:"duplicate_binaries,omitempty"`
-	RemovedDuplicates []string `json:"removed_duplicates,omitempty"`
+	Runtime                 string                    `json:"runtime"`
+	TargetDir               string                    `json:"target_dir"`
+	CanonicalBinary         string                    `json:"canonical_binary,omitempty"`
+	UpdatedFiles            []string                  `json:"updated_files"`
+	PreservedFields         []string                  `json:"preserved_fields,omitempty"`
+	DuplicateBinaries       []string                  `json:"duplicate_binaries,omitempty"`
+	RemovedDuplicates       []string                  `json:"removed_duplicates,omitempty"`
+	FailedDuplicateRemovals []DuplicateRemovalFailure `json:"failed_duplicate_removals,omitempty"`
 }
 
 // Install projects canonical harness assets and merges hooks.json for the selected runtime.
@@ -96,6 +97,14 @@ func Install(opts InstallOptions) (InstallReport, error) {
 	}
 
 	targetDir := filepath.Clean(opts.TargetDir)
+	binaryPath := strings.TrimSpace(opts.BinaryPath)
+	if binaryPath != "" {
+		resolvedBinaryPath, err := filepath.Abs(binaryPath)
+		if err != nil {
+			return InstallReport{}, fmt.Errorf("installer: resolve binary path: %w", err)
+		}
+		binaryPath = resolvedBinaryPath
+	}
 
 	report := InstallReport{
 		Runtime:      runtime,
@@ -105,11 +114,11 @@ func Install(opts InstallOptions) (InstallReport, error) {
 
 	switch runtime {
 	case "agy":
-		if err := installAGY(srcFS, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+		if err := installAGY(srcFS, targetDir, binaryPath, opts.DryRun, &report); err != nil {
 			return InstallReport{}, err
 		}
 	case "codex":
-		if err := installCodex(srcFS, targetDir, strings.TrimSpace(opts.BinaryPath), opts.DryRun, &report); err != nil {
+		if err := installCodex(srcFS, targetDir, binaryPath, opts.DryRun, &report); err != nil {
 			return InstallReport{}, err
 		}
 	}
@@ -589,20 +598,35 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 				}
 			}
 		}
-		var extraDirs []string
-		if home, hErr := os.UserHomeDir(); hErr == nil {
-			extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
-		}
-		dups := FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
-		report.DuplicateBinaries = dups
-		if *cleanDuplicates && len(dups) > 0 {
-			report.RemovedDuplicates = CleanDuplicateBinaries(dups, *dryRun)
+		if defaultGlobalInstall || *cleanDuplicates {
+			var extraDirs []string
+			if home, hErr := os.UserHomeDir(); hErr == nil {
+				extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
+			}
+			dups := FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
+			report.DuplicateBinaries = dups
+			if *cleanDuplicates && len(dups) > 0 {
+				if *dryRun {
+					report.RemovedDuplicates = CleanDuplicateBinaries(dups, true)
+				} else {
+					report.RemovedDuplicates, report.FailedDuplicateRemovals = CleanDuplicateBinariesWithErrors(dups, false)
+				}
+			}
 		}
 	}
 
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(report)
+		if len(report.FailedDuplicateRemovals) > 0 {
+			return 1
+		}
 		return 0
+	}
+	if len(report.FailedDuplicateRemovals) > 0 {
+		for _, failure := range report.FailedDuplicateRemovals {
+			fmt.Fprintf(stderr, "FAIL [install]: failed removing duplicate %s: %s\n", failure.Path, failure.Err)
+		}
+		return 1
 	}
 
 	mode := ""

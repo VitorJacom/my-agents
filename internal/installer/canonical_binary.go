@@ -20,7 +20,7 @@ func CanonicalBinaryPath() (string, error) {
 // IsEphemeralGoRunBinary reports whether exePath looks like a temporary `go run` build.
 func IsEphemeralGoRunBinary(exePath string) bool {
 	clean := filepath.ToSlash(filepath.Clean(exePath))
-	return strings.Contains(clean, "/go-build") || strings.Contains(clean, "/exe/")
+	return strings.Contains(clean, "/go-build")
 }
 
 // InstallCanonicalBinary copies srcBinary atomically into canonicalPath (mode 0755).
@@ -146,7 +146,7 @@ func FindDuplicateBinaries(canonicalPath, pathEnv string, extraDirs []string) []
 			seen[absCandidate] = struct{}{}
 
 			info, err := os.Stat(absCandidate)
-			if err != nil || info.IsDir() {
+			if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
 				continue
 			}
 			if canonicalInfo != nil && os.SameFile(canonicalInfo, info) {
@@ -158,10 +158,24 @@ func FindDuplicateBinaries(canonicalPath, pathEnv string, extraDirs []string) []
 	return duplicates
 }
 
+// DuplicateRemovalFailure reports a duplicate binary that could not be removed.
+type DuplicateRemovalFailure struct {
+	Path string `json:"path"`
+	Err  string `json:"error"`
+}
+
 // CleanDuplicateBinaries removes each duplicate binary path if writable and returns
 // the list of removed paths.
 func CleanDuplicateBinaries(duplicates []string, dryRun bool) []string {
+	removed, _ := CleanDuplicateBinariesWithErrors(duplicates, dryRun)
+	return removed
+}
+
+// CleanDuplicateBinariesWithErrors removes duplicate binary paths and reports
+// any paths that could not be removed.
+func CleanDuplicateBinariesWithErrors(duplicates []string, dryRun bool) ([]string, []DuplicateRemovalFailure) {
 	var removed []string
+	var failures []DuplicateRemovalFailure
 	for _, dup := range duplicates {
 		if dryRun {
 			removed = append(removed, dup)
@@ -169,7 +183,9 @@ func CleanDuplicateBinaries(duplicates []string, dryRun bool) []string {
 		}
 		if err := os.Remove(dup); err == nil {
 			removed = append(removed, dup)
+		} else {
+			failures = append(failures, DuplicateRemovalFailure{Path: dup, Err: err.Error()})
 		}
 	}
-	return removed
+	return removed, failures
 }

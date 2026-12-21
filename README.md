@@ -72,6 +72,7 @@ mya install --runtime codex
 > **Notas:**
 > - Certifique-se de que `$(go env GOPATH)/bin` esteja no seu `$PATH`.
 > - No **AGY**, o comando registra os assets como plugin nativo global (`~/.gemini/config/plugins/my-agents`). No **Codex CLI**, faz merge idempotente em `~/.codex/hooks.json` preservando hooks de terceiros (aceite o prompt de confiança de hooks uma vez na TUI interativa do `codex`).
+> - O instalador global mantém o binário canônico em `~/.local/bin/mya`. Para atualizar esse binário e remover duplicatas executáveis chamadas `mya` ou `aidd` encontradas no `$PATH` e em `~/go/bin`, use `mya install --runtime agy --clean-duplicates` (ou `--runtime codex`).
 > - Todo novo terminal em qualquer projeto herda automaticamente `SessionStart` (`mya context`) e `PreToolUse` (`mya guard` + `--golden-rule`).
 
 ### Opção 2 — Instalação Local via `git clone` (Desenvolvimento / Customização)
@@ -94,7 +95,7 @@ agy plugin list
 ./bin/mya install --runtime codex --source . --target ~/.codex
 ```
 
-> Os hooks em `hooks.json` operam em modo **fail-closed**: resolvem `./bin/mya` ➔ `mya` no `PATH` ➔ `go run ./cmd/mya`, falhando explicitamente caso o harness não esteja disponível.
+> Os hooks em `hooks.json` operam em modo **fail-closed** e resolvem nesta ordem: `$root/bin/mya` ➔ `go run ./cmd/mya` (se o checkout do projeto tiver `go.mod` e `cmd/mya`) ➔ `~/.local/bin/mya` ➔ `mya` no `PATH`. Falham explicitamente caso o harness não esteja disponível.
 
 ---
 
@@ -103,6 +104,7 @@ agy plugin list
 | Subcomando | Responsabilidade |
 | :--- | :--- |
 | `mya guard` | Hook `PreToolUse` (bloqueia comandos destrutivos/secrets/force-push) e `--golden-rule` (protege testes invariantes) |
+| `mya init` | Cria `.mya.json` e prepara o `.gitignore` para estado local do workflow |
 | `mya sandbox` | Gerencia worktrees Git isoladas (`create`, `list`, `clean`) |
 | `mya validate-interface-contract` | Valida os 5 pilares do `## Interface Contract` (Signatures, Types & Interfaces, Inputs, Outputs, Errors) |
 | `mya contract-integration-gate` | Executa testes com timeout rígido, valida cobertura mínima (`>= 85%`) e retorna veredito estruturado |
@@ -149,25 +151,31 @@ Cada repositório pode customizar os padrões de testes protegidos pela Golden R
 
 ```json
 {
+  "approval_mode": "terminal",
   "protected_tests": [
     "**/*.test.ts",
     "**/*.spec.ts",
     "tests/**/test_*.py",
     "internal/**/*_test.go"
   ],
+  "allowed_commands": [],
   "disable_golden_rule": false
 }
 ```
 
+- `approval_mode`: `terminal` (padrão) ou `chat`, define onde aprovações humanas do workflow podem ser registradas.
 - `protected_tests`: lista de padrões glob para os testes protegidos da stack do projeto (TypeScript, Python, Go, etc.).
+- `allowed_commands`: executáveis permitidos pelo sandbox endurecido para stacks não-Go.
 - `disable_golden_rule`: quando `true`, desativa a checagem da Golden Rule neste repositório.
 - **Bypass explícito para refatorações intencionais de testes**: defina `MYA_ALLOW_TEST_EDIT=1` no ambiente ao executar edições planejadas de testes (ex.: `MYA_ALLOW_TEST_EDIT=1 mya guard --golden-rule --base main`).
+
+Os arquivos legados `.aidd/` e `.aidd.json` são ignorados pelo `mya` e podem ser removidos com segurança.
 
 ---
 
 ## Superfície do Plugin AGY (4 Pontos de Acoplamento)
 
-- `hooks.json` ➔ dispara `mya guard` (`PreToolUse`) e `mya context` (`SessionStart`) com política **fail-closed** (`./bin/mya` ➔ `mya` ➔ `go run ./cmd/mya` ➔ erro explícito instruindo `make build`).
+- `hooks.json` ➔ dispara `mya guard` (`PreToolUse`) e `mya context` (`SessionStart`) com política **fail-closed** (`$root/bin/mya` ➔ `go run ./cmd/mya` no checkout ➔ `~/.local/bin/mya` ➔ `mya` no `PATH`).
 - `rules/AGENTS.md` ➔ fluxo cognitivo mínimo (~1.5 KB).
 - `agents/` ➔ 6 papéis universais (`researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`). O instalador Codex projeta definições marcadas como subagentes para TOML a partir do Markdown canônico.
 - `skills/` ➔ 4 fluxos universais (`orchestrate-development`, `specify-change`, `implement-change`, `review-change`).

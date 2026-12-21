@@ -5,6 +5,8 @@
 - **Single Source of Truth for Tests**: `make test` runs `go test -race` across `./...` and enforces `>= 85%` aggregate statement coverage across `internal/` via the integration gate.
 - **Integration coverage**: Go workflows use `mya contract-integration-gate --go-test-packages './...' --go-cover-packages './internal/...'` to run all tests and compute internal aggregate statement coverage from a temporary profile; do not pass an agent-reported percentage in this mode.
 - **Workflow concurrency**: `execution_waves` computes disjoint-target waves; the workflow engine supports multi-bolt wave dispatch with per-worker `(workflow_id, bolt_id, cwd, target)` write isolation and serial integration via `mya sandbox integrate`.
+- **Workflow locking**: Unix workflow locks use `flock` in `internal/workflow/lock_unix.go`, which the OS releases when a process exits; `lock_other.go` provides the non-Unix implementation, avoiding stale lock files that block later workflows.
+- **Project configuration**: `.mya.json` supports `allowed_commands` for the hardened sandbox executable allowlist used by non-Go stacks.
 - **Live E2E profiles**: `runtime-hooks` and `agent-workflow` produce separate local evidence records bound to one clean commit/tree; path policy can require both.
 - **Golden Rule**: Protected test files (`internal/**/*_test.go` by default, or customized per project via `.mya.json`) must not be tampered with during feature work (`mya guard --golden-rule`); intentional test refactors can use the explicit `MYA_ALLOW_TEST_EDIT=1` bypass.
 - **Invariant**: Do not add external Go dependencies, bash wrapper duplicates, or domain-specific rules to the harness core.
