@@ -1,4 +1,4 @@
-# my-agents (MYA Engineering Harness v2)
+# my-agents (MYA Engineering Harness)
 
 Um **harness determinístico de engenharia para agentes de IA**, escrito em Go (`stdlib-only`), que envolve o agente com restrições executáveis, isolamento em `git worktree`, validação de contratos e telemetria — com superfície mínima de acoplamento para o plugin do Antigravity (AGY).
 
@@ -179,13 +179,3 @@ Os arquivos legados `.aidd/` e `.aidd.json` são ignorados pelo `mya` e podem se
 - `rules/AGENTS.md` ➔ fluxo cognitivo mínimo (~1.5 KB).
 - `agents/` ➔ 6 papéis universais (`researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`). O instalador Codex projeta definições marcadas como subagentes para TOML a partir do Markdown canônico.
 - `skills/` ➔ 4 fluxos universais (`orchestrate-development`, `specify-change`, `implement-change`, `review-change`).
-
----
-
-## Histórico v1
-
-Todo o conteúdo da v1 (UI/UX, Game Dev, GitHub Projects v2, Wiki e scripts legados) está preservado na tag Git `v1-legacy`:
-
-```bash
-git show v1-legacy:<caminho/do/arquivo>
-```

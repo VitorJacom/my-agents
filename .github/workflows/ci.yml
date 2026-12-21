@@ -1,4 +1,4 @@
-name: CI (Harness v2)
+name: CI
 
 on:
   push:
