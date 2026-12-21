@@ -47,5 +47,8 @@ func runInit(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wr
 	if res.GitignoreUpdated {
 		fmt.Fprintf(stdout, "PASS [init]: added .mya/ to .gitignore\n")
 	}
+	for _, warning := range res.LegacyWarnings {
+		fmt.Fprintf(stderr, "WARN [init]: %s\n", warning)
+	}
 	return 0
 }

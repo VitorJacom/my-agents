@@ -47,11 +47,17 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 			if !filepath.IsAbs(target) {
 				target = filepath.Join(workDir, target)
 			}
-			if err := engine.AuthorizeWriteFromCWD(target, workDir); err != nil {
-				if errors.Is(err, workflow.ErrWorkflowVerificationWriteBlocked) && authorizeVerificationTestWrite(target, workDir, repoRoot, active) {
+			var authorizeErr error
+			if sameCanonicalPath(workDir, repoRoot) && singleActiveSoloBolt(active) {
+				authorizeErr = engine.AuthorizeWrite(target)
+			} else {
+				authorizeErr = engine.AuthorizeWriteFromCWD(target, workDir)
+			}
+			if authorizeErr != nil {
+				if errors.Is(authorizeErr, workflow.ErrWorkflowVerificationWriteBlocked) && authorizeVerificationTestWrite(target, workDir, repoRoot, active) {
 					continue
 				}
-				return Result{Allowed: false, Rule: "workflow-write", Reason: err.Error(), Hint: "write specifications only under the active workflow artifact directory; implementation changes must target the approved Bolt files; verification may add only new protected test files"}
+				return Result{Allowed: false, Rule: "workflow-write", Reason: authorizeErr.Error(), Hint: "write specifications only under the active workflow artifact directory; implementation changes must target the approved Bolt files; verification may add only new protected test files"}
 			}
 		}
 		return Result{Allowed: true, Rule: "workflow-write"}
@@ -105,7 +111,7 @@ func authorizeVerificationTestWrite(target, workDir, repoRoot string, states []w
 		}
 		sandbox := filepath.Join(repoRoot, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
 		resolvedSandbox, err := filepath.EvalSymlinks(sandbox)
-		if err == nil && insidePath(canonicalTarget, resolvedSandbox) && insidePath(workDir, resolvedSandbox) {
+		if err == nil && insidePath(canonicalTarget, resolvedSandbox) && (insidePath(workDir, resolvedSandbox) || (sameCanonicalPath(workDir, repoRoot) && singleActiveSoloBolt(states))) {
 			return true
 		}
 	}
@@ -158,7 +164,7 @@ func workflowRepositoryRoot(ctx context.Context, workDir string, timeout time.Du
 
 func isWorkflowWriteTool(toolName string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
-	case "write_file", "edit_file", "replace_file_content", "write_to_file", "multi_replace_file_content", "apply_patch", "edit", "write":
+	case "write_file", "edit_file", "replace_file_content", "write_to_file", "multi_replace_file_content", "apply_patch", "edit", "write", "notebookedit", "multiedit":
 		return true
 	default:
 		return false
@@ -187,6 +193,9 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 	if len(segments) == 1 && isMYAWorkflowCommand(segments[0]) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
+	if len(segments) > 0 && isMYAApprovalCommand(segments[0]) && !chatApprovalEnabled(repoRoot) {
+		return Result{Allowed: false, Rule: "workflow-command", Reason: "workflow approval requires terminal execution unless approval_mode is chat"}
+	}
 	if len(segments) == 1 && isMYAApprovalCommand(segments[0]) && chatApprovalEnabled(repoRoot) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
@@ -205,19 +214,56 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 		}
 		return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox creation is allowed only for an approved Bolt"}
 	}
-	if len(segments) == 1 && isBuildOrVerificationCommand(segments[0]) {
+	if len(segments) == 1 && (isBuildOrVerificationCommand(segments[0]) || isProjectAllowedCommand(repoRoot, segments[0])) {
 		if activeSandboxCWD(engine, workDir, repoRoot, active) {
-			if !verificationWritesAllowed(engine, workDir, segments[0]) {
+			if isBuildOrVerificationCommand(segments[0]) && !verificationWritesAllowed(engine, workDir, segments[0]) {
 				return Result{Allowed: false, Rule: "workflow-command", Reason: "command output is outside the approved Bolt files"}
 			}
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
-		return Result{Allowed: false, Rule: "workflow-command", Reason: "build, test, and formatting commands require the active Bolt sandbox"}
+		return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
 	}
 	if len(segments) > 1 && pipelineFeedsWorkflow(segments) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
-	return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: "use read-only inspection commands or run build/test/format commands inside the approved Bolt sandbox"}
+	return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: "use read-only inspection commands, build/test/format commands inside the approved Bolt sandbox, or project executables listed in .mya.json allowed_commands"}
+}
+
+var forbiddenAllowedCommands = map[string]struct{}{
+	"mya": {}, "aidd": {}, "sh": {}, "bash": {}, "zsh": {}, "dash": {}, "fish": {}, "ksh": {}, "csh": {}, "tcsh": {},
+	"cmd": {}, "cmd.exe": {}, "powershell": {}, "pwsh": {}, "git": {}, "rm": {}, "mv": {}, "cp": {}, "chmod": {},
+	"chown": {}, "sudo": {}, "su": {}, "env": {}, "xargs": {}, "find": {}, "dd": {}, "mkfs": {}, "ln": {}, "tee": {},
+	"kill": {}, "pkill": {},
+}
+
+func isProjectAllowedCommand(repoRoot string, args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	cfg, found, err := LoadProjectConfig(repoRoot)
+	if err != nil || !found || len(cfg.AllowedCommands) == 0 {
+		return false
+	}
+	base := filepath.Base(args[0])
+	if base == "" {
+		return false
+	}
+	if _, forbidden := forbiddenAllowedCommands[strings.ToLower(base)]; forbidden {
+		return false
+	}
+	for _, allowed := range cfg.AllowedCommands {
+		allowed = strings.TrimSpace(allowed)
+		if allowed == "" || strings.ContainsAny(allowed, `/\`) {
+			continue
+		}
+		if _, forbidden := forbiddenAllowedCommands[strings.ToLower(allowed)]; forbidden {
+			continue
+		}
+		if allowed == base {
+			return true
+		}
+	}
+	return false
 }
 
 func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
@@ -410,20 +456,30 @@ func isArtifactDirCreationCommand(args []string, workDir, repoRoot string, activ
 	if len(targets) == 0 {
 		return false
 	}
-	resolvedRoot := repoRoot
-	if eval, err := filepath.EvalSymlinks(repoRoot); err == nil {
-		resolvedRoot = eval
+	resolvedRoot, err := resolveCanonicalPath(repoRoot)
+	if err != nil {
+		return false
 	}
 	for _, target := range targets {
 		absTarget := target
 		if !filepath.IsAbs(absTarget) {
 			absTarget = filepath.Join(workDir, absTarget)
 		}
-		absTarget = filepath.Clean(absTarget)
+		canonicalTarget, err := resolveCanonicalPath(absTarget)
+		if err != nil {
+			return false
+		}
 		allowed := false
 		for _, state := range active {
-			artDir := filepath.Join(resolvedRoot, ".mya", "workflows", state.ID, "artifacts")
-			if absTarget == artDir || insidePath(absTarget, artDir) {
+			if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageInitialize && state.Stage != workflow.StageIdeate && state.Stage != workflow.StageSpecify && state.Stage != workflow.StageOperationSummary) {
+				continue
+			}
+			expectedArtDir := filepath.Join(resolvedRoot, ".mya", "workflows", state.ID, "artifacts")
+			resolvedArtDir, err := resolveCanonicalPath(expectedArtDir)
+			if err != nil || resolvedArtDir != expectedArtDir {
+				continue
+			}
+			if canonicalTarget == expectedArtDir || insidePath(canonicalTarget, expectedArtDir) {
 				allowed = true
 				break
 			}
@@ -435,12 +491,80 @@ func isArtifactDirCreationCommand(args []string, workDir, repoRoot string, activ
 	return true
 }
 
+func resolveCanonicalPath(raw string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(strings.TrimSpace(raw)))
+	if err != nil {
+		return "", err
+	}
+	cursor := abs
+	var missing []string
+	for {
+		resolved, evalErr := filepath.EvalSymlinks(cursor)
+		if evalErr == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		}
+		if !errors.Is(evalErr, os.ErrNotExist) {
+			return "", evalErr
+		}
+		parent := filepath.Dir(cursor)
+		if parent == cursor {
+			return "", evalErr
+		}
+		missing = append(missing, filepath.Base(cursor))
+		cursor = parent
+	}
+}
+
+func sameCanonicalPath(left, right string) bool {
+	canonicalLeft, err := resolveCanonicalPath(left)
+	if err != nil {
+		return false
+	}
+	canonicalRight, err := resolveCanonicalPath(right)
+	return err == nil && canonicalLeft == canonicalRight
+}
+
+func singleActiveSoloBolt(active []workflow.WorkflowState) bool {
+	if len(active) != 1 {
+		return false
+	}
+	state := active[0]
+	if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return false
+	}
+	boltID := state.Bolts[state.BoltIndex].ID
+	if len(state.ExecutionWaves) == 0 {
+		return true
+	}
+	for _, wave := range state.ExecutionWaves {
+		for _, id := range wave {
+			if id == boltID {
+				return len(wave) == 1
+			}
+		}
+	}
+	return false
+}
+
 func isReadOnlyWorkflowCommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
 	switch filepath.Base(args[0]) {
-	case "pwd", "ls", "cat", "head", "tail", "rg", "grep", "wc", "file":
+	case "pwd", "ls", "cat", "head", "tail", "rg", "grep", "wc", "file", "which":
+		return true
+	case "command":
+		if len(args) < 3 || (args[1] != "-v" && args[1] != "-V") {
+			return false
+		}
+		for _, arg := range args[2:] {
+			if strings.HasPrefix(arg, "-") {
+				return false
+			}
+		}
 		return true
 	case "find":
 		for _, arg := range args[1:] {
@@ -461,6 +585,62 @@ func isReadOnlyWorkflowCommand(args []string) bool {
 				}
 			}
 			return true
+		case "worktree":
+			return (len(args) == 3 && args[2] == "list") || (len(args) == 4 && args[2] == "list" && args[3] == "--porcelain")
+		case "branch":
+			if len(args) == 3 && args[2] == "--show-current" {
+				return true
+			}
+			listingFlag := false
+			for _, arg := range args[2:] {
+				switch arg {
+				case "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--no-color", "--color", "--abbrev", "--no-abbrev":
+					if arg == "--list" || arg == "-l" || arg == "-a" || arg == "--all" || arg == "-r" || arg == "--remotes" {
+						listingFlag = true
+					}
+				default:
+					if !strings.HasPrefix(arg, "--sort=") && !strings.HasPrefix(arg, "--format=") && !strings.HasPrefix(arg, "--color=") {
+						return false
+					}
+				}
+			}
+			return listingFlag
+		case "config":
+			mode := ""
+			positionalCount := 0
+			for _, arg := range args[2:] {
+				switch arg {
+				case "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope", "--local", "--global", "--system", "--worktree", "--null", "-z", "--name-only":
+					currentMode := ""
+					switch arg {
+					case "--get", "--get-all", "--get-regexp":
+						currentMode = arg
+					case "--list", "-l":
+						currentMode = "list"
+					}
+					if currentMode != "" {
+						if mode != "" && mode != currentMode {
+							return false
+						}
+						mode = currentMode
+					}
+				case "--file", "-f", "--blob", "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section":
+					return false
+				default:
+					if strings.HasPrefix(arg, "-") {
+						return false
+					}
+					positionalCount++
+				}
+			}
+			switch mode {
+			case "list":
+				return positionalCount == 0
+			case "--get", "--get-all", "--get-regexp":
+				return positionalCount == 1
+			default:
+				return false
+			}
 		default:
 			return false
 		}

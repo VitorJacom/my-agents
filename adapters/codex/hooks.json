@@ -29,7 +29,7 @@
         ]
       },
       {
-        "matcher": "Edit|Write|NotebookEdit|MultiEdit",
+        "matcher": "apply_patch|Edit|Write|NotebookEdit|MultiEdit",
         "hooks": [
           {
             "type": "command",

@@ -21,6 +21,10 @@ type ProjectConfig struct {
 	// external terminal ("terminal", default) or may be recorded by the agent
 	// after explicit user confirmation in chat ("chat").
 	ApprovalMode string `json:"approval_mode,omitempty"`
+	// AllowedCommands lists project-specific executables permitted in an active
+	// Bolt sandbox during Construction/Verification, by base name (for example,
+	// "pytest", "npm", or "cargo").
+	AllowedCommands []string `json:"allowed_commands,omitempty"`
 }
 
 // LoadProjectConfig reads and parses .mya.json from repoDir if present.
@@ -93,6 +97,7 @@ type InitResult struct {
 	ConfigPath       string
 	ApprovalMode     string
 	GitignoreUpdated bool
+	LegacyWarnings   []string
 }
 
 // InitProjectConfig creates .mya.json in opts.RepoDir (defaulting to
@@ -142,6 +147,11 @@ func InitProjectConfig(opts InitOptions) (InitResult, error) {
 			return res, err
 		}
 		res.GitignoreUpdated = updated
+	}
+	for _, name := range []string{".aidd", ".aidd.json"} {
+		if _, err := os.Stat(filepath.Join(repoDir, name)); err == nil {
+			res.LegacyWarnings = append(res.LegacyWarnings, fmt.Sprintf("legacy %s files are no longer used by mya and can be safely removed", name))
+		}
 	}
 
 	return res, nil
