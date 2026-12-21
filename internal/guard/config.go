@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 )
 
@@ -25,6 +26,10 @@ type ProjectConfig struct {
 	// Bolt sandbox during Construction/Verification, by base name (for example,
 	// "pytest", "npm", or "cargo").
 	AllowedCommands []string `json:"allowed_commands,omitempty"`
+	// AutoDetectCommands controls whether committed manifest files at the repo
+	// root automatically add their ecosystem toolchain binaries to the sandbox
+	// allowlist. Defaults to true when omitted.
+	AutoDetectCommands *bool `json:"auto_detect_commands,omitempty"`
 	// AuditLog optionally overrides global audit logging for this repository.
 	AuditLog *bool `json:"audit_log,omitempty"`
 }
@@ -186,4 +191,100 @@ func ensureGitignoreEntry(gitignorePath, entry string) (bool, error) {
 		return false, fmt.Errorf("guard: failed updating .gitignore: %w", err)
 	}
 	return true, nil
+}
+
+// detectManifestCommands inspects committed manifest files at repoRoot and
+// returns a sorted, deduplicated slice of ecosystem toolchain binary names.
+func detectManifestCommands(repoRoot string) []string {
+	root := strings.TrimSpace(repoRoot)
+	if root == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	add := func(cmds ...string) {
+		for _, c := range cmds {
+			seen[c] = struct{}{}
+		}
+	}
+	fileExists := func(name string) bool {
+		info, err := os.Stat(filepath.Join(root, name))
+		return err == nil && !info.IsDir()
+	}
+
+	if fileExists("project.godot") {
+		add("godot", "godot4", "gdformat", "gdlint")
+	}
+	if fileExists("package.json") {
+		add("node", "npm", "npx", "pnpm", "yarn", "bun", "tsc", "vite", "vitest", "jest", "eslint", "prettier", "playwright")
+	}
+	if fileExists("pom.xml") || fileExists("build.gradle") || fileExists("build.gradle.kts") {
+		add("mvn", "mvnw", "gradle", "gradlew", "java", "javac")
+	}
+	if fileExists("pyproject.toml") || fileExists("requirements.txt") || fileExists("setup.py") {
+		add("python", "python3", "pytest", "uv", "poetry", "ruff", "mypy")
+	}
+	if fileExists("Cargo.toml") {
+		add("cargo", "rustc", "rustfmt")
+	}
+	if matches, err := filepath.Glob(filepath.Join(root, "*.csproj")); err == nil && len(matches) > 0 {
+		add("dotnet")
+	} else if matches, err := filepath.Glob(filepath.Join(root, "*.sln")); err == nil && len(matches) > 0 {
+		add("dotnet")
+	}
+	if fileExists("go.mod") {
+		add("go", "gofmt")
+	}
+
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for cmd := range seen {
+		out = append(out, cmd)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// effectiveAllowedCommands returns the combined, deduplicated, sorted allowlist
+// of project commands from .mya.json allowed_commands and manifest auto-detection
+// (unless auto_detect_commands is explicitly false), strictly excluding
+// forbidden binaries and names containing path separators.
+func effectiveAllowedCommands(repoRoot string) []string {
+	cfg, found, err := LoadProjectConfig(repoRoot)
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	add := func(cmds []string) {
+		for _, raw := range cmds {
+			name := strings.TrimSpace(raw)
+			if name == "" || strings.ContainsAny(name, `/\`) {
+				continue
+			}
+			if _, forbidden := forbiddenAllowedCommands[strings.ToLower(name)]; forbidden {
+				continue
+			}
+			seen[name] = struct{}{}
+		}
+	}
+	if found {
+		add(cfg.AllowedCommands)
+	}
+	autoDetect := true
+	if found && cfg.AutoDetectCommands != nil {
+		autoDetect = *cfg.AutoDetectCommands
+	}
+	if autoDetect {
+		add(detectManifestCommands(repoRoot))
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for cmd := range seen {
+		out = append(out, cmd)
+	}
+	sort.Strings(out)
+	return out
 }

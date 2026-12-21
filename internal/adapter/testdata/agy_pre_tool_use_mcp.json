@@ -1,0 +1,9 @@
+{
+  "hookEventName": "PreToolUse",
+  "cwd": "/workspace/web-app",
+  "toolCall": {
+    "id": "call-mcp-1",
+    "name": "mcp__playwright__browser_snapshot",
+    "args": {}
+  }
+}

@@ -1057,6 +1057,8 @@ func CategoryForRule(rule string) string {
 		return "golden-rule"
 	case strings.HasPrefix(r, "workflow-"):
 		return "workflow"
+	case r == "mcp-passthrough":
+		return "mcp"
 	default:
 		return "safety"
 	}
@@ -1127,7 +1129,9 @@ func recordGuardAudit(
 		}
 	}
 	decision := "allow"
-	if !res.Allowed {
+	if res.Rule == "mcp-passthrough" {
+		decision = "pass-through"
+	} else if !res.Allowed {
 		decision = "block"
 	}
 	audit.Record(auditRepo, repoAuditLog, audit.Entry{
@@ -1326,6 +1330,25 @@ func runRuntimeGuard(
 		auditTarget = strings.TrimSpace(input.TargetPath)
 	}
 
+	if isNonShellNonWriteTool(input) {
+		res := Result{
+			Allowed: true,
+			Rule:    "mcp-passthrough",
+			Reason:  fmt.Sprintf("non-shell/non-write tool %q passed through", input.ToolName),
+		}
+		recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
+		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+			Allowed: true,
+			Rule:    res.Rule,
+			Reason:  res.Reason,
+		})
+		if encErr != nil {
+			fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+			return ExitCodeBlocked
+		}
+		return exitCode
+	}
+
 	if workflowPolicy {
 		workflowInput := input
 		if strings.TrimSpace(commandFlag) != "" {
@@ -1378,6 +1401,8 @@ func runRuntimeGuard(
 			}
 		} else if strings.TrimSpace(input.TargetPath) != "" {
 			res, err = CheckProtectedFileEdit(ctx, workDir, input.TargetPath, prefixes, timeout)
+		} else if isWorkflowShellTool(input.ToolName) && strings.TrimSpace(input.Command) != "" && isReadOnlyShellForGoldenRule(input.Command) {
+			res = Result{Allowed: true, Rule: "golden-rule"}
 		} else {
 			res, err = CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
 		}
@@ -1417,16 +1442,18 @@ func runRuntimeGuard(
 		if res.Reason != "" {
 			fmt.Fprintf(stderr, "WARN [guard/golden-rule]: %s\n", res.Reason)
 		}
-		recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
-		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
-			Allowed: true,
-			Rule:    res.Rule,
-		})
-		if encErr != nil {
-			fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
-			return ExitCodeBlocked
+		if !workflowPolicy || !isWorkflowShellTool(input.ToolName) {
+			recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
+				Allowed: true,
+				Rule:    res.Rule,
+			})
+			if encErr != nil {
+				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+				return ExitCodeBlocked
+			}
+			return exitCode
 		}
-		return exitCode
 	}
 
 	cmdToCheck := strings.TrimSpace(commandFlag)
@@ -1456,4 +1483,36 @@ func runRuntimeGuard(
 		return ExitCodeBlocked
 	}
 	return exitCode
+}
+
+func isNonShellNonWriteTool(input adapter.PreToolUseInput) bool {
+	tool := strings.TrimSpace(input.ToolName)
+	if tool == "" {
+		return false
+	}
+	if isWorkflowShellTool(tool) || isWorkflowWriteTool(tool) {
+		return false
+	}
+	if strings.TrimSpace(input.Command) != "" {
+		return false
+	}
+	if strings.TrimSpace(input.TargetPath) != "" || len(targetPaths(input.TargetPaths)) > 0 {
+		return false
+	}
+	return true
+}
+
+func isReadOnlyShellForGoldenRule(cmd string) bool {
+	chain, err := tokenizeWorkflowChain(cmd)
+	if err != nil || len(chain) == 0 {
+		return false
+	}
+	for _, segments := range chain {
+		for _, seg := range segments {
+			if len(seg) == 0 || isCDCommand(seg) || !isReadOnlyWorkflowCommand(seg) {
+				return false
+			}
+		}
+	}
+	return true
 }

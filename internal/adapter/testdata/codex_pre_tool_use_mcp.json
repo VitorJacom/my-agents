@@ -1,0 +1,7 @@
+{
+  "tool_name": "mcp__godot__inspect_scene",
+  "tool_input": {
+    "scene": "res://scenes/main.tscn"
+  },
+  "cwd": "/workspace/godot-game"
+}

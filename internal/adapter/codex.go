@@ -105,17 +105,29 @@ func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		targetPathList = &paths
 	}
 
-	if cmd == "" && targetPath == "" {
+	toolName := strings.TrimSpace(payload.ToolName)
+	if cmd == "" && targetPath == "" && (toolName == "" || isShellOrWriteTool(toolName)) {
 		return PreToolUseInput{}, fmt.Errorf("%w: missing command or target path in tool_input", ErrInvalidPayload)
 	}
 
 	return PreToolUseInput{
-		ToolName:    strings.TrimSpace(payload.ToolName),
+		ToolName:    toolName,
 		Command:     cmd,
 		TargetPath:  targetPath,
 		TargetPaths: targetPathList,
 		CWD:         strings.TrimSpace(payload.CWD),
 	}, nil
+}
+
+func isShellOrWriteTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "bash", "run_command",
+		"write_file", "edit_file", "replace_file_content", "write_to_file", "multi_replace_file_content",
+		"apply_patch", "edit", "write", "notebookedit", "multiedit":
+		return true
+	default:
+		return false
+	}
 }
 
 // EncodePreToolUse encodes a HookDecision for Codex.

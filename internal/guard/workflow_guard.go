@@ -74,6 +74,13 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 	if isWorkflowShellTool(input.ToolName) {
 		return authorizeWorkflowCommand(engine, input.Command, workDir, repoRoot, active)
 	}
+	if isNonShellNonWriteTool(input) {
+		return Result{
+			Allowed: true,
+			Rule:    "mcp-passthrough",
+			Reason:  fmt.Sprintf("non-shell/non-write tool %q passed through", input.ToolName),
+		}
+	}
 	return Result{Allowed: false, Rule: "workflow-write", Reason: fmt.Sprintf("tool %q is not authorized while a workflow is active", input.ToolName)}
 }
 
@@ -256,6 +263,12 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		if singleChainItem && isMYAApprovalCommand(norm) && chatApprovalEnabled(repoRoot) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
+		if isMYAAllowCmdCommand(norm) && !chatApprovalEnabled(repoRoot) {
+			return Result{Allowed: false, Rule: "workflow-command", Reason: "allow-cmd requires terminal execution unless approval_mode is chat"}
+		}
+		if singleChainItem && isMYAAllowCmdCommand(norm) && chatApprovalEnabled(repoRoot) {
+			return Result{Allowed: true, Rule: "workflow-command"}
+		}
 		if singleChainItem && isWorkflowIntegrationGateCommand(engine, norm, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
@@ -291,7 +304,7 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 			}
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
 		}
-		return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: "use read-only inspection commands, build/test/format commands inside the approved Bolt sandbox, or project executables listed in .mya.json allowed_commands"}
+		return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: workflowDeniedHint(seg)}
 	}
 	if len(segments) > 1 {
 		if singleChainItem && pipelineFeedsWorkflowWithRoot(segments, repoRoot) {
@@ -601,10 +614,6 @@ func isProjectAllowedCommand(repoRoot string, args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
-	cfg, found, err := LoadProjectConfig(repoRoot)
-	if err != nil || !found || len(cfg.AllowedCommands) == 0 {
-		return false
-	}
 	base := filepath.Base(args[0])
 	if base == "" {
 		return false
@@ -612,19 +621,27 @@ func isProjectAllowedCommand(repoRoot string, args []string) bool {
 	if _, forbidden := forbiddenAllowedCommands[strings.ToLower(base)]; forbidden {
 		return false
 	}
-	for _, allowed := range cfg.AllowedCommands {
-		allowed = strings.TrimSpace(allowed)
-		if allowed == "" || strings.ContainsAny(allowed, `/\`) {
-			continue
-		}
-		if _, forbidden := forbiddenAllowedCommands[strings.ToLower(allowed)]; forbidden {
-			continue
-		}
+	for _, allowed := range effectiveAllowedCommands(repoRoot) {
 		if allowed == base {
 			return true
 		}
 	}
 	return false
+}
+
+func workflowDeniedHint(seg []string) string {
+	const baseHint = "use read-only inspection commands, build/test/format commands inside the approved Bolt sandbox, or project executables listed in .mya.json allowed_commands"
+	if len(seg) == 0 {
+		return baseHint
+	}
+	bin := filepath.Base(strings.TrimSpace(seg[0]))
+	if bin == "" || strings.ContainsAny(bin, `/\`) {
+		return baseHint
+	}
+	if _, forbidden := forbiddenAllowedCommands[strings.ToLower(bin)]; forbidden {
+		return baseHint
+	}
+	return fmt.Sprintf("Run 'mya allow-cmd %s' (or add to .mya.json allowed_commands)", bin)
 }
 
 func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
@@ -648,11 +665,11 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 			return false
 		}
 	} else {
-		if values["test-cmd"] == "" || values["coverage"] == "" || values["test-exit-code"] != "" || values["go-test-packages"] != "" || values["go-cover-packages"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
+		if values["test-cmd"] == "" || values["test-exit-code"] != "" || values["go-test-packages"] != "" || values["go-cover-packages"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
 			return false
 		}
 		testCommand, err := tokenizeWorkflowCommand(values["test-cmd"])
-		if err != nil || len(testCommand) != 1 || !isBuildOrVerificationCommand(testCommand[0]) {
+		if err != nil || len(testCommand) != 1 || (!isBuildOrVerificationCommand(testCommand[0]) && !isProjectAllowedCommand(repoRoot, testCommand[0])) {
 			return false
 		}
 	}
@@ -911,6 +928,10 @@ func isMYAApprovalCommand(args []string) bool {
 		return true
 	}
 	return len(args) >= 3 && args[1] == "workflow" && args[2] == "approve"
+}
+
+func isMYAAllowCmdCommand(args []string) bool {
+	return len(args) >= 2 && filepath.Base(args[0]) == "mya" && args[1] == "allow-cmd"
 }
 
 func chatApprovalEnabled(repoRoot string) bool {

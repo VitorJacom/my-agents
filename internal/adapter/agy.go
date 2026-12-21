@@ -111,7 +111,8 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		targetPathList = &paths
 	}
 
-	if cmd == "" && targetPath == "" {
+	toolName := strings.TrimSpace(payload.ToolCall.Name)
+	if cmd == "" && targetPath == "" && (toolName == "" || isShellOrWriteTool(toolName)) {
 		return PreToolUseInput{}, fmt.Errorf("%w: missing command or target path in toolCall.args", ErrInvalidPayload)
 	}
 
@@ -126,7 +127,7 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 	}
 
 	return PreToolUseInput{
-		ToolName:    strings.TrimSpace(payload.ToolCall.Name),
+		ToolName:    toolName,
 		Command:     cmd,
 		TargetPath:  targetPath,
 		TargetPaths: targetPathList,

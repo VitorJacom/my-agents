@@ -462,13 +462,14 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 	}
 
 	useGoTest := strings.TrimSpace(goTestPackages) != ""
-	if useGoTest && (testCmd != "" || testExitCode.set || coverage.set) {
+	hasTestCmd := strings.TrimSpace(testCmd) != ""
+	if useGoTest && (hasTestCmd || testExitCode.set || coverage.set) {
 		auditReason = "--go-test-packages não pode ser combinado com --test-cmd, --test-exit-code ou --coverage"
 		return writeGateError(stdout, stderr, jsonOutput, auditReason)
 	}
 	if strings.TrimSpace(workflowID) != "" {
-		if !useGoTest || testCmd != "" || testExitCode.set || coverage.set || skipHygiene || hygieneOnly {
-			msg := "workflow-linked gates currently require --go-test-packages for automatically measured coverage and hygiene; simulated exits, manual --coverage, and --skip-hygiene are rejected"
+		if (!useGoTest && !hasTestCmd) || testExitCode.set || coverage.set || skipHygiene || hygieneOnly {
+			msg := "workflow-linked gates require --go-test-packages or --test-cmd with real execution and hygiene; simulated exits, manual --coverage, and --skip-hygiene are rejected"
 			auditReason = msg
 			if jsonOutput {
 				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
