@@ -1,8 +1,8 @@
 # my-agents (`mya`)
 
-Metodologia de engenharia para agentes de IA (**skills + papéis isolados**) acoplada a um **harness determinístico em Go (`stdlib-only`, zero dependências externas)**. Integra-se ao **OpenAI Codex CLI** e ao **Antigravity (AGY)** para estruturar mudanças antes do código e impor invariantes via código de saída (`exit != 0`).
+Adaptação do **AWS AI-DLC (AI-Driven Development Lifecycle)** para **desenvolvedor solo + agentes especialistas isolados**, acoplada a um **harness determinístico em Go (`stdlib-only`, zero dependências externas)**. Integra-se ao **OpenAI Codex CLI** e ao **Antigravity (AGY)** para conduzir mudanças em 5 fases verificáveis e impor invariantes via código de saída (`exit != 0`).
 
-![Terminal demo of mya workflow, sandbox, gate, guard, and verify](docs/assets/demo.gif)
+![Real Codex CLI session with mya hooks, worktree sandbox, gate, and verify](docs/assets/demo.gif)
 
 ---
 
@@ -26,23 +26,37 @@ Assim como **linter, `pre-commit` e branch protection**, você não usa o `mya` 
 
 ---
 
-## Como as duas camadas se conversam
+## Metodologia: AWS AI-DLC adaptado para desenvolvedor solo (5 fases)
 
-O projeto separa estritamente **como trabalhar** (camada semântica em Markdown, enxuta e construtiva) do que **não pode ser violado** (camada determinística em Go, com política *fail-closed*):
+A AWS propôs o **AI-DLC (AI-Driven Development Lifecycle)** substituindo sprints tradicionais por **Bolts** (ciclos curtos executados por IA sob validação humana) em *Inception → Construction → Operations*, com sessões presenciais de equipe (*Mob Elaboration* e *Mob Construction*).
+
+O `my-agents` traz essa disciplina para **1 desenvolvedor solo**, trocando reuniões de equipe por **6 papéis especialistas em contextos isolados** e materializando o ciclo em **5 fases executáveis no engine Go (`internal/workflow`)**:
+
+| Fase | Papel na metodologia | O que o `mya` impõe deterministicamente |
+| :--- | :--- | :--- |
+| **1. `Initialization`** | Lê `PROJECT_CONTEXT.md`, estado Git e worktrees antes de propor qualquer plano | `mya context` (`SessionStart`) injeta o contexto vivo; `mya workflow start` fixa o estado inicial |
+| **2. `Ideation`** *(condicional)* | Compara alternativas arquiteturais e trade-offs com `researcher` e `software-architect` | Exige aprovação humana na direção escolhida antes de especificar |
+| **3. `Inception`** (`specify-change`) | Produz 5 artefatos proporcionais (`requirements`, `edge_cases`, `architecture`, `test_plan`, `bolt_plan`) sem editar código de produção | `mya workflow` calcula SHA-256 dos artefatos e trava Construction até o gate humano (`mya guard` bloqueia `workflow approve` pelo agente) |
+| **4. `Construction`** (`implement-change`) | Executa **Bolts** pequenos em `git worktree` isolada: `implementer` escreve; `quality-engineer` e `reviewer` validam em contextos novos | `mya sandbox` isola cada Bolt; `mya guard` impõe allowlist + `--golden-rule`; `mya gate` roda testes reais, cobertura (Go) e Hygiene Gate |
+| **5. `Operation`** (`review-change`) | Consolida diff local, evidências e riscos abertos para decisão final do desenvolvedor | Mantém tudo local-first; merge, PR e deploy só ocorrem sob comando explícito do usuário |
+
+### Como as duas camadas se conversam
+
+O projeto separa estritamente **como estruturar a engenharia** (camada semântica em Markdown, enxuta e construtiva) do que **não pode ser violado** (camada determinística em Go, com política *fail-closed*):
 
 ```mermaid
 flowchart LR
-    subgraph M["Camada Semântica (Metodologia — Skills & Papéis)"]
+    subgraph M["Camada Semântica (AI-DLC Solo — 4 Skills & 6 Papéis)"]
         direction TB
-        M1["1. Inception · specify-change<br/>Requisitos · Edge cases · Arquitetura · Bolts<br/>(researcher · software-architect · planner)"]
-        M2["2. Construction · implement-change<br/>1 Bolt por worktree · implementer isolado<br/>quality-engineer em contexto limpo"]
-        M3["3. Review · review-change<br/>reviewer independente<br/>(sem histórico privado do implementer)"]
+        M1["1–3. Init · Ideation · Inception<br/>specify-change -> 5 artefatos + Bolts<br/>(researcher · software-architect · planner)"]
+        M2["4. Construction · implement-change<br/>1 Bolt por worktree · implementer isolado<br/>quality-engineer em contexto limpo"]
+        M3["5. Operation · review-change<br/>reviewer independente<br/>(sem histórico privado do implementer)"]
         M1 --> M2 --> M3
     end
 
     subgraph H["Camada Determinística (Cinto de Segurança — Binário Go mya)"]
         direction TB
-        H1["mya workflow<br/>Estado em .mya/workflows/ · SHA-256 dos artefatos<br/>Trava avanço até aprovação humana"]
+        H1["mya workflow<br/>Estado em .mya/workflows/ · SHA-256 dos artefatos<br/>Trava transições até aprovação humana"]
         H2["mya sandbox + mya guard (PreToolUse)<br/>Worktree isolada · golden-rule · workflow approve<br/>force-push · SQL/rm/docker destrutivo"]
         H3["mya gate<br/>Executa testes reais · cobertura (Go)<br/>Hygiene Gate (escopo, órfãos, sufixos, DOC_DRIFT)"]
     end
@@ -52,18 +66,12 @@ flowchart LR
     M3 <--> H3
 ```
 
-### Metodologia (Skills e Papéis)
+### Por que funciona bem como cinto de segurança
 
-- **Spec-Driven Development proporcional (`specify-change`):** entrevista apenas ambiguidades que o código não responde e gera 5 artefatos curtos (`requirements`, `edge_cases`, `architecture`, `test_plan`, `bolt_plan`) em `.mya/workflows/<id>/artifacts/` — sem editar código de produção durante Inception.
-- **Decomposição em Bolts:** quebra mudanças não triviais em fatias verticais pequenas com critérios `Given/When/Then`, casos de borda, `target_files` delimitados e Definition of Done.
-- **Privilégio mínimo e isolamento de contexto (6 papéis):** `researcher`, `software-architect` e `planner` são somente leitura; `implementer` altera apenas os arquivos do Bolt na sua worktree; `quality-engineer` e `reviewer` auditam em contextos novos, sem herdar o raciocínio de quem escreveu o código.
+- **Privilégio mínimo e contexto limpo:** `researcher`, `software-architect` e `planner` são somente leitura; `implementer` altera apenas os arquivos do Bolt aprovado; `quality-engineer` e `reviewer` auditam sem herdar o viés do chat de implementação.
 - **Prompts curtos por design:** as proibições ficam no binário Go, não em listas extensas no Markdown — preservando a janela de contexto para o problema real.
-
-### Cinto de Segurança (`mya`)
-
-- **Invisível no caminho feliz, rígido nos desvios:** enquanto o agente segue o contrato, o `mya` apenas injeta contexto no `SessionStart` e valida em poucos milissegundos. Se tentar editar um teste protegido, aprovar o próprio gate humano, escrever fora da worktree do Bolt ou executar um comando destrutivo, o hook encerra com `exit 2`.
-- **Evidência real, não relato de agente:** um "PASS" reportado por agente permanece `reported_unverified` até a execução do `mya gate` sobre o snapshot exato da worktree.
-- **Reversão barata:** cada Bolt roda em uma `git worktree` dedicada (`mya sandbox`), mantendo a branch principal intacta se algo sair do esperado.
+- **Invisível no caminho feliz, rígido nos desvios:** enquanto o agente segue o contrato, o `mya` atua em milissegundos no `SessionStart`/`PreToolUse`. Ao tentar aprovar o próprio gate humano, alterar um teste protegido ou rodar comando destrutivo, encerra com `exit 2`.
+- **Evidência real e reversão barata:** um "PASS" relatado por agente fica como `reported_unverified` até a execução do `mya gate` na worktree do Bolt (`mya sandbox`), preservando a branch principal intacta.
 
 ---
 
