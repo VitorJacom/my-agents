@@ -83,9 +83,17 @@ var commandRules = []ruleSpec{
 }
 
 var (
-	gitResetHardPattern = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?git(?:\s+(?:-[a-zA-Z]|--[a-z-]+(?:=\S+)?|-C\s+\S+|-c\s+\S+))*\s+reset\b[^\n;&|]*--hard\b`)
-	worktreeFlagPattern = regexp.MustCompile(`(?:^|\s)(?:-C|cd)\s+["']?([^\s"'&;|]*\.worktrees/[^\s"'&;|]+)`)
-	segmentSplitPattern = regexp.MustCompile(`(?:\r?\n|&&|\|\||[;|])`)
+	gitResetHardPattern       = regexp.MustCompile(`(?i)(?:^|[;&|]\s*)(?:sudo\s+)?git(?:\s+(?:-[a-zA-Z]|--[a-z-]+(?:=\S+)?|-C\s+\S+|-c\s+\S+))*\s+reset\b[^\n;&|]*--hard\b`)
+	worktreeFlagPattern       = regexp.MustCompile(`(?:^|\s)(?:-C|cd)\s+["']?([^\s"'&;|]*\.worktrees/[^\s"'&;|]+)`)
+	segmentSplitPattern       = regexp.MustCompile(`(?:\r?\n|&&|\|\||[;|])`)
+	dropTablePattern          = regexp.MustCompile(`(?i)\bDROP\s+TABLE\b`)
+	truncateTablePattern       = regexp.MustCompile(`(?i)\bTRUNCATE\s+TABLE\b`)
+	truncateIdentifierPattern  = regexp.MustCompile(`(?i)\bTRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*`)
+	truncateStandalonePattern  = regexp.MustCompile(`(?i)^\s*TRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*\s*(?:;|\b(?:CASCADE|RESTART|CONTINUE|RESTRICT)\b|$)`)
+	databaseCommandPattern     = regexp.MustCompile(`(?i)\b(?:psql|mysql|sqlite3|mariadb|sqlcmd|prisma|supabase)\b`)
+	quotedStatementPattern    = regexp.MustCompile(`(?s)(?:"([^"\r\n]*)"|'([^'\r\n]*)')`)
+	deleteFromPattern         = regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
+	wherePattern              = regexp.MustCompile(`(?i)\bWHERE\b`)
 )
 
 // CheckCommand evaluates a shell command string against deterministic safety rules.
@@ -119,6 +127,15 @@ func CheckCommand(command string) Result {
 		}
 	}
 
+	if hasDestructiveStateCommand(trimmed) {
+		return Result{
+			Allowed: false,
+			Rule:    "destructive-state",
+			Reason:  fmt.Sprintf("destructive state command detected: %q", trimmed),
+			Hint:    "avoid commands that remove database state or schema objects",
+		}
+	}
+
 	for _, rule := range commandRules {
 		if rule.pattern.MatchString(trimmed) {
 			return Result{
@@ -140,7 +157,62 @@ func CheckCommandInDir(command, workDir string) Result {
 	if !res.Allowed && res.Rule == "git-reset-hard" && isGitWorktree(workDir) {
 		return Result{Allowed: true, Rule: "command-safety"}
 	}
+	if !res.Allowed && res.Rule == "destructive-state" && isTempWorkDir(workDir) {
+		return Result{Allowed: true, Rule: "command-safety"}
+	}
 	return res
+}
+
+func isTempWorkDir(workDir string) bool {
+	if strings.TrimSpace(workDir) == "" {
+		return false
+	}
+	absDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = resolved
+	}
+	absDir = filepath.Clean(absDir)
+
+	roots := []string{"/tmp", "/private/tmp", os.TempDir()}
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		absRoot, err := filepath.Abs(filepath.Clean(root))
+		if err != nil {
+			continue
+		}
+		rootPaths := []string{filepath.Clean(absRoot)}
+		if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
+			rootPaths = append(rootPaths, filepath.Clean(resolved))
+		}
+		for _, candidate := range rootPaths {
+			rel, err := filepath.Rel(candidate, absDir)
+			if err == nil && (rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTempTargetPath(raw string) bool {
+	for _, segment := range strings.Split(filepath.ToSlash(raw), "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	cleaned := filepath.Clean(raw)
+	roots := []string{"/tmp", "/private/tmp", filepath.Clean(os.TempDir())}
+	for _, root := range roots {
+		if root != string(filepath.Separator) && strings.HasPrefix(cleaned, root+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func targetsWorktreePath(command string) bool {
@@ -200,6 +272,28 @@ var rmWrapperTokens = map[string]bool{
 }
 
 func hasDestructiveRM(command string) bool {
+	for _, parsed := range parseRMCommands(command) {
+		if !((parsed.recursive && parsed.force) || (parsed.recursive && parsed.noPreserveRoot)) {
+			continue
+		}
+		for _, target := range parsed.targets {
+			if isCriticalPath(target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type parsedRMCommand struct {
+	recursive      bool
+	force          bool
+	noPreserveRoot bool
+	targets        []string
+}
+
+func parseRMCommands(command string) []parsedRMCommand {
+	var commands []parsedRMCommand
 	segments := segmentSplitPattern.Split(command, -1)
 	for _, seg := range segments {
 		tokens := strings.Fields(seg)
@@ -231,8 +325,8 @@ func hasDestructiveRM(command string) bool {
 			continue
 		}
 
-		var recursive, force, noPreserveRoot, endOfFlags bool
-		var targets []string
+		parsed := parsedRMCommand{}
+		var endOfFlags bool
 		for _, rawTok := range tokens[idx+1:] {
 			tok := stripQuotes(rawTok)
 			if !endOfFlags && tok == "--" {
@@ -242,11 +336,11 @@ func hasDestructiveRM(command string) bool {
 			if !endOfFlags && strings.HasPrefix(tok, "--") {
 				switch strings.ToLower(tok) {
 				case "--recursive":
-					recursive = true
+					parsed.recursive = true
 				case "--force":
-					force = true
+					parsed.force = true
 				case "--no-preserve-root":
-					noPreserveRoot = true
+					parsed.noPreserveRoot = true
 				}
 				continue
 			}
@@ -254,22 +348,175 @@ func hasDestructiveRM(command string) bool {
 				for _, ch := range tok[1:] {
 					switch ch {
 					case 'r', 'R':
-						recursive = true
+						parsed.recursive = true
 					case 'f':
-						force = true
+						parsed.force = true
 					}
 				}
 				continue
 			}
-			targets = append(targets, tok)
+			parsed.targets = append(parsed.targets, tok)
 		}
+		commands = append(commands, parsed)
+	}
+	return commands
+}
 
-		if (recursive && force) || (recursive && noPreserveRoot) {
-			for _, target := range targets {
-				if isCriticalPath(target) {
+func hasDestructiveStateCommand(command string) bool {
+	if hasDestructiveSQL(command) || hasDestructiveDockerVolume(command) {
+		return true
+	}
+	for _, parsed := range parseRMCommands(command) {
+		if !((parsed.recursive && parsed.force) || (parsed.recursive && parsed.noPreserveRoot)) {
+			continue
+		}
+		for _, target := range parsed.targets {
+			if !isTempTargetPath(target) && hasStateDirectorySegment(target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasStateDirectorySegment(target string) bool {
+	stateDirs := map[string]bool{
+		"data": true, "db": true, "migrations": true, "prisma": true, "supabase": true,
+	}
+	for _, segment := range strings.Split(filepath.ToSlash(target), "/") {
+		if stateDirs[strings.ToLower(segment)] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDestructiveSQL(command string) bool {
+	if dropTablePattern.MatchString(command) || truncateTablePattern.MatchString(command) {
+		return true
+	}
+	if databaseCommandPattern.MatchString(command) && truncateIdentifierPattern.MatchString(command) {
+		return true
+	}
+	for _, quoted := range quotedStatementPattern.FindAllStringSubmatch(command, -1) {
+		for _, statement := range quoted[1:] {
+			if truncateStandalonePattern.MatchString(statement) {
+				return true
+			}
+		}
+	}
+
+	for _, match := range deleteFromPattern.FindAllStringIndex(command, -1) {
+		end := len(command)
+		for i := match[1]; i < len(command); i++ {
+			if command[i] == ';' || command[i] == '"' || command[i] == '\'' || command[i] == '\n' || command[i] == '\r' {
+				end = i
+				break
+			}
+		}
+		if !wherePattern.MatchString(command[match[0]:end]) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDestructiveDockerVolume(command string) bool {
+	for _, segment := range segmentSplitPattern.Split(command, -1) {
+		tokens := strings.Fields(segment)
+		if len(tokens) == 0 {
+			continue
+		}
+		idx := 0
+		for idx < len(tokens) {
+			tok := stripQuotes(tokens[idx])
+			if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "-") {
+				idx++
+				continue
+			}
+			if rmWrapperTokens[strings.ToLower(tok)] {
+				idx++
+				for idx < len(tokens) && strings.HasPrefix(tokens[idx], "-") {
+					idx++
+				}
+				continue
+			}
+			break
+		}
+		if idx >= len(tokens) {
+			continue
+		}
+		binary := strings.ToLower(stripQuotes(tokens[idx]))
+		if binary == "docker-compose" || strings.HasSuffix(binary, "/docker-compose") {
+			if dockerComposeDownHasVolumes(tokens[idx+1:]) {
+				return true
+			}
+			continue
+		}
+		if binary != "docker" && !strings.HasSuffix(binary, "/docker") {
+			continue
+		}
+		args := tokens[idx+1:]
+		for len(args) > 0 && strings.HasPrefix(stripQuotes(args[0]), "-") {
+			option := stripQuotes(args[0])
+			args = args[1:]
+			if dockerOptionTakesValue(option) && len(args) > 0 {
+				args = args[1:]
+			}
+		}
+		if len(args) == 0 {
+			continue
+		}
+		subcommand := strings.ToLower(stripQuotes(args[0]))
+		if subcommand == "volume" {
+			for _, arg := range args[1:] {
+				operation := strings.ToLower(stripQuotes(arg))
+				if strings.HasPrefix(operation, "-") {
+					continue
+				}
+				if operation == "rm" || operation == "remove" || operation == "prune" {
 					return true
 				}
+				break
 			}
+		}
+		if subcommand == "compose" && dockerComposeDownHasVolumes(args[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func dockerOptionTakesValue(option string) bool {
+	option = strings.ToLower(option)
+	return option == "-h" || option == "--host" || option == "--context" || option == "--log-level" || option == "--config" || option == "--tlscacert" || option == "--tlscert" || option == "--tlskey" || option == "--api-cors-header"
+}
+
+func dockerComposeDownHasVolumes(args []string) bool {
+	commandIndex := -1
+	for i := 0; i < len(args); i++ {
+		arg := strings.ToLower(stripQuotes(args[i]))
+		if strings.HasPrefix(arg, "-") {
+			if (arg == "-f" || arg == "--file" || arg == "-p" || arg == "--project-name" || arg == "--profile" || arg == "--env-file") && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		if arg == "down" {
+			commandIndex = i
+		}
+		break
+	}
+	if commandIndex < 0 {
+		return false
+	}
+	for _, raw := range args[commandIndex+1:] {
+		arg := strings.ToLower(stripQuotes(raw))
+		if arg == "--volumes" {
+			return true
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "v") {
+			return true
 		}
 	}
 	return false

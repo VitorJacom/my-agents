@@ -14,7 +14,7 @@
 ## Canonical Directory Structure
 - `cmd/mya/` — Single CLI entrypoint (`init`, `guard`, `sandbox`, `workflow`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `install`, `trace`, `version`).
 - `assets.go` — `//go:embed` canonical runtime assets (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md`, `agents/*/agent.md`, `adapters/codex/hooks.json`) bundled into the `mya` binary.
-- `internal/` — Pure Go deterministic engine (`adapter/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`, `workflow/`); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`).
+- `internal/` — Pure Go deterministic engine (`adapter/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`, `workflow/`); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`), and `guard/` enforces command safety (including `destructive-state` protection outside temp dirs), Golden Rule, and workflow boundaries.
 - `adapters/codex/hooks.json` — Native Codex CLI hook configuration.
 - `agents/` — Canonical domain-agnostic roles: `researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`.
 - `skills/` — Universal workflow skills: `orchestrate-development`, `specify-change`, `implement-change`, `review-change`.
