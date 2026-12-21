@@ -276,11 +276,32 @@ func authorizedBoltWriteAtIndex(repoRoot, target string, state WorkflowState, id
 	}
 	rel = normalizePolicyPath(rel)
 	for _, allowed := range bolt.TargetFiles {
-		if rel == normalizePolicyPath(allowed) {
+		normalized := normalizePolicyPath(allowed)
+		if rel == normalized || isAllowedDirectoryTarget(sandbox, allowed, normalized, rel) {
 			return true
 		}
 	}
 	return false
+}
+
+func isAllowedDirectoryTarget(sandbox, rawAllowed, normalized, rel string) bool {
+	if normalized == "" || normalized == "." || !strings.HasPrefix(rel, normalized+"/") {
+		return false
+	}
+	allowedPath := filepath.Join(sandbox, filepath.FromSlash(normalized))
+	info, err := os.Lstat(allowedPath)
+	if err == nil {
+		return info.Mode()&os.ModeSymlink == 0 && info.IsDir()
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	portableRaw := strings.ReplaceAll(strings.TrimSpace(rawAllowed), `\`, "/")
+	if !strings.HasSuffix(portableRaw, "/") && filepath.Ext(filepath.Base(normalized)) != "" {
+		return false
+	}
+	canonicalAllowed, err := canonicalPath(allowedPath)
+	return err == nil && canonicalAllowed == allowedPath && pathWithinOrEqual(canonicalAllowed, sandbox)
 }
 
 func insideDirectory(target, directory string) bool {
