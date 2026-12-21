@@ -25,6 +25,8 @@ type ProjectConfig struct {
 	// Bolt sandbox during Construction/Verification, by base name (for example,
 	// "pytest", "npm", or "cargo").
 	AllowedCommands []string `json:"allowed_commands,omitempty"`
+	// AuditLog optionally overrides global audit logging for this repository.
+	AuditLog *bool `json:"audit_log,omitempty"`
 }
 
 // LoadProjectConfig reads and parses .mya.json from repoDir if present.

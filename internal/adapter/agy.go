@@ -19,6 +19,9 @@ type agyPreToolUsePayload struct {
 	HookEventName  string      `json:"hookEventName"`
 	CWD            string      `json:"cwd"`
 	WorkspacePaths []string    `json:"workspacePaths"`
+	SessionID      string      `json:"session_id"`
+	ConversationID string      `json:"conversation_id"`
+	TurnID         string      `json:"turn_id"`
 	ToolCall       agyToolCall `json:"toolCall"`
 }
 
@@ -48,6 +51,9 @@ type agySessionStartPayload struct {
 	CWD            string   `json:"cwd"`
 	WorkspacePaths []string `json:"workspacePaths"`
 	Source         string   `json:"source"`
+	SessionID      string   `json:"session_id"`
+	ConversationID string   `json:"conversation_id"`
+	TurnID         string   `json:"turn_id"`
 }
 
 type agySessionStartResponse struct {

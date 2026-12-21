@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VitorJacom/my-agents/internal/audit"
 	"github.com/VitorJacom/my-agents/internal/contract"
 	"github.com/VitorJacom/my-agents/internal/workflow"
 )
@@ -347,13 +348,52 @@ func printCLIUsage(w io.Writer) {
 // RunCLI parses CLI flags and executes the Contract Integration Gate workflow,
 // returning deterministic exit codes: 0 (APPROVED), 1 (RECONCILE_REQUIRED / error),
 // 2 (FAILED_CONTRACT_INTEGRATION), or 3 (ANTI_FRAUD_VIOLATION).
-func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitCodeOut int) {
+	started := time.Now()
 	if stdout == nil {
 		stdout = io.Discard
 	}
 	if stderr == nil {
 		stderr = io.Discard
 	}
+
+	var (
+		binding     workflowBinding
+		repoDir     string
+		workflowRepo string
+		auditDone   bool
+		auditRule   = "contract-integration-gate"
+		auditReason string
+	)
+	defer func() {
+		if auditDone {
+			return
+		}
+		auditRepo := workflowRepo
+		if strings.TrimSpace(auditRepo) == "" {
+			auditRepo = repoDir
+		}
+		if strings.TrimSpace(auditRepo) == "" {
+			auditRepo = "."
+		}
+		decision := "fail"
+		if exitCodeOut == 0 {
+			decision = "pass"
+		}
+		audit.Record(auditRepo, audit.LoadRepoAuditLog(auditRepo), audit.Entry{
+			Event:      "gate",
+			Runtime:    "cli",
+			CWD:        repoDir,
+			Decision:   decision,
+			Category:   "gate",
+			Rule:       auditRule,
+			Reason:     auditReason,
+			WorkflowID: binding.id,
+			BoltID:     binding.boltID,
+			Stage:      "review",
+			DurationMS: time.Since(started).Milliseconds(),
+		})
+	}()
 
 	fs := flag.NewFlagSet("contract-integration-gate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -371,8 +411,6 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		qaFiles         string
 		coderFiles      string
 		contractPath    string
-		repoDir         string
-		workflowRepo    string
 		workflowID      string
 		baseRef         string
 		hygieneOnly     bool
@@ -402,9 +440,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			auditDone = true
 			printCLIUsage(stdout)
 			return 0
 		}
+		auditReason = err.Error()
 		fmt.Fprintf(stderr, "❌ [JOIN_POINT: ERROR] %v\n", err)
 		return 1
 	}
@@ -412,6 +452,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	// Validate timeout parameter
 	if testTimeout <= 0 || math.IsNaN(testTimeout) || math.IsInf(testTimeout, 0) {
 		msg := "O valor de --test-timeout deve ser um número positivo maior que zero."
+		auditReason = msg
 		if jsonOutput {
 			writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
 		} else {
@@ -420,14 +461,15 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var binding workflowBinding
 	useGoTest := strings.TrimSpace(goTestPackages) != ""
 	if useGoTest && (testCmd != "" || testExitCode.set || coverage.set) {
-		return writeGateError(stdout, stderr, jsonOutput, "--go-test-packages não pode ser combinado com --test-cmd, --test-exit-code ou --coverage")
+		auditReason = "--go-test-packages não pode ser combinado com --test-cmd, --test-exit-code ou --coverage"
+		return writeGateError(stdout, stderr, jsonOutput, auditReason)
 	}
 	if strings.TrimSpace(workflowID) != "" {
 		if !useGoTest || testCmd != "" || testExitCode.set || coverage.set || skipHygiene || hygieneOnly {
 			msg := "workflow-linked gates currently require --go-test-packages for automatically measured coverage and hygiene; simulated exits, manual --coverage, and --skip-hygiene are rejected"
+			auditReason = msg
 			if jsonOutput {
 				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
 			} else {
@@ -439,6 +481,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		binding, err = bindWorkflowEvidence(ctx, workflowRepo, repoDir, workflowID)
 		if err != nil {
 			msg := fmt.Sprintf("workflow evidence binding failed: %v", err)
+			auditReason = msg
 			if jsonOutput {
 				writeJSON(stdout, errorPayload{Status: "ERROR", Message: msg})
 			} else {
@@ -493,12 +536,15 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 
 		if !hygieneReport.Passed {
+			auditRule = "hygiene-gate"
+			auditReason = "static hygiene gate failed"
 			if binding.id != "" {
 				engine, openErr := workflow.Open(workflowRepo)
 				if openErr == nil {
 					_, openErr = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, "FAIL", []workflow.EvidenceCheck{{Command: "static hygiene gate", ExitCode: 1}}, nil, nil, time.Now())
 				}
 				if openErr != nil {
+					auditReason = openErr.Error()
 					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist hygiene failure: %v\n", openErr)
 					return 1
 				}
@@ -513,6 +559,8 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		hygienePassed = true
 
 		if hygieneOnly {
+			auditRule = "hygiene-gate"
+			auditReason = "static hygiene gate passed"
 			if jsonOutput {
 				writeJSON(stdout, hygieneReport)
 			} else {
@@ -529,12 +577,15 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(qaList) > 0 || len(coderList) > 0 {
 		confinementOK, confinementMsg := VerifyPersonaConfinement(qaList, coderList)
 		if !confinementOK {
+			auditRule = "anti-fraud-confinement"
+			auditReason = confinementMsg
 			if binding.id != "" {
 				checks := []workflow.EvidenceCheck{{Command: "persona confinement", ExitCode: 1}}
 				if hygienePassed {
 					checks = append(checks, workflow.EvidenceCheck{Command: "static hygiene gate", ExitCode: 0})
 				}
 				if err := persistWorkflowGateEvidence(workflowRepo, binding, "FAIL", checks, nil, nil); err != nil {
+					auditReason = err.Error()
 					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist confinement failure: %v\n", err)
 					return 1
 				}
@@ -688,6 +739,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	// 5. Deterministic exit code
+	auditReason = result.Message
 	switch result.Status {
 	case StatusApproved:
 		return 0

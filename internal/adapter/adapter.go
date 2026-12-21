@@ -23,6 +23,45 @@ type PreToolUseInput struct {
 	TargetPath  string
 	TargetPaths *TargetPathList
 	CWD         string
+	SessionID   string
+	TurnID      string
+}
+
+// SessionMeta holds optional session and turn identifiers extracted from raw hook payloads.
+type SessionMeta struct {
+	SessionID string
+	TurnID    string
+}
+
+// ExtractSessionMeta extracts optional session_id, conversation_id, and turn_id
+// identifiers from a raw runtime hook JSON payload.
+func ExtractSessionMeta(data []byte) SessionMeta {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return SessionMeta{}
+	}
+	var payload struct {
+		SessionID      string `json:"session_id"`
+		SessionIDCamel string `json:"sessionId"`
+		ConversationID string `json:"conversation_id"`
+		ConvIDCamel    string `json:"conversationId"`
+		TurnID         string `json:"turn_id"`
+		TurnIDCamel    string `json:"turnId"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return SessionMeta{}
+	}
+	sessionID := firstNonEmpty(payload.SessionID, payload.SessionIDCamel, payload.ConversationID, payload.ConvIDCamel)
+	turnID := firstNonEmpty(payload.TurnID, payload.TurnIDCamel)
+	return SessionMeta{SessionID: sessionID, TurnID: turnID}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // TargetPathList preserves PreToolUseInput's comparability for adapter tests
@@ -42,6 +81,8 @@ type SessionStartInput struct {
 	CWD            string
 	WorkspacePaths []string
 	Source         string
+	SessionID      string
+	TurnID         string
 }
 
 // ContextInjection carries project context to inject at SessionStart.

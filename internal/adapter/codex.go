@@ -21,6 +21,7 @@ type codexPreToolUsePayload struct {
 	ToolInput codexToolInput `json:"tool_input"`
 	CWD       string         `json:"cwd"`
 	Model     string         `json:"model"`
+	SessionID string         `json:"session_id"`
 	TurnID    string         `json:"turn_id"`
 }
 

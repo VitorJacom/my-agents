@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/adapter"
+	"github.com/VitorJacom/my-agents/internal/audit"
+	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
 const (
@@ -920,8 +922,109 @@ func runGit(ctx context.Context, dir string, timeout time.Duration, args ...stri
 	return stdout.String(), nil
 }
 
+// CategoryForRule maps a guard rule name to its high-level audit category.
+func CategoryForRule(rule string) string {
+	r := strings.ToLower(strings.TrimSpace(rule))
+	switch {
+	case strings.HasPrefix(r, "golden-rule"):
+		return "golden-rule"
+	case strings.HasPrefix(r, "workflow-"):
+		return "workflow"
+	default:
+		return "safety"
+	}
+}
+
+// FormatCategorizedReason formats a blocked guard Result as
+// "[mya:<category>/<rule>] <reason>" (preserving the original reason substring
+// and avoiding double-prefixing when already categorized).
+func FormatCategorizedReason(res Result) string {
+	reason := strings.TrimSpace(res.Reason)
+	if strings.HasPrefix(reason, "[mya:") {
+		return reason
+	}
+	rule := strings.TrimSpace(res.Rule)
+	if rule == "" {
+		rule = "guard"
+	}
+	category := CategoryForRule(rule)
+	if reason == "" {
+		return fmt.Sprintf("[mya:%s/%s] blocked by mya guard", category, rule)
+	}
+	return fmt.Sprintf("[mya:%s/%s] %s", category, rule, reason)
+}
+
+func recordGuardAudit(
+	ctx context.Context,
+	repoDir string,
+	runtimeName string,
+	toolName string,
+	target string,
+	res Result,
+	meta adapter.SessionMeta,
+	started time.Time,
+	timeout time.Duration,
+) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MYA_AUDIT"))) {
+	case "0", "false":
+		return
+	}
+	auditRepo := strings.TrimSpace(repoDir)
+	if auditRepo == "" {
+		auditRepo = "."
+	}
+	hasRepoRoot := false
+	if root, err := workflowRepositoryRoot(ctx, auditRepo, timeout); err == nil && root != "" {
+		auditRepo = root
+		hasRepoRoot = true
+	}
+	var repoAuditLog *bool
+	if cfg, found, err := LoadProjectConfig(auditRepo); err == nil && found {
+		repoAuditLog = cfg.AuditLog
+	}
+	if !audit.ResolveStatus(auditRepo, repoAuditLog, os.Getenv).Enabled {
+		return
+	}
+	var wfID, stage, boltID string
+	if hasRepoRoot {
+		if engine, openErr := workflow.Open(auditRepo); openErr == nil {
+			if states, listErr := engine.List(); listErr == nil {
+				if active := activeWorkflows(states); len(active) == 1 {
+					wfID = active[0].ID
+					stage = string(active[0].Stage)
+					if active[0].BoltIndex >= 0 && active[0].BoltIndex < len(active[0].Bolts) {
+						boltID = active[0].Bolts[active[0].BoltIndex].ID
+					}
+				}
+			}
+		}
+	}
+	decision := "allow"
+	if !res.Allowed {
+		decision = "block"
+	}
+	audit.Record(auditRepo, repoAuditLog, audit.Entry{
+		Event:      "guard",
+		Runtime:    runtimeName,
+		CWD:        repoDir,
+		ToolName:   toolName,
+		Target:     target,
+		Decision:   decision,
+		Category:   CategoryForRule(res.Rule),
+		Rule:       res.Rule,
+		Reason:     res.Reason,
+		WorkflowID: wfID,
+		Stage:      stage,
+		BoltID:     boltID,
+		SessionID:  meta.SessionID,
+		TurnID:     meta.TurnID,
+		DurationMS: time.Since(started).Milliseconds(),
+	})
+}
+
 // RunCLI executes the `mya guard` subcommand.
 func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	started := time.Now()
 	fs := flag.NewFlagSet("guard", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -962,12 +1065,16 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		res, err := CheckGoldenRule(ctx, *repoDir, *baseRef, prefixes, time.Duration(*timeoutSec)*time.Second)
 		if err != nil {
 			emitError(stdout, stderr, *asJSON, "golden-rule", err.Error())
+			recordGuardAudit(ctx, *repoDir, "cli", "golden-rule", *baseRef, Result{Allowed: false, Rule: "golden-rule", Reason: err.Error()}, adapter.SessionMeta{}, started, time.Duration(*timeoutSec)*time.Second)
 			return ExitCodeBlocked
 		}
+		recordGuardAudit(ctx, *repoDir, "cli", "golden-rule", *baseRef, res, adapter.SessionMeta{}, started, time.Duration(*timeoutSec)*time.Second)
 		return emitResult(stdout, stderr, *asJSON, res, ExitCodeGoldenRule)
 	}
 	if *workflowPolicy {
-		emitError(stdout, stderr, *asJSON, "workflow-write", "--workflow requires a runtime PreToolUse adapter")
+		msg := "--workflow requires a runtime PreToolUse adapter"
+		emitError(stdout, stderr, *asJSON, "workflow-write", msg)
+		recordGuardAudit(ctx, *repoDir, "cli", "workflow-write", "", Result{Allowed: false, Rule: "workflow-write", Reason: msg}, adapter.SessionMeta{}, started, time.Duration(*timeoutSec)*time.Second)
 		return ExitCodeBlocked
 	}
 
@@ -976,12 +1083,14 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		extracted, err := ExtractCommandFromHookJSON(stdin)
 		if err != nil {
 			emitError(stdout, stderr, *asJSON, "hook-input", err.Error())
+			recordGuardAudit(ctx, *repoDir, "cli", "command", "", Result{Allowed: false, Rule: "hook-input", Reason: err.Error()}, adapter.SessionMeta{}, started, time.Duration(*timeoutSec)*time.Second)
 			return ExitCodeBlocked
 		}
 		cmdToCheck = extracted
 	}
 
 	res := CheckCommandInDir(cmdToCheck, *repoDir)
+	recordGuardAudit(ctx, *repoDir, "cli", "command", cmdToCheck, res, adapter.SessionMeta{}, started, time.Duration(*timeoutSec)*time.Second)
 	return emitResult(stdout, stderr, *asJSON, res, ExitCodeBlocked)
 }
 
@@ -1032,19 +1141,41 @@ func runRuntimeGuard(
 	stdin io.Reader,
 	stdout, stderr io.Writer,
 ) int {
+	started := time.Now()
 	adp, err := adapter.Get(runtimeName)
 	if err != nil {
 		fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", err)
+		recordGuardAudit(ctx, repoDir, runtimeName, "", "", Result{Allowed: false, Rule: "runtime", Reason: err.Error()}, adapter.SessionMeta{}, started, timeout)
 		return ExitCodeBlocked
 	}
 
-	input, err := adp.DecodePreToolUse(stdin)
+	var rawPayload []byte
+	decodeReader := stdin
+	var readErr error
+	if stdin != nil {
+		var data []byte
+		data, readErr = io.ReadAll(stdin)
+		if readErr == nil {
+			rawPayload = data
+			decodeReader = bytes.NewReader(data)
+		}
+	}
+	meta := adapter.ExtractSessionMeta(rawPayload)
+
+	var input adapter.PreToolUseInput
+	if readErr != nil {
+		err = fmt.Errorf("read hook payload: %w", readErr)
+	} else {
+		input, err = adp.DecodePreToolUse(decodeReader)
+	}
 	if err != nil {
+		res := Result{Allowed: false, Rule: "hook-input", Reason: err.Error()}
 		fmt.Fprintf(stderr, "FAIL [guard/hook-input]: %v\n", err)
+		recordGuardAudit(ctx, repoDir, runtimeName, "", "", res, meta, started, timeout)
 		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 			Allowed: false,
 			Rule:    "hook-input",
-			Reason:  err.Error(),
+			Reason:  FormatCategorizedReason(res),
 		})
 		if encErr != nil {
 			fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
@@ -1052,10 +1183,20 @@ func runRuntimeGuard(
 		}
 		return exitCode
 	}
+	if strings.TrimSpace(input.SessionID) != "" {
+		meta.SessionID = strings.TrimSpace(input.SessionID)
+	}
+	if strings.TrimSpace(input.TurnID) != "" {
+		meta.TurnID = strings.TrimSpace(input.TurnID)
+	}
 
 	workDir := repoDir
 	if strings.TrimSpace(input.CWD) != "" && repoDir == "." {
 		workDir = strings.TrimSpace(input.CWD)
+	}
+	auditTarget := strings.TrimSpace(input.Command)
+	if auditTarget == "" {
+		auditTarget = strings.TrimSpace(input.TargetPath)
 	}
 
 	if workflowPolicy {
@@ -1069,7 +1210,8 @@ func runRuntimeGuard(
 			if res.Hint != "" {
 				fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
 			}
-			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: false, Rule: res.Rule, Reason: res.Reason, Hint: res.Hint})
+			recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
+			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: false, Rule: res.Rule, Reason: FormatCategorizedReason(res), Hint: res.Hint})
 			if encErr != nil {
 				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
 				return ExitCodeBlocked
@@ -1077,6 +1219,7 @@ func runRuntimeGuard(
 			return exitCode
 		}
 		if isWorkflowWriteTool(input.ToolName) && !goldenRule {
+			recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
 			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: true, Rule: "workflow-write"})
 			if encErr != nil {
 				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
@@ -1112,11 +1255,13 @@ func runRuntimeGuard(
 			res, err = CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
 		}
 		if err != nil {
+			errRes := Result{Allowed: false, Rule: "golden-rule", Reason: err.Error()}
 			fmt.Fprintf(stderr, "FAIL [guard/golden-rule]: %v\n", err)
+			recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, errRes, meta, started, timeout)
 			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 				Allowed: false,
 				Rule:    "golden-rule",
-				Reason:  err.Error(),
+				Reason:  FormatCategorizedReason(errRes),
 			})
 			if encErr != nil {
 				fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
@@ -1129,10 +1274,11 @@ func runRuntimeGuard(
 			if res.Hint != "" {
 				fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
 			}
+			recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
 			exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 				Allowed: false,
 				Rule:    res.Rule,
-				Reason:  res.Reason,
+				Reason:  FormatCategorizedReason(res),
 				Hint:    res.Hint,
 			})
 			if encErr != nil {
@@ -1144,6 +1290,7 @@ func runRuntimeGuard(
 		if res.Reason != "" {
 			fmt.Fprintf(stderr, "WARN [guard/golden-rule]: %s\n", res.Reason)
 		}
+		recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, res, meta, started, timeout)
 		exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 			Allowed: true,
 			Rule:    res.Rule,
@@ -1161,17 +1308,20 @@ func runRuntimeGuard(
 	}
 
 	res := CheckCommandInDir(cmdToCheck, workDir)
+	reason := res.Reason
 	if !res.Allowed {
 		fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", res.Rule, res.Reason)
 		if res.Hint != "" {
 			fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)
 		}
+		reason = FormatCategorizedReason(res)
 	}
+	recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, cmdToCheck, res, meta, started, timeout)
 
 	exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{
 		Allowed: res.Allowed,
 		Rule:    res.Rule,
-		Reason:  res.Reason,
+		Reason:  reason,
 		Hint:    res.Hint,
 	})
 	if encErr != nil {

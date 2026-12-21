@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/VitorJacom/my-agents/internal/audit"
 )
 
 const maxWorkflowInputBytes = 1 << 20
@@ -56,22 +59,42 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 
 	switch action {
 	case "start":
+		started := time.Now()
 		if len(positionals) != 0 {
+			recordWorkflowAudit(*repoDir, action, "", "", false, "start does not accept a workflow id", started)
 			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
 		}
 		state, directive, err := engine.Start(StartRequest{Intent: *intent, Scope: Scope(*scope), RunIdeation: *runIdeation}, time.Now().UTC())
 		if err != nil {
+			recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
 			return workflowCLIError(stderr, action, err)
 		}
+		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
 	case "approve":
-		return runApproveAction(engine, positionals, approveOptions{
+		started := time.Now()
+		var errBuf bytes.Buffer
+		rc := runApproveAction(engine, positionals, approveOptions{
 			Yes:     *approveYes || *approveYesShort,
 			Revise:  *approveRevise,
 			Reject:  *approveReject,
 			Comment: *approveComment,
 			AsJSON:  *asJSON,
-		}, stdin, stdout, stderr)
+		}, stdin, stdout, io.MultiWriter(stderr, &errBuf))
+		wfID := ""
+		stage := ""
+		if len(positionals) == 1 {
+			wfID = strings.TrimSpace(positionals[0])
+			if st, stErr := engine.State(wfID); stErr == nil {
+				stage = string(st.Stage)
+			}
+		}
+		reason := ""
+		if rc != 0 {
+			reason = strings.TrimSpace(errBuf.String())
+		}
+		recordWorkflowAudit(*repoDir, action, wfID, stage, rc == 0, reason, started)
+		return rc
 	case "next", "report", "status":
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
@@ -89,18 +112,23 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			}
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
 		case "report":
+			started := time.Now()
 			var result StageResult
 			if err := decodeWorkflowInput(stdin, &result); err != nil {
+				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
 				return workflowCLIError(stderr, action, err)
 			}
 			directive, err := engine.Report(id, result, time.Now().UTC())
 			if err != nil {
+				recordWorkflowAudit(*repoDir, action, id, string(result.Stage), false, err.Error(), started)
 				return workflowCLIError(stderr, action, err)
 			}
 			state, err := engine.State(id)
 			if err != nil {
+				recordWorkflowAudit(*repoDir, action, id, string(result.Stage), false, err.Error(), started)
 				return workflowCLIError(stderr, action, err)
 			}
+			recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
 		case "status":
 			state, err := engine.State(id)
@@ -193,4 +221,23 @@ func encodeWorkflowJSON(w, errWriter io.Writer, value any) int {
 func workflowCLIError(stderr io.Writer, action string, err error) int {
 	fmt.Fprintf(stderr, "FAIL [workflow/%s]: %v\n", action, err)
 	return 1
+}
+
+func recordWorkflowAudit(repoDir, action, workflowID, stage string, ok bool, reason string, started time.Time) {
+	decision := "fail"
+	if ok {
+		decision = "pass"
+	}
+	audit.Record(repoDir, audit.LoadRepoAuditLog(repoDir), audit.Entry{
+		Event:      "workflow",
+		Runtime:    "cli",
+		CWD:        repoDir,
+		Decision:   decision,
+		Category:   "workflow",
+		Rule:       "workflow-" + action,
+		Reason:     reason,
+		WorkflowID: workflowID,
+		Stage:      stage,
+		DurationMS: time.Since(started).Milliseconds(),
+	})
 }

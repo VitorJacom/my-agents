@@ -9,12 +9,13 @@
 - **Project configuration**: `.mya.json` supports `allowed_commands` for the hardened sandbox executable allowlist used by non-Go stacks.
 - **Live E2E profiles**: `runtime-hooks` and `agent-workflow` produce separate local evidence records bound to one clean commit/tree; path policy can require both.
 - **Golden Rule**: Protected test files (`internal/**/*_test.go` by default, or customized per project via `.mya.json`) must not be tampered with during feature work (`mya guard --golden-rule`); intentional test refactors can use the explicit `MYA_ALLOW_TEST_EDIT=1` bypass.
+- **Decision auditing (`mya audit`)**: local `.mya/audit.jsonl` + global `<configDir>/audit.jsonl` (enabled by default; precedence `MYA_AUDIT` env > `.mya.json` `audit_log` > global `config.json` `audit_enabled` > default `true`; fail-safe, stdlib-only, never alters exit codes).
 - **Invariant**: Do not add external Go dependencies, bash wrapper duplicates, or domain-specific rules to the harness core.
 
 ## Canonical Directory Structure
-- `cmd/mya/` — Single CLI entrypoint (`init`, `guard`, `sandbox`, `workflow`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `install`, `trace`, `version`).
+- `cmd/mya/` — Single CLI entrypoint (`init`, `guard`, `sandbox`, `workflow`, `context`, `validate-interface-contract`, `contract-integration-gate`, `metrics-collector`, `verify`, `install`, `trace`, `audit`, `version`).
 - `assets.go` — `//go:embed` canonical runtime assets (`hooks.json`, `plugin.json`, `rules/AGENTS.md`, `skills/*/SKILL.md`, `agents/*/agent.md`, `adapters/codex/hooks.json`) bundled into the `mya` binary.
-- `internal/` — Pure Go deterministic engine (`adapter/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`, `workflow/`); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`), and `guard/` enforces command safety (including `destructive-state` protection outside temp dirs), Golden Rule, and workflow boundaries.
+- `internal/` — Pure Go deterministic engine (`adapter/`, `audit/`, `cli/`, `contract/`, `ctxloader/`, `gate/`, `guard/`, `installer/`, `metrics/`, `sandbox/`, `verify/`, `workflow/`); `audit/` provides structured local/global JSONL decision auditing and `mya audit` CLI (global/local toggle, secret redaction, 5 MiB rotation, p50/p95 latency, retry-loop friction hotspots); `gate/` includes the 5-stage Hygiene Gate (scope, naming, orphans, boundaries, and `DOC_DRIFT`), and `guard/` enforces command safety (including `destructive-state` protection outside temp dirs), Golden Rule, and workflow boundaries.
 - `adapters/codex/hooks.json` — Native Codex CLI hook configuration.
 - `agents/` — Canonical domain-agnostic roles: `researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`.
 - `skills/` — Universal workflow skills: `orchestrate-development`, `specify-change`, `implement-change`, `review-change`.
