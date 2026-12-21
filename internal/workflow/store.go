@@ -33,48 +33,6 @@ type Store struct {
 	mu   sync.Mutex
 }
 
-type workflowLock struct {
-	path string
-	file *os.File
-}
-
-func acquireWorkflowLock(dir string) (*workflowLock, error) {
-	path := filepath.Join(dir, lockFileName)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, writeErr := fmt.Fprintf(file, "%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339Nano))
-			if writeErr == nil {
-				writeErr = file.Sync()
-			}
-			if writeErr != nil {
-				_ = file.Close()
-				_ = os.Remove(path)
-				return nil, fmt.Errorf("workflow: initialize lock: %w", writeErr)
-			}
-			return &workflowLock{path: path, file: file}, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("workflow: create lock: %w", err)
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w: %s; if the owning process crashed, confirm no writer is active and remove this stale lock file to resume", ErrWorkflowLocked, path)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-func (l *workflowLock) Release() {
-	if l == nil {
-		return
-	}
-	if l.file != nil {
-		_ = l.file.Close()
-	}
-	_ = os.Remove(l.path)
-}
-
 func NewStore(repoDir string) (*Store, error) {
 	repoDir = strings.TrimSpace(repoDir)
 	if repoDir == "" {
@@ -161,71 +119,91 @@ func (s *Store) Load(id string) (WorkflowState, error) {
 		}
 		return WorkflowState{}, fmt.Errorf("workflow: inspect state directory: %w", err)
 	}
+	lock, err := acquireWorkflowReadLock(dir)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	state, needsRepair, _, loadErr := s.readState(dir, id)
+	lock.Release()
+	if loadErr != nil {
+		return WorkflowState{}, loadErr
+	}
+	if !needsRepair {
+		return state, nil
+	}
+	return s.loadAndRepairSnapshot(dir, id)
+}
+
+func (s *Store) loadAndRepairSnapshot(dir, id string) (WorkflowState, error) {
 	lock, err := acquireWorkflowLock(dir)
 	if err != nil {
 		return WorkflowState{}, err
 	}
 	defer lock.Release()
+
+	state, needsRepair, warning, err := s.readState(dir, id)
+	if err != nil || !needsRepair {
+		return state, err
+	}
+	if err := s.writeSnapshot(filepath.Join(dir, stateFileName), state); err != nil {
+		state.PersistenceWarning = warning + err.Error()
+	}
+	return state, nil
+}
+
+func (s *Store) readState(dir, id string) (WorkflowState, bool, string, error) {
 	logPath := filepath.Join(dir, eventsFileName)
 	statePath := filepath.Join(dir, stateFileName)
 	latest, err := readEvents(logPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return WorkflowState{}, ErrWorkflowNotFound
+			return WorkflowState{}, false, "", ErrWorkflowNotFound
 		}
-		return WorkflowState{}, err
+		return WorkflowState{}, false, "", err
 	}
 	if len(latest) == 0 {
-		return WorkflowState{}, ErrWorkflowNotFound
+		return WorkflowState{}, false, "", ErrWorkflowNotFound
 	}
 	stateData, err := os.ReadFile(statePath)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			return WorkflowState{}, fmt.Errorf("%w: read snapshot: %v", ErrCorruptState, err)
+			return WorkflowState{}, false, "", fmt.Errorf("%w: read snapshot: %v", ErrCorruptState, err)
 		}
 		state := latest[len(latest)-1].State
-		if err := s.writeSnapshot(statePath, state); err != nil {
-			state.PersistenceWarning = "state snapshot recovery failed; events.jsonl remains authoritative: " + err.Error()
-		}
-		return state, nil
+		return state, true, "state snapshot recovery failed; events.jsonl remains authoritative: ", nil
 	}
 	var snapshot WorkflowState
 	if err := json.Unmarshal(stateData, &snapshot); err != nil {
-		return WorkflowState{}, fmt.Errorf("%w: invalid state snapshot: %v", ErrCorruptState, err)
+		return WorkflowState{}, false, "", fmt.Errorf("%w: invalid state snapshot: %v", ErrCorruptState, err)
 	}
 	snapshot, snapshotMigrated, err := MigrateState(snapshot)
 	if err != nil {
-		return WorkflowState{}, err
+		return WorkflowState{}, false, "", err
 	}
 	if err := validateState(snapshot); err != nil {
-		return WorkflowState{}, err
+		return WorkflowState{}, false, "", err
 	}
 	last := latest[len(latest)-1].State
 	if snapshot.ID != id || snapshot.Sequence > last.Sequence {
-		return WorkflowState{}, fmt.Errorf("%w: snapshot does not match event log", ErrCorruptState)
+		return WorkflowState{}, false, "", fmt.Errorf("%w: snapshot does not match event log", ErrCorruptState)
 	}
 	if snapshot.Sequence == last.Sequence {
 		if err := validateState(snapshot); err != nil {
-			return WorkflowState{}, err
+			return WorkflowState{}, false, "", err
 		}
 		left, _ := json.Marshal(snapshot)
 		right, _ := json.Marshal(last)
 		if !bytes.Equal(left, right) {
-			return WorkflowState{}, fmt.Errorf("%w: snapshot and event log disagree", ErrCorruptState)
+			return WorkflowState{}, false, "", fmt.Errorf("%w: snapshot and event log disagree", ErrCorruptState)
 		}
 		if snapshotMigrated {
-			if err := s.writeSnapshot(statePath, snapshot); err != nil {
-				snapshot.PersistenceWarning = "state snapshot migration update failed; events.jsonl remains authoritative: " + err.Error()
-			}
+			return snapshot, true, "state snapshot migration update failed; events.jsonl remains authoritative: ", nil
 		}
-		return snapshot, nil
+		return snapshot, false, "", nil
 	}
 	// The event log is the write-ahead source of truth. A crash after the event
 	// append but before snapshot rename is recovered deterministically here.
-	if err := s.writeSnapshot(statePath, last); err != nil {
-		last.PersistenceWarning = "state snapshot recovery failed; events.jsonl remains authoritative: " + err.Error()
-	}
-	return last, nil
+	return last, true, "state snapshot recovery failed; events.jsonl remains authoritative: ", nil
 }
 
 func (s *Store) List() ([]WorkflowState, error) {
