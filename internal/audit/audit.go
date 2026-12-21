@@ -129,9 +129,9 @@ var (
 	awsKeyPattern     = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
 	providerKeyRe     = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b`)
 	jsonSecretPattern     = regexp.MustCompile(`(?i)("(?:token|api[_-]?key|password|passwd|secret)"\s*:\s*")([^"]*)(")`)
-	kvDoubleQuotedPattern = regexp.MustCompile(`(?i)(\b(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*")([^"]*)(")`)
-	kvSingleQuotedPattern = regexp.MustCompile(`(?i)(\b(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*')([^']*)(')`)
-	kvSecretPattern       = regexp.MustCompile(`(?i)(\b(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*)([^\s"';,&]+)`)
+	kvDoubleQuotedPattern = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_]*?(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*")([^"]*)(")`)
+	kvSingleQuotedPattern = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_]*?(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*')([^']*)(')`)
+	kvSecretPattern       = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_]*?(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*)([^\s"';,&]+)`)
 )
 
 // ResolveConfigDir resolves the global mya configuration directory in order:
@@ -139,19 +139,24 @@ var (
 // 2. $XDG_CONFIG_HOME/mya
 // 3. <home>/.config/mya
 func ResolveConfigDir(envLookup func(string) string) string {
+	dir, _ := resolveConfigDir(envLookup)
+	return dir
+}
+
+func resolveConfigDir(envLookup func(string) string) (string, bool) {
 	if envLookup == nil {
 		envLookup = os.Getenv
 	}
 	if dir := strings.TrimSpace(envLookup("MYA_CONFIG_DIR")); dir != "" {
-		return filepath.Clean(dir)
+		return filepath.Clean(dir), true
 	}
 	if xdg := strings.TrimSpace(envLookup("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(filepath.Clean(xdg), "mya")
+		return filepath.Join(filepath.Clean(xdg), "mya"), false
 	}
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		return filepath.Join(home, ".config", "mya")
+		return filepath.Join(home, ".config", "mya"), false
 	}
-	return filepath.Join(os.TempDir(), "mya-config")
+	return filepath.Join(os.TempDir(), "mya-config"), false
 }
 
 // LoadRepoAuditLog reads the optional audit_log boolean from <repoRoot>/.mya.json
@@ -362,7 +367,14 @@ func Record(repoRoot string, repoAuditLog *bool, entry Entry) {
 	if st.RepoLogPath != "" {
 		appendTarget(st.RepoLogPath)
 	}
-	appendTarget(st.GlobalLogPath)
+	if !skipGlobalLogForGoTest(os.Getenv) {
+		appendTarget(st.GlobalLogPath)
+	}
+}
+
+func skipGlobalLogForGoTest(envLookup func(string) string) bool {
+	_, explicit := resolveConfigDir(envLookup)
+	return flag.Lookup("test.v") != nil && !explicit
 }
 
 func appendJSONLine(logPath string, line []byte) {

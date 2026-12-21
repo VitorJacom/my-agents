@@ -108,7 +108,25 @@ func (e *Engine) Next(id string) (Directive, error) {
 	return directive, nil
 }
 
+const maxReportRetries = 5
+
 func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var lastErr error
+	for attempt := 0; attempt < maxReportRetries; attempt++ {
+		directive, err := e.reportOnce(id, result, now)
+		if err == nil || !errors.Is(err, ErrConcurrentUpdate) {
+			return directive, err
+		}
+		lastErr = err
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
+	return Directive{}, lastErr
+}
+
+func (e *Engine) reportOnce(id string, result StageResult, now time.Time) (Directive, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.IsZero() {
@@ -470,7 +488,24 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 				return Directive{}, err
 			}
 		case GateBoltPlan:
-			state.Phase, state.Stage = PhaseConstruction, StagePrepareSandbox
+			bolt := currentBolt(state)
+			if bolt != nil && strings.TrimSpace(bolt.SandboxPath) != "" && e.store.VerifySandboxPath(bolt.SandboxPath) == nil {
+				if !hasCurrentApproval(state, GateInception) {
+					if specFP, fpErr := specFingerprint(state); fpErr == nil {
+						state.Decisions = append(state.Decisions, HumanDecision{
+							Kind:        DecisionApprove,
+							Gate:        GateInception,
+							EventID:     decision.EventID,
+							Fingerprint: specFP,
+							Comment:     strings.TrimSpace("amended Bolt plan approval: " + decision.Comment),
+							At:          now.UTC(),
+						})
+					}
+				}
+				state.Phase, state.Stage = PhaseConstruction, StageImplement
+			} else {
+				state.Phase, state.Stage = PhaseConstruction, StagePrepareSandbox
+			}
 		case GateBoltResult:
 			state.BoltIndex++
 			if state.BoltIndex < len(state.Bolts) {
@@ -595,6 +630,7 @@ func (e *Engine) RecordGateEvidence(id, fingerprintValue, commit, verdict string
 	if verdict == "FAIL" {
 		state.Stage = StageImplement
 		state.Findings = []string{"contract integration gate failed; inspect the deterministic gate report"}
+		setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerFailed, false, now.UTC())
 	}
 	state.UpdatedAt = now.UTC()
 	if err := e.store.Commit(state, "gate_evidence_recorded", now.UTC()); err != nil {
@@ -607,6 +643,167 @@ func (e *Engine) List() ([]WorkflowState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.store.List()
+}
+
+// ListActive returns all non-terminal workflows using fast snapshot loading.
+func (e *Engine) ListActive() ([]WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.store.ListActive()
+}
+
+// ActiveWaveBoltIndices returns the Bolt indices in the currently active wave.
+func ActiveWaveBoltIndices(state WorkflowState) []int {
+	return activeWaveBoltIndices(state)
+}
+
+// ApprovedBoltSandboxes returns the set of Bolt sandbox names and clean
+// relative paths whose GateBoltResult has already been approved.
+func ApprovedBoltSandboxes(state WorkflowState) map[string]bool {
+	approved := make(map[string]bool)
+	limit := state.BoltIndex
+	if limit > len(state.Bolts) {
+		limit = len(state.Bolts)
+	}
+	activeWave := make(map[int]bool)
+	if state.Phase == PhaseConstruction && (state.Status == StatusActive || state.Status == StatusAwaitingApproval) {
+		for _, idx := range activeWaveBoltIndices(state) {
+			activeWave[idx] = true
+		}
+	}
+	for i := 0; i < limit; i++ {
+		if activeWave[i] {
+			continue
+		}
+		sandbox := cleanRelativePath(state.Bolts[i].SandboxPath)
+		if sandbox == "" || sandbox == "." || !strings.HasPrefix(sandbox, ".worktrees/") {
+			continue
+		}
+		approved[sandbox] = true
+		approved[filepath.Base(filepath.FromSlash(sandbox))] = true
+	}
+	return approved
+}
+
+// Cancel transitions a non-terminal workflow to StatusCanceled without deleting
+// any worktrees or event logs.
+func (e *Engine) Cancel(id, comment string, now time.Time) (WorkflowState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state, err := e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if state.Status == StatusComplete || state.Status == StatusRejected || state.Status == StatusCanceled {
+		return WorkflowState{}, fmt.Errorf("%w: workflow %s is already terminal (%s)", ErrInvalidTransition, id, state.Status)
+	}
+	state, err = cloneState(state)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	comment = strings.TrimSpace(comment)
+	if comment != "" {
+		state.Findings = append([]string(nil), "canceled: "+comment)
+	} else {
+		state.Findings = []string{"canceled"}
+	}
+	state.Status = StatusCanceled
+	state.PendingApproval = nil
+	state.UpdatedAt = now.UTC()
+	if err := e.store.Commit(state, "workflow_canceled", now.UTC()); err != nil {
+		return WorkflowState{}, err
+	}
+	return e.store.Load(id)
+}
+
+// AmendBoltTargets adds validated target_files paths to an active Bolt and
+// requests a fresh human-gated GateBoltPlan approval before implementation resumes.
+func (e *Engine) AmendBoltTargets(id, boltID string, addTargets []string, comment string, now time.Time) (Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	state, err := e.store.Load(id)
+	if err != nil {
+		return Directive{}, err
+	}
+	if state.Status != StatusActive || state.PendingApproval != nil || state.Phase != PhaseConstruction || (state.Stage != StageImplement && state.Stage != StageVerify && state.Stage != StageReview) {
+		return Directive{}, fmt.Errorf("%w: amend-targets requires an active construction stage (implement|verify|review)", ErrInvalidTransition)
+	}
+	boltID = strings.TrimSpace(boltID)
+	boltIdx := -1
+	for i, bolt := range state.Bolts {
+		if bolt.ID == boltID {
+			boltIdx = i
+			break
+		}
+	}
+	if boltIdx < 0 {
+		return Directive{}, fmt.Errorf("%w: unknown Bolt %q", ErrInvalidRequest, boltID)
+	}
+	if len(addTargets) == 0 {
+		return Directive{}, fmt.Errorf("%w: at least one target path is required", ErrInvalidRequest)
+	}
+
+	existing := make(map[string]struct{}, len(state.Bolts[boltIdx].TargetFiles))
+	for _, p := range state.Bolts[boltIdx].TargetFiles {
+		existing[cleanRelativePath(p)] = struct{}{}
+	}
+	added := make([]string, 0, len(addTargets))
+	for _, raw := range addTargets {
+		cleaned := cleanRelativePath(raw)
+		if err := validateAmendTargetPath(raw, cleaned); err != nil {
+			return Directive{}, err
+		}
+		if _, dup := existing[cleaned]; dup {
+			continue
+		}
+		existing[cleaned] = struct{}{}
+		added = append(added, cleaned)
+	}
+	if len(added) == 0 {
+		return Directive{}, fmt.Errorf("%w: no new target paths to add", ErrInvalidRequest)
+	}
+
+	state, err = cloneState(state)
+	if err != nil {
+		return Directive{}, err
+	}
+	state.Bolts[boltIdx].TargetFiles = cleanPaths(append(state.Bolts[boltIdx].TargetFiles, added...))
+	state.Bolts[boltIdx].ImplementationFingerprint = ""
+	if state.Bolts[boltIdx].SandboxPath != "" {
+		setWorkerState(&state, state.Bolts[boltIdx].ID, "implementer", "", state.Bolts[boltIdx].SandboxPath, WorkerActive, false, now.UTC())
+	}
+	state.BoltIndex = boltIdx
+	state.Stage = StageApproveBolt
+	subject := fmt.Sprintf("Approve amended target_files for Bolt %s: %s", boltID, strings.Join(added, ", "))
+	if trimmed := strings.TrimSpace(comment); trimmed != "" {
+		subject += " (" + trimmed + ")"
+	}
+	if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, subject, now.UTC()); err != nil {
+		return Directive{}, err
+	}
+	state.UpdatedAt = now.UTC()
+	if err := e.store.Commit(state, "bolt_targets_amended", now.UTC()); err != nil {
+		return Directive{}, err
+	}
+	return e.directiveFor(state)
+}
+
+func validateAmendTargetPath(raw, cleaned string) error {
+	if !safeRelativePath(raw) || cleaned == "" || cleaned == "." {
+		return fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+	}
+	if cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") ||
+		cleaned == ".mya" || strings.HasPrefix(cleaned, ".mya/") ||
+		cleaned == ".worktrees" || strings.HasPrefix(cleaned, ".worktrees/") {
+		return fmt.Errorf("%w: target path %q is in a reserved directory", ErrInvalidRequest, raw)
+	}
+	return nil
 }
 
 func (e *Engine) requestApproval(state *WorkflowState, gate ApprovalGate, stage Stage, subject string, now time.Time) error {
@@ -633,7 +830,7 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		}
 	}
 	switch state.Status {
-	case StatusComplete, StatusRejected:
+	case StatusComplete, StatusRejected, StatusCanceled:
 		return Directive{Kind: DirectiveFinish, Phase: state.Phase, Stage: state.Stage, Task: string(state.Status)}, nil
 	case StatusBlocked:
 		return Directive{Kind: DirectiveWait, Phase: state.Phase, Stage: state.Stage, Task: "workflow is blocked"}, nil

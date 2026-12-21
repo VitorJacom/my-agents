@@ -21,6 +21,21 @@ type cliOutput struct {
 	Directive *Directive     `json:"directive,omitempty"`
 }
 
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(value string) error {
+	for _, part := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			*s = append(*s, trimmed)
+		}
+	}
+	return nil
+}
+
 // RunCLI executes the workflow lifecycle subcommand.
 func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if stdout == nil {
@@ -30,7 +45,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|status|list> [flags] [id]")
+		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|cancel|amend-targets|status|list> [flags] [id]")
 		return 1
 	}
 
@@ -46,7 +61,10 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
 	approveRevise := fs.Bool("revise", false, "Request revision on the pending human gate without JSON input")
 	approveReject := fs.Bool("reject", false, "Reject/close the pending human gate without JSON input")
-	approveComment := fs.String("comment", "", "Optional comment for approve/revise/reject")
+	approveComment := fs.String("comment", "", "Optional comment for approve/revise/reject/cancel/amend-targets")
+	boltFlag := fs.String("bolt", "", "Target Bolt ID for amend-targets")
+	var addTargets stringSliceFlag
+	fs.Var(&addTargets, "add", "Target file path to add (repeatable or comma-separated) for amend-targets")
 	if err := fs.Parse(rest); err != nil {
 		return 1
 	}
@@ -137,6 +155,39 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			}
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
 		}
+	case "cancel":
+		started := time.Now()
+		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
+			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+		}
+		id := strings.TrimSpace(positionals[0])
+		state, err := engine.Cancel(id, *approveComment, time.Now().UTC())
+		if err != nil {
+			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+			return workflowCLIError(stderr, action, err)
+		}
+		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
+	case "amend-targets":
+		started := time.Now()
+		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
+			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+		}
+		id := strings.TrimSpace(positionals[0])
+		directive, err := engine.AmendBoltTargets(id, *boltFlag, addTargets, *approveComment, time.Now().UTC())
+		if err != nil {
+			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+			return workflowCLIError(stderr, action, err)
+		}
+		state, err := engine.State(id)
+		if err != nil {
+			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+			return workflowCLIError(stderr, action, err)
+		}
+		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
 	case "list":
 		if len(positionals) != 0 {
 			return workflowCLIError(stderr, action, errors.New("list does not accept a workflow id"))
@@ -157,7 +208,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		return 0
 	default:
-		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, status, list)\n", action)
+		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, amend-targets, status, list)\n", action)
 		return 1
 	}
 	return 1

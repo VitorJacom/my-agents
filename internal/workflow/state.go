@@ -43,6 +43,7 @@ const (
 	StatusBlocked          WorkflowStatus = "blocked"
 	StatusComplete         WorkflowStatus = "complete"
 	StatusRejected         WorkflowStatus = "rejected"
+	StatusCanceled         WorkflowStatus = "canceled"
 
 	StageInitialize       Stage = "initialize"
 	StageIdeate           Stage = "ideate"

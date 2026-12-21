@@ -27,7 +27,7 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 	if err != nil {
 		return Result{Allowed: false, Rule: "workflow-write", Reason: fmt.Sprintf("cannot load workflow policy: %v", err)}
 	}
-	states, err := engine.List()
+	states, err := engine.ListActive()
 	if err != nil {
 		return Result{Allowed: false, Rule: "workflow-write", Reason: fmt.Sprintf("cannot load workflow state: %v", err)}
 	}
@@ -49,8 +49,15 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 				target = filepath.Join(workDir, target)
 			}
 			var authorizeErr error
-			if sameCanonicalPath(workDir, repoRoot) && singleActiveSoloBolt(active) {
-				authorizeErr = engine.AuthorizeWrite(target)
+			if sameCanonicalPath(workDir, repoRoot) && (singleActiveSoloBolt(active) || (isAGYWriteTool(input.ToolName) && singleActiveWaveExecution(active))) {
+				state := active[0]
+				if state.Stage == workflow.StageVerify {
+					authorizeErr = workflow.ErrWorkflowVerificationWriteBlocked
+				} else if bolt, sandbox, ok := owningWaveBolt(repoRoot, target, state); ok {
+					authorizeErr = engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox)
+				} else {
+					authorizeErr = engine.AuthorizeWrite(target)
+				}
 			} else {
 				authorizeErr = engine.AuthorizeWriteFromCWD(target, workDir)
 			}
@@ -107,13 +114,18 @@ func authorizeVerificationTestWrite(target, workDir, repoRoot string, states []w
 		return false
 	}
 	for _, state := range states {
-		if state.Status != workflow.StatusActive || state.Stage != workflow.StageVerify || state.PendingApproval != nil || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		if state.Status != workflow.StatusActive || state.Stage != workflow.StageVerify || state.PendingApproval != nil {
 			continue
 		}
-		sandbox := filepath.Join(repoRoot, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
-		resolvedSandbox, err := filepath.EvalSymlinks(sandbox)
-		if err == nil && insidePath(canonicalTarget, resolvedSandbox) && (insidePath(workDir, resolvedSandbox) || (sameCanonicalPath(workDir, repoRoot) && singleActiveSoloBolt(states))) {
-			return true
+		for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+			if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
+				continue
+			}
+			sandbox := filepath.Join(repoRoot, filepath.FromSlash(state.Bolts[idx].SandboxPath))
+			resolvedSandbox, err := filepath.EvalSymlinks(sandbox)
+			if err == nil && insidePath(canonicalTarget, resolvedSandbox) && (insidePath(workDir, resolvedSandbox) || (sameCanonicalPath(workDir, repoRoot) && len(states) == 1)) {
+				return true
+			}
 		}
 	}
 	return false
@@ -122,7 +134,7 @@ func authorizeVerificationTestWrite(target, workDir, repoRoot string, states []w
 func activeWorkflows(states []workflow.WorkflowState) []workflow.WorkflowState {
 	active := make([]workflow.WorkflowState, 0, len(states))
 	for _, state := range states {
-		if state.Status != workflow.StatusComplete && state.Status != workflow.StatusRejected {
+		if state.Status != workflow.StatusComplete && state.Status != workflow.StatusRejected && state.Status != workflow.StatusCanceled {
 			active = append(active, state)
 		}
 	}
@@ -161,6 +173,23 @@ func workflowRepositoryRoot(ctx context.Context, workDir string, timeout time.Du
 	}
 	// Workflows can also be used in a local non-Git directory.
 	return filepath.Abs(workDir)
+}
+
+func isAGYWriteTool(toolName string) bool {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "write_file", "edit_file", "replace_file_content", "write_to_file", "multi_replace_file_content":
+		return true
+	default:
+		return false
+	}
+}
+
+func singleActiveWaveExecution(active []workflow.WorkflowState) bool {
+	if len(active) != 1 {
+		return false
+	}
+	state := active[0]
+	return state.Status == workflow.StatusActive && state.PendingApproval == nil && (state.Stage == workflow.StageImplement || state.Stage == workflow.StageVerify)
 }
 
 func isWorkflowWriteTool(toolName string) bool {
@@ -217,6 +246,9 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox creation is allowed only for an approved Bolt"}
+	}
+	if len(segments) == 1 && isApprovedSandboxLifecycleCommand(segments[0], active) {
+		return Result{Allowed: true, Rule: "workflow-command"}
 	}
 	if len(segments) == 1 && (isBuildOrVerificationCommand(segments[0]) || isProjectAllowedCommand(repoRoot, segments[0])) {
 		if activeSandboxCWD(engine, workDir, repoRoot, active) {
@@ -491,7 +523,7 @@ func isMYAWorkflowCommand(args []string) bool {
 	// Approval is a human action and must be executed outside the agent's
 	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
-	case "start", "next", "report", "status", "list":
+	case "start", "next", "report", "status", "list", "cancel", "amend-targets":
 		return true
 	default:
 		return false
@@ -986,29 +1018,140 @@ func activeStage(states []workflow.WorkflowState, stage workflow.Stage) bool {
 	return false
 }
 
+func owningWaveBolt(repoRoot, target string, state workflow.WorkflowState) (workflow.Bolt, string, bool) {
+	resolvedTarget, err := resolveCanonicalPath(target)
+	if err != nil {
+		return workflow.Bolt{}, "", false
+	}
+	for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+		if idx < 0 || idx >= len(state.Bolts) {
+			continue
+		}
+		bolt := state.Bolts[idx]
+		if strings.TrimSpace(bolt.SandboxPath) == "" {
+			continue
+		}
+		sandbox := filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath))
+		resolvedSandbox, err := resolveCanonicalPath(sandbox)
+		if err != nil {
+			continue
+		}
+		if insidePath(resolvedTarget, resolvedSandbox) {
+			return bolt, resolvedSandbox, true
+		}
+	}
+	return workflow.Bolt{}, "", false
+}
+
+func isApprovedSandboxLifecycleCommand(args []string, active []workflow.WorkflowState) bool {
+	if len(args) < 4 || filepath.Base(args[0]) != "mya" || args[1] != "sandbox" {
+		return false
+	}
+	sub := args[2]
+	if sub != "integrate" && sub != "clean" {
+		return false
+	}
+	names := make([]string, 0, len(args)-3)
+	for i := 3; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "--") {
+			flag, value, hasEq := arg, "", false
+			if at := strings.IndexByte(arg, '='); at >= 0 {
+				flag, value, hasEq = arg[:at], arg[at+1:], true
+			}
+			switch flag {
+			case "--repo":
+				if !hasEq {
+					if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+						return false
+					}
+					i++
+					value = args[i]
+				}
+				if strings.TrimSpace(value) == "" {
+					return false
+				}
+			case "--target":
+				if sub != "integrate" {
+					return false
+				}
+				if !hasEq {
+					if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+						return false
+					}
+					i++
+					value = args[i]
+				}
+				if strings.TrimSpace(value) == "" {
+					return false
+				}
+			case "--json":
+				if hasEq {
+					if _, err := strconv.ParseBool(value); err != nil {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			return false
+		}
+		names = append(names, strings.TrimSpace(arg))
+	}
+	if len(names) == 0 {
+		return false
+	}
+	approved := make(map[string]bool)
+	for _, state := range active {
+		for k, ok := range workflow.ApprovedBoltSandboxes(state) {
+			if ok {
+				approved[k] = true
+			}
+		}
+	}
+	if len(approved) == 0 {
+		return false
+	}
+	for _, name := range names {
+		clean := filepath.ToSlash(filepath.Clean(name))
+		if name == "" || (!approved[name] && !approved[clean]) {
+			return false
+		}
+	}
+	return true
+}
+
 func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states []workflow.WorkflowState) bool {
 	workDir, err := filepath.Abs(workDir)
 	if err != nil {
 		return false
 	}
 	for _, state := range states {
-		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) {
 			continue
 		}
-		sandbox := filepath.Join(repoRoot, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
-		if insidePath(workDir, sandbox) {
-			directive, err := engine.Next(state.ID)
-			if err != nil || directive.Kind != workflow.DirectiveDispatch {
+		directive, err := engine.Next(state.ID)
+		if err != nil || directive.Kind != workflow.DirectiveDispatch || directive.Role != workflowRoleForStage(state.Stage) {
+			continue
+		}
+		for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+			if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
 				continue
 			}
-			if state.Stage != workflow.StageImplement && directive.Role == workflowRoleForStage(state.Stage) {
+			bolt := state.Bolts[idx]
+			sandbox := filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath))
+			if !insidePath(workDir, sandbox) {
+				continue
+			}
+			if state.Stage != workflow.StageImplement {
 				return true
 			}
-			if state.Stage == workflow.StageImplement && directive.Role == workflowRoleForStage(state.Stage) {
-				for _, target := range state.Bolts[state.BoltIndex].TargetFiles {
-					if engine.AuthorizeWriteFromCWD(filepath.Join(sandbox, filepath.FromSlash(target)), workDir) == nil {
-						return true
-					}
+			for _, target := range bolt.TargetFiles {
+				if engine.AuthorizeWriteForBolt(state.ID, bolt.ID, filepath.Join(sandbox, filepath.FromSlash(target)), workDir) == nil {
+					return true
 				}
 			}
 		}
@@ -1096,7 +1239,7 @@ func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot st
 		return false
 	}
 	state := states[0]
-	if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+	if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) {
 		return false
 	}
 	directive, err := engine.Next(state.ID)
@@ -1107,27 +1250,41 @@ func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot st
 	if err != nil {
 		return false
 	}
-	sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
-	sandbox, err = filepath.EvalSymlinks(sandbox)
-	if err != nil || !insidePath(sandbox, root) {
-		return false
-	}
 	resolvedWorkDir, err := filepath.EvalSymlinks(workDir)
 	if err != nil {
 		return false
 	}
-	if sandboxFlag == "" {
-		return insidePath(resolvedWorkDir, sandbox)
+	var requestedSandbox string
+	if sandboxFlag != "" {
+		requestedPath := sandboxFlag
+		if !filepath.IsAbs(requestedPath) {
+			requestedPath = filepath.Join(workDir, requestedPath)
+		}
+		requestedSandbox, err = filepath.EvalSymlinks(requestedPath)
+		if err != nil {
+			return false
+		}
 	}
-	requestedPath := sandboxFlag
-	if !filepath.IsAbs(requestedPath) {
-		requestedPath = filepath.Join(workDir, requestedPath)
+	for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+		if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
+			continue
+		}
+		sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[idx].SandboxPath))
+		sandbox, err = filepath.EvalSymlinks(sandbox)
+		if err != nil || !insidePath(sandbox, root) {
+			continue
+		}
+		if sandboxFlag == "" {
+			if insidePath(resolvedWorkDir, sandbox) {
+				return true
+			}
+			continue
+		}
+		if requestedSandbox == sandbox && (resolvedWorkDir == root || insidePath(resolvedWorkDir, sandbox)) {
+			return true
+		}
 	}
-	requestedSandbox, err := filepath.EvalSymlinks(requestedPath)
-	if err != nil || requestedSandbox != sandbox {
-		return false
-	}
-	return resolvedWorkDir == root || insidePath(resolvedWorkDir, sandbox)
+	return false
 }
 
 func isBoltExecutionStage(stage workflow.Stage) bool {

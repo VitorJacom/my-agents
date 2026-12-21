@@ -235,6 +235,71 @@ func (s *Store) List() ([]WorkflowState, error) {
 	return states, nil
 }
 
+// ListActive returns all non-terminal workflows (excluding complete, rejected,
+// and canceled) sorted by ID. It reads state.json directly to avoid replaying
+// historical events.jsonl files on hot paths, falling back to Load when a
+// snapshot is missing or fails validation.
+func (s *Store) ListActive() ([]WorkflowState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []WorkflowState{}, nil
+		}
+		return nil, fmt.Errorf("workflow: list state directory: %w", err)
+	}
+	ids := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || !workflowIDPattern.MatchString(entry.Name()) {
+			continue
+		}
+		ids = append(ids, entry.Name())
+	}
+	sort.Strings(ids)
+	states := make([]WorkflowState, 0, len(ids))
+	for _, id := range ids {
+		state, err := s.loadSnapshotFast(id)
+		if err != nil {
+			state, err = s.loadUnlocked(id)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if state.Status == StatusComplete || state.Status == StatusRejected || state.Status == StatusCanceled {
+			continue
+		}
+		states = append(states, state)
+	}
+	return states, nil
+}
+
+func (s *Store) loadSnapshotFast(id string) (WorkflowState, error) {
+	if !workflowIDPattern.MatchString(id) {
+		return WorkflowState{}, fmt.Errorf("%w: invalid workflow identifier %q", ErrInvalidRequest, id)
+	}
+	statePath := filepath.Join(s.root, id, stateFileName)
+	data, err := os.ReadFile(statePath)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	var snapshot WorkflowState
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return WorkflowState{}, err
+	}
+	snapshot, _, err = MigrateState(snapshot)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	if err := validateState(snapshot); err != nil {
+		return WorkflowState{}, err
+	}
+	if snapshot.ID != id {
+		return WorkflowState{}, fmt.Errorf("%w: snapshot id does not match directory", ErrCorruptState)
+	}
+	return snapshot, nil
+}
+
 // VerifySandboxPath checks that a reported path exists and is registered by Git
 // as a worktree belonging to this repository before any codegen directive issues.
 func (s *Store) VerifySandboxPath(raw string) error {
@@ -553,7 +618,7 @@ func validStage(stage Stage) bool {
 
 func validStatus(status WorkflowStatus) bool {
 	switch status {
-	case StatusActive, StatusAwaitingApproval, StatusBlocked, StatusComplete, StatusRejected:
+	case StatusActive, StatusAwaitingApproval, StatusBlocked, StatusComplete, StatusRejected, StatusCanceled:
 		return true
 	default:
 		return false
