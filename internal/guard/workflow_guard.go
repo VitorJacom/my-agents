@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,6 +203,9 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 	if len(segments) == 1 && isWorkflowIntegrationGateCommand(engine, segments[0], workDir, repoRoot, active) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
+	if len(segments) == 1 && isSandboxVerificationCommand(engine, segments[0], workDir, repoRoot, active) {
+		return Result{Allowed: true, Rule: "workflow-command"}
+	}
 	if len(segments) == 1 && isReadOnlyWorkflowCommand(segments[0]) {
 		return Result{Allowed: true, Rule: "workflow-command"}
 	}
@@ -274,27 +278,26 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 	if state.Status != workflow.StatusActive || state.Stage != workflow.StageReview || state.PendingApproval != nil || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
 		return false
 	}
-	values := make(map[string]string)
-	for i := 2; i < len(args); i++ {
-		if strings.HasPrefix(args[i], "--") {
-			key := strings.TrimPrefix(args[i], "--")
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				values[key] = args[i+1]
-				i++
-			}
-		}
-	}
-	if values["workflow-id"] != state.ID || values["workflow-repo"] == "" || values["test-cmd"] == "" || values["test-exit-code"] != "" || values["coverage"] == "" {
+	values, bools, ok := parseWorkflowGateFlags(args[2:])
+	if !ok || values["workflow-id"] != state.ID || values["workflow-repo"] == "" {
 		return false
 	}
-	for _, arg := range args {
-		if arg == "--skip-hygiene" || arg == "--hygiene-only" {
+	goMode := strings.TrimSpace(values["go-test-packages"]) != ""
+	if goMode {
+		if values["test-cmd"] != "" || values["coverage"] != "" || values["test-exit-code"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
 			return false
 		}
-	}
-	testCommand, err := tokenizeWorkflowCommand(values["test-cmd"])
-	if err != nil || len(testCommand) != 1 || !isBuildOrVerificationCommand(testCommand[0]) {
-		return false
+		if !safeWorkflowPackageList(values["go-test-packages"]) || (values["go-cover-packages"] != "" && !safeWorkflowPackageList(values["go-cover-packages"])) {
+			return false
+		}
+	} else {
+		if values["test-cmd"] == "" || values["coverage"] == "" || values["test-exit-code"] != "" || values["go-test-packages"] != "" || values["go-cover-packages"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
+			return false
+		}
+		testCommand, err := tokenizeWorkflowCommand(values["test-cmd"])
+		if err != nil || len(testCommand) != 1 || !isBuildOrVerificationCommand(testCommand[0]) {
+			return false
+		}
 	}
 	root, err := filepath.EvalSymlinks(repoRoot)
 	if err != nil {
@@ -309,8 +312,11 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 	if err != nil {
 		return false
 	}
-	workDir, err = filepath.EvalSymlinks(workDir)
-	if err != nil || workDir != sandbox {
+	resolvedWorkDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return false
+	}
+	if resolvedWorkDir != sandbox && resolvedWorkDir != root {
 		return false
 	}
 	if values["repo"] != "" {
@@ -318,9 +324,84 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 		if err != nil || repo != sandbox {
 			return false
 		}
+	} else if resolvedWorkDir != sandbox {
+		// At the repository root, the CLI's default --repo would target the root.
+		return false
 	}
 	if _, _, err := engine.VerifyImplementationFingerprint(state.ID); err != nil {
 		return false
+	}
+	return true
+}
+
+// parseWorkflowGateFlags accepts only the gate options that preserve measured
+// coverage and workflow binding. Values may use either --flag=value or
+// --flag value, matching Go's flag package.
+func parseWorkflowGateFlags(args []string) (map[string]string, map[string]bool, bool) {
+	valueFlags := map[string]bool{
+		"workflow-id": true, "workflow-repo": true, "repo": true,
+		"go-test-packages": true, "go-cover-packages": true,
+		"test-cmd": true, "coverage": true, "test-exit-code": true,
+		"min-coverage": true, "test-timeout": true,
+	}
+	boolFlags := map[string]bool{"json": true, "skip-hygiene": true, "hygiene-only": true}
+	values := make(map[string]string)
+	bools := make(map[string]bool)
+	seen := make(map[string]bool)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "--") {
+			return nil, nil, false
+		}
+		flag := strings.TrimPrefix(arg, "--")
+		value, hasEquals := "", false
+		if at := strings.IndexByte(flag, '='); at >= 0 {
+			value, hasEquals = flag[at+1:], true
+			flag = flag[:at]
+		}
+		if seen[flag] {
+			return nil, nil, false
+		}
+		seen[flag] = true
+		if valueFlags[flag] {
+			if !hasEquals {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return nil, nil, false
+				}
+				i++
+				value = args[i]
+			}
+			if strings.TrimSpace(value) == "" {
+				return nil, nil, false
+			}
+			values[flag] = value
+			continue
+		}
+		if boolFlags[flag] {
+			if hasEquals {
+				if _, err := strconv.ParseBool(value); err != nil {
+					return nil, nil, false
+				}
+			}
+			// The hygiene bypass flags are forbidden by presence, including an
+			// explicit false value. json's value does not affect authorization.
+			bools[flag] = flag != "json"
+			continue
+		}
+		return nil, nil, false
+	}
+	return values, bools, true
+}
+
+func safeWorkflowPackageList(raw string) bool {
+	patterns := strings.Fields(strings.ReplaceAll(raw, ",", " "))
+	if len(patterns) == 0 {
+		return false
+	}
+	for _, pattern := range patterns {
+		if !safePackageArgument(pattern) {
+			return false
+		}
 	}
 	return true
 }
@@ -574,81 +655,235 @@ func isReadOnlyWorkflowCommand(args []string) bool {
 		}
 		return true
 	case "git":
-		if len(args) < 2 {
-			return false
-		}
-		switch args[1] {
-		case "status", "diff", "log", "show", "rev-parse":
-			for _, arg := range args[2:] {
-				if arg == "--output" || strings.HasPrefix(arg, "--output=") || arg == "-o" {
-					return false
-				}
-			}
-			return true
-		case "worktree":
-			return (len(args) == 3 && args[2] == "list") || (len(args) == 4 && args[2] == "list" && args[3] == "--porcelain")
-		case "branch":
-			if len(args) == 3 && args[2] == "--show-current" {
-				return true
-			}
-			listingFlag := false
-			for _, arg := range args[2:] {
-				switch arg {
-				case "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--no-color", "--color", "--abbrev", "--no-abbrev":
-					if arg == "--list" || arg == "-l" || arg == "-a" || arg == "--all" || arg == "-r" || arg == "--remotes" {
-						listingFlag = true
-					}
-				default:
-					if !strings.HasPrefix(arg, "--sort=") && !strings.HasPrefix(arg, "--format=") && !strings.HasPrefix(arg, "--color=") {
-						return false
-					}
-				}
-			}
-			return listingFlag
-		case "config":
-			mode := ""
-			positionalCount := 0
-			for _, arg := range args[2:] {
-				switch arg {
-				case "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope", "--local", "--global", "--system", "--worktree", "--null", "-z", "--name-only":
-					currentMode := ""
-					switch arg {
-					case "--get", "--get-all", "--get-regexp":
-						currentMode = arg
-					case "--list", "-l":
-						currentMode = "list"
-					}
-					if currentMode != "" {
-						if mode != "" && mode != currentMode {
-							return false
-						}
-						mode = currentMode
-					}
-				case "--file", "-f", "--blob", "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section":
-					return false
-				default:
-					if strings.HasPrefix(arg, "-") {
-						return false
-					}
-					positionalCount++
-				}
-			}
-			switch mode {
-			case "list":
-				return positionalCount == 0
-			case "--get", "--get-all", "--get-regexp":
-				return positionalCount == 1
-			default:
-				return false
-			}
-		default:
-			return false
-		}
+		return isReadOnlyGitCommand(args[1:])
+	case "mya":
+		return isReadOnlyMYACommand(args[1:])
 	case "go":
 		return len(args) >= 2 && (args[1] == "version" || args[1] == "list")
 	default:
 		return false
 	}
+}
+
+func isReadOnlyGitCommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "-C" {
+		if len(args) < 3 || args[1] == "" || strings.HasPrefix(args[1], "-") {
+			return false
+		}
+		args = args[2:]
+	} else if strings.HasPrefix(args[0], "-C") {
+		if len(args[0]) == 2 {
+			return false
+		}
+		args = args[1:]
+	}
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") {
+		return false
+	}
+	command := args[0]
+	args = args[1:]
+	switch command {
+	case "status", "diff", "log", "show", "rev-parse":
+		for _, arg := range args {
+			if arg == "--output" || strings.HasPrefix(arg, "--output=") || strings.HasPrefix(arg, "-o") || arg == "--ext-diff" || arg == "--textconv" {
+				return false
+			}
+		}
+		return true
+	case "worktree":
+		return (len(args) == 1 && args[0] == "list") || (len(args) == 2 && args[0] == "list" && args[1] == "--porcelain")
+	case "branch":
+		if len(args) == 1 && args[0] == "--show-current" {
+			return true
+		}
+		listingFlag := false
+		for _, arg := range args {
+			switch arg {
+			case "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--no-color", "--color", "--abbrev", "--no-abbrev":
+				if arg == "--list" || arg == "-l" || arg == "-a" || arg == "--all" || arg == "-r" || arg == "--remotes" {
+					listingFlag = true
+				}
+			default:
+				if !strings.HasPrefix(arg, "--sort=") && !strings.HasPrefix(arg, "--format=") && !strings.HasPrefix(arg, "--color=") {
+					return false
+				}
+			}
+		}
+		return listingFlag
+	case "config":
+		mode := ""
+		positionalCount := 0
+		for _, arg := range args {
+			switch arg {
+			case "--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--show-scope", "--local", "--global", "--system", "--worktree", "--null", "-z", "--name-only":
+				currentMode := ""
+				switch arg {
+				case "--get", "--get-all", "--get-regexp":
+					currentMode = arg
+				case "--list", "-l":
+					currentMode = "list"
+				}
+				if currentMode != "" {
+					if mode != "" && mode != currentMode {
+						return false
+					}
+					mode = currentMode
+				}
+			case "--file", "-f", "--blob", "--unset", "--unset-all", "--add", "--replace-all", "--edit", "-e", "--remove-section", "--rename-section":
+				return false
+			default:
+				if strings.HasPrefix(arg, "-") {
+					return false
+				}
+				positionalCount++
+			}
+		}
+		switch mode {
+		case "list":
+			return positionalCount == 0
+		case "--get", "--get-all", "--get-regexp":
+			return positionalCount == 1
+		default:
+			return false
+		}
+	case "check-ignore":
+		return isReadOnlyGitCheckIgnore(args)
+	default:
+		return false
+	}
+}
+
+func isReadOnlyGitCheckIgnore(args []string) bool {
+	paths := 0
+	pathMode := false
+	for _, arg := range args {
+		if pathMode {
+			if arg == "" {
+				return false
+			}
+			paths++
+			continue
+		}
+		if arg == "--" {
+			pathMode = true
+			continue
+		}
+		switch arg {
+		case "-q", "--quiet", "-v", "--verbose", "-n", "--non-matching", "-z", "--null", "--no-index":
+			continue
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return false
+			}
+			paths++
+		}
+	}
+	return paths > 0
+}
+
+func isReadOnlyMYACommand(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "version":
+		return len(args) == 1
+	case "validate-interface-contract":
+		if len(args) > 2 {
+			return false
+		}
+		for _, arg := range args[1:] {
+			if strings.HasPrefix(arg, "-") {
+				return false
+			}
+		}
+		return true
+	case "trace":
+		return readOnlyTraceFlags(args[1:])
+	case "sandbox":
+		// integrate and clean mutate worktrees but carry no workflow evidence
+		// binding; they remain gated until no workflow is active.
+		return len(args) >= 2 && args[1] == "list" && readOnlySandboxListFlags(args[2:])
+	default:
+		return false
+	}
+}
+
+func readOnlyTraceFlags(args []string) bool {
+	seen := make(map[string]bool)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, value, hasValue := arg, "", false
+		if at := strings.IndexByte(arg, '='); at >= 0 {
+			flag, value, hasValue = arg[:at], arg[at+1:], true
+		}
+		if seen[flag] {
+			return false
+		}
+		seen[flag] = true
+		switch flag {
+		case "--blocks-only":
+			if hasValue {
+				if _, err := strconv.ParseBool(value); err != nil {
+					return false
+				}
+			}
+		case "--tail", "--log-path":
+			if !hasValue {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return false
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func readOnlySandboxListFlags(args []string) bool {
+	seen := make(map[string]bool)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		flag, value, hasValue := arg, "", false
+		if at := strings.IndexByte(arg, '='); at >= 0 {
+			flag, value, hasValue = arg[:at], arg[at+1:], true
+		}
+		if seen[flag] {
+			return false
+		}
+		seen[flag] = true
+		switch flag {
+		case "--json":
+			if hasValue {
+				if _, err := strconv.ParseBool(value); err != nil {
+					return false
+				}
+			}
+		case "--repo":
+			if !hasValue {
+				if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+					return false
+				}
+				i++
+				value = args[i]
+			}
+			if value == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func isBuildOrVerificationCommand(args []string) bool {
@@ -766,10 +1001,10 @@ func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states 
 			if err != nil || directive.Kind != workflow.DirectiveDispatch {
 				continue
 			}
-			if state.Stage == workflow.StageVerify && directive.Role == "quality-engineer" {
+			if state.Stage != workflow.StageImplement && directive.Role == workflowRoleForStage(state.Stage) {
 				return true
 			}
-			if state.Stage == workflow.StageImplement && directive.Role == "implementer" {
+			if state.Stage == workflow.StageImplement && directive.Role == workflowRoleForStage(state.Stage) {
 				for _, target := range state.Bolts[state.BoltIndex].TargetFiles {
 					if engine.AuthorizeWriteFromCWD(filepath.Join(sandbox, filepath.FromSlash(target)), workDir) == nil {
 						return true
@@ -779,6 +1014,137 @@ func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states 
 		}
 	}
 	return false
+}
+
+func isSandboxVerificationCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, states []workflow.WorkflowState) bool {
+	if len(args) == 0 {
+		return false
+	}
+	base := filepath.Base(args[0])
+	switch base {
+	case "go":
+		if len(args) < 2 || (args[1] != "test" && args[1] != "vet") {
+			return false
+		}
+		command := []string{args[0], args[1]}
+		var sandboxFlag string
+		for i := 2; i < len(args); i++ {
+			arg := args[i]
+			if arg == "-C" {
+				if sandboxFlag != "" || i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") || args[i+1] == "" {
+					return false
+				}
+				i++
+				sandboxFlag = args[i]
+				continue
+			}
+			if strings.HasPrefix(arg, "-C") {
+				if sandboxFlag != "" || len(arg) == 2 {
+					return false
+				}
+				sandboxFlag = strings.TrimPrefix(arg, "-C")
+				continue
+			}
+			command = append(command, arg)
+		}
+		if !isBuildOrVerificationCommand(command) {
+			return false
+		}
+		return approvedBoltSandboxForCommand(engine, workDir, repoRoot, states, sandboxFlag)
+	case "make":
+		var sandboxFlag string
+		targets := make([]string, 0, len(args)-1)
+		for i := 1; i < len(args); i++ {
+			arg := args[i]
+			if arg == "-C" {
+				if sandboxFlag != "" || i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") || args[i+1] == "" {
+					return false
+				}
+				i++
+				sandboxFlag = args[i]
+				continue
+			}
+			if strings.HasPrefix(arg, "-C") {
+				if sandboxFlag != "" || len(arg) == 2 {
+					return false
+				}
+				sandboxFlag = strings.TrimPrefix(arg, "-C")
+				continue
+			}
+			if strings.HasPrefix(arg, "-") || strings.Contains(arg, "=") || !allowedSandboxMakeTarget(arg) {
+				return false
+			}
+			targets = append(targets, arg)
+		}
+		return len(targets) > 0 && approvedBoltSandboxForCommand(engine, workDir, repoRoot, states, sandboxFlag)
+	default:
+		return false
+	}
+}
+
+func allowedSandboxMakeTarget(target string) bool {
+	switch target {
+	case "vet", "demo", "test":
+		return true
+	default:
+		return false
+	}
+}
+
+func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot string, states []workflow.WorkflowState, sandboxFlag string) bool {
+	if engine == nil || len(states) != 1 {
+		return false
+	}
+	state := states[0]
+	if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+		return false
+	}
+	directive, err := engine.Next(state.ID)
+	if err != nil || directive.Kind != workflow.DirectiveDispatch || directive.Role != workflowRoleForStage(state.Stage) {
+		return false
+	}
+	root, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		return false
+	}
+	sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
+	sandbox, err = filepath.EvalSymlinks(sandbox)
+	if err != nil || !insidePath(sandbox, root) {
+		return false
+	}
+	resolvedWorkDir, err := filepath.EvalSymlinks(workDir)
+	if err != nil {
+		return false
+	}
+	if sandboxFlag == "" {
+		return insidePath(resolvedWorkDir, sandbox)
+	}
+	requestedPath := sandboxFlag
+	if !filepath.IsAbs(requestedPath) {
+		requestedPath = filepath.Join(workDir, requestedPath)
+	}
+	requestedSandbox, err := filepath.EvalSymlinks(requestedPath)
+	if err != nil || requestedSandbox != sandbox {
+		return false
+	}
+	return resolvedWorkDir == root || insidePath(resolvedWorkDir, sandbox)
+}
+
+func isBoltExecutionStage(stage workflow.Stage) bool {
+	return stage == workflow.StageImplement || stage == workflow.StageVerify || stage == workflow.StageReview
+}
+
+func workflowRoleForStage(stage workflow.Stage) string {
+	switch stage {
+	case workflow.StageImplement:
+		return "implementer"
+	case workflow.StageVerify:
+		return "quality-engineer"
+	case workflow.StageReview:
+		return "reviewer"
+	default:
+		return ""
+	}
 }
 
 func insidePath(target, root string) bool {
