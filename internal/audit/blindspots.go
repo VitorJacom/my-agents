@@ -153,10 +153,89 @@ func sortedToolCounts(m map[string]int) []toolCount {
 	return out
 }
 
+type blockEvent struct {
+	sessionID string
+	turnID    string
+	ts        time.Time
+	hasTS     bool
+}
+
+type blockKey struct {
+	runtime string
+	cwd     string
+	target  string
+}
+
+func parseEntryTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339, raw); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
+}
+
+func isSuppressedByBlock(e Entry, blocks map[blockKey][]blockEvent) bool {
+	key := blockKey{
+		runtime: strings.TrimSpace(e.Runtime),
+		cwd:     strings.TrimSpace(e.CWD),
+		target:  strings.TrimSpace(e.Target),
+	}
+	candidates := blocks[key]
+	if len(candidates) == 0 {
+		return false
+	}
+	sess := strings.TrimSpace(e.SessionID)
+	turn := strings.TrimSpace(e.TurnID)
+	allowTS, hasAllowTS := parseEntryTime(e.Timestamp)
+	for _, b := range candidates {
+		if sess != "" && turn != "" && b.sessionID == sess && b.turnID == turn {
+			return true
+		}
+		if hasAllowTS && b.hasTS {
+			diff := allowTS.Sub(b.ts)
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= 2*time.Second {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func analyzeBlindspots(entries []Entry, labels map[string]labelRecord) blindspotsReport {
 	var rep blindspotsReport
 	allowedBins := map[string]int{}
 	passThroughTools := map[string]int{}
+	blocks := map[blockKey][]blockEvent{}
+
+	for _, e := range entries {
+		if !strings.EqualFold(strings.TrimSpace(e.Event), "guard") {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(e.Decision)) != "block" {
+			continue
+		}
+		ts, hasTS := parseEntryTime(e.Timestamp)
+		key := blockKey{
+			runtime: strings.TrimSpace(e.Runtime),
+			cwd:     strings.TrimSpace(e.CWD),
+			target:  strings.TrimSpace(e.Target),
+		}
+		blocks[key] = append(blocks[key], blockEvent{
+			sessionID: strings.TrimSpace(e.SessionID),
+			turnID:    strings.TrimSpace(e.TurnID),
+			ts:        ts,
+			hasTS:     hasTS,
+		})
+	}
 
 	for _, e := range entries {
 		if !strings.EqualFold(strings.TrimSpace(e.Event), "guard") {
@@ -188,6 +267,9 @@ func analyzeBlindspots(entries []Entry, labels map[string]labelRecord) blindspot
 		}
 
 		if signals := classifyAllowedRisks(e); len(signals) > 0 {
+			if decision == "allow" && isSuppressedByBlock(e, blocks) {
+				continue
+			}
 			id := entryID(e)
 			var existingLabel string
 			if labels != nil {

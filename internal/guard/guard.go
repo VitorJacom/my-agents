@@ -1118,12 +1118,14 @@ func recordGuardAudit(
 	if hasRepoRoot {
 		if engine, openErr := workflow.Open(auditRepo); openErr == nil {
 			if states, listErr := engine.List(); listErr == nil {
-				if active := activeWorkflows(states); len(active) == 1 {
-					wfID = active[0].ID
-					stage = string(active[0].Stage)
-					if active[0].BoltIndex >= 0 && active[0].BoltIndex < len(active[0].Bolts) {
-						boltID = active[0].Bolts[active[0].BoltIndex].ID
+				if active := activeWorkflows(states); len(active) > 0 {
+					attrTarget := target
+					if strings.EqualFold(strings.TrimSpace(toolName), "apply_patch") && strings.Contains(target, "***") {
+						if patchPaths := extractPatchPaths(target); len(patchPaths) > 0 {
+							attrTarget = patchPaths[0]
+						}
 					}
+					wfID, stage, boltID = attributeActiveWorkflow(auditRepo, repoDir, attrTarget, active)
 				}
 			}
 		}

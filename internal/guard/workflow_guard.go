@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -49,12 +50,21 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 				target = filepath.Join(workDir, target)
 			}
 			var authorizeErr error
-			if sameCanonicalPath(workDir, repoRoot) && (singleActiveSoloBolt(active) || (isAGYWriteTool(input.ToolName) && singleActiveWaveExecution(active))) {
-				state := active[0]
-				if state.Stage == workflow.StageVerify {
-					authorizeErr = workflow.ErrWorkflowVerificationWriteBlocked
-				} else if bolt, sandbox, ok := owningWaveBolt(repoRoot, target, state); ok {
-					authorizeErr = engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox)
+			if sameCanonicalPath(workDir, repoRoot) {
+				state, bolt, sandbox, found, ambiguous := owningActiveBolt(repoRoot, target, active)
+				if ambiguous {
+					return Result{Allowed: false, Rule: "workflow-write", Reason: workflow.ErrWorkflowWriteBlocked.Error() + ": multiple active workflows claim target sandbox"}
+				}
+				if found {
+					if isSoloBolt(state) || isAGYWriteTool(input.ToolName) || strings.EqualFold(strings.TrimSpace(input.ToolName), "apply_patch") {
+						if state.Stage == workflow.StageVerify {
+							authorizeErr = workflow.ErrWorkflowVerificationWriteBlocked
+						} else {
+							authorizeErr = engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox)
+						}
+					} else {
+						authorizeErr = engine.AuthorizeWriteFromCWD(target, workDir)
+					}
 				} else {
 					authorizeErr = engine.AuthorizeWrite(target)
 				}
@@ -119,7 +129,7 @@ func authorizeVerificationTestWrite(target, workDir, repoRoot string, states []w
 			if err != nil || !insidePath(canonicalTarget, resolvedSandbox) {
 				continue
 			}
-			if !insidePath(workDir, resolvedSandbox) && !(sameCanonicalPath(workDir, repoRoot) && len(states) == 1) {
+			if !insidePath(workDir, resolvedSandbox) && !sameCanonicalPath(workDir, repoRoot) {
 				continue
 			}
 			rel, err := filepath.Rel(resolvedSandbox, canonicalTarget)
@@ -166,7 +176,7 @@ func workflowRepositoryRoot(ctx context.Context, workDir string, timeout time.Du
 			if absErr != nil {
 				return "", absErr
 			}
-			// Linked worktrees share the main checkout's .git directory.
+			// Linked worktrees share the main checkout .git directory.
 			if filepath.Base(filepath.Clean(abs)) == ".git" {
 				return filepath.Dir(abs), nil
 			}
@@ -286,11 +296,21 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		if singleChainItem && isMYAApprovalCommand(norm) && chatApprovalEnabled(repoRoot) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
-		if isMYAAllowCmdCommand(norm) && !chatApprovalEnabled(repoRoot) {
-			return Result{Allowed: false, Rule: "workflow-command", Reason: "allow-cmd requires terminal execution unless approval_mode is chat"}
-		}
-		if singleChainItem && isMYAAllowCmdCommand(norm) && chatApprovalEnabled(repoRoot) {
-			return Result{Allowed: true, Rule: "workflow-command"}
+		if isMYAAllowCmdCommand(norm) {
+			if !chatApprovalEnabled(repoRoot) {
+				return Result{Allowed: false, Rule: "workflow-command", Reason: "allow-cmd requires terminal execution unless approval_mode is chat"}
+			}
+			if bin := allowCmdTargetBinary(norm); isScriptInterpreterBinary(bin) {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-command",
+					Reason:  fmt.Sprintf("allow-cmd for script interpreter %q requires terminal execution", bin),
+					Hint:    "run 'mya allow-cmd <binary>' directly in your terminal if this project requires it",
+				}
+			}
+			if singleChainItem {
+				return Result{Allowed: true, Rule: "workflow-command"}
+			}
 		}
 		if singleChainItem && isWorkflowIntegrationGateCommand(engine, norm, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
@@ -298,7 +318,7 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		if isSandboxVerificationCommand(engine, seg, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
-		if isReadOnlyWorkflowCommand(norm) {
+		if isReadOnlyWorkflowCommand(stripReadOnlyNegation(norm)) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isArtifactDirCreationCommand(seg, virtualCWD, repoRoot, active) {
@@ -320,6 +340,14 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isBuildOrVerificationCommand(seg) || isProjectAllowedCommand(repoRoot, seg) {
+			if isInlineEvalFileWrite(seg) {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-command",
+					Reason:  "inline script file mutation is blocked while a workflow is active",
+					Hint:    "use structured file edit tools targeting the approved Bolt files instead of inline script writes",
+				}
+			}
 			inSandbox := activeSandboxCWD(engine, virtualCWD, repoRoot, active)
 			allowedFromRoot := !inSandbox && isProjectAllowedCommand(repoRoot, seg) && sameCanonicalPath(virtualCWD, repoRoot) && hasApprovedSandboxPathFlag(seg, virtualCWD, repoRoot, active)
 			if inSandbox || allowedFromRoot {
@@ -338,7 +366,7 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		}
 		allReadOnly := true
 		for _, seg := range segments {
-			if !isReadOnlyWorkflowCommand(normalizeMYACommand(seg, repoRoot)) {
+			if !isReadOnlyWorkflowCommand(stripReadOnlyNegation(normalizeMYACommand(seg, repoRoot))) {
 				allReadOnly = false
 				break
 			}
@@ -349,7 +377,7 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		// Allow verification or project-allowed command piped to read-only viewers.
 		restReadOnly := true
 		for _, seg := range segments[1:] {
-			if !isReadOnlyWorkflowCommand(normalizeMYACommand(seg, repoRoot)) {
+			if !isReadOnlyWorkflowCommand(stripReadOnlyNegation(normalizeMYACommand(seg, repoRoot))) {
 				restReadOnly = false
 				break
 			}
@@ -402,9 +430,9 @@ func resolveAllowedCDTarget(args []string, virtualCWD, repoRoot string, active [
 			}
 		}
 	}
-	if len(active) == 1 {
-		if resolvedRoot, err := resolveCanonicalPath(repoRoot); err == nil {
-			if isInsideApprovedBoltSandbox(canonicalTarget, resolvedRoot, workflow.ApprovedBoltSandboxes(active[0])) {
+	if resolvedRoot, err := resolveCanonicalPath(repoRoot); err == nil {
+		for _, state := range active {
+			if isInsideApprovedBoltSandbox(canonicalTarget, resolvedRoot, workflow.ApprovedBoltSandboxes(state)) {
 				return canonicalTarget, true
 			}
 		}
@@ -416,13 +444,18 @@ func hasApprovedSandboxPathFlag(args []string, workDir, repoRoot string, active 
 	if len(args) < 2 {
 		return false
 	}
+	isCurl := filepath.Base(args[0]) == "curl"
 	found := false
 	for i := 1; i < len(args); i++ {
 		arg := args[i]
+		if isCurl && (arg == "-O" || arg == "--remote-name" || arg == "--remote-name-all" ||
+			(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.ContainsRune(arg[1:], 'O'))) {
+			return false
+		}
 		var value string
 		matched := false
 		switch {
-		case arg == "--path" || arg == "--prefix" || arg == "--cwd" || arg == "--dir" || arg == "-C":
+		case arg == "--path" || arg == "--prefix" || arg == "--cwd" || arg == "--dir" || arg == "-C" || (isCurl && (arg == "-o" || arg == "--output")):
 			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
 				return false
 			}
@@ -440,6 +473,12 @@ func hasApprovedSandboxPathFlag(args []string, workDir, repoRoot string, active 
 			matched = true
 		case strings.HasPrefix(arg, "--dir="):
 			value = strings.TrimPrefix(arg, "--dir=")
+			matched = true
+		case isCurl && strings.HasPrefix(arg, "--output="):
+			value = strings.TrimPrefix(arg, "--output=")
+			matched = true
+		case isCurl && strings.HasPrefix(arg, "-o") && len(arg) > 2:
+			value = strings.TrimPrefix(arg, "-o")
 			matched = true
 		case strings.HasPrefix(arg, "-C") && len(arg) > 2:
 			value = strings.TrimPrefix(arg, "-C")
@@ -678,15 +717,26 @@ func workflowDeniedHint(seg []string) string {
 }
 
 func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
-	if len(args) < 3 || filepath.Base(args[0]) != "mya" || (args[1] != "contract-integration-gate" && args[1] != "gate") || len(active) != 1 {
-		return false
-	}
-	state := active[0]
-	if state.Status != workflow.StatusActive || state.Stage != workflow.StageReview || state.PendingApproval != nil || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+	if len(args) < 3 || filepath.Base(args[0]) != "mya" || (args[1] != "contract-integration-gate" && args[1] != "gate") || len(active) == 0 {
 		return false
 	}
 	values, bools, ok := parseWorkflowGateFlags(args[2:])
-	if !ok || values["workflow-id"] != state.ID || values["workflow-repo"] == "" {
+	if !ok || values["workflow-id"] == "" || values["workflow-repo"] == "" {
+		return false
+	}
+	var state workflow.WorkflowState
+	found := false
+	for _, candidate := range active {
+		if candidate.ID == values["workflow-id"] {
+			state = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	if state.Status != workflow.StatusActive || state.Stage != workflow.StageReview || state.PendingApproval != nil || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
 		return false
 	}
 	goMode := strings.TrimSpace(values["go-test-packages"]) != ""
@@ -706,20 +756,24 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 			return false
 		}
 	}
-	root, err := filepath.EvalSymlinks(repoRoot)
+	root, err := resolveCanonicalPath(repoRoot)
 	if err != nil {
 		return false
 	}
-	providedRoot, err := filepath.EvalSymlinks(values["workflow-repo"])
+	providedRootPath := values["workflow-repo"]
+	if !filepath.IsAbs(providedRootPath) {
+		providedRootPath = filepath.Join(workDir, providedRootPath)
+	}
+	providedRoot, err := resolveCanonicalPath(providedRootPath)
 	if err != nil || providedRoot != root {
 		return false
 	}
 	sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
-	sandbox, err = filepath.EvalSymlinks(sandbox)
+	sandbox, err = resolveCanonicalPath(sandbox)
 	if err != nil {
 		return false
 	}
-	resolvedWorkDir, err := filepath.EvalSymlinks(workDir)
+	resolvedWorkDir, err := resolveCanonicalPath(workDir)
 	if err != nil {
 		return false
 	}
@@ -727,12 +781,16 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 		return false
 	}
 	if values["repo"] != "" {
-		repo, err := filepath.EvalSymlinks(values["repo"])
+		repoPath := values["repo"]
+		if !filepath.IsAbs(repoPath) {
+			repoPath = filepath.Join(workDir, repoPath)
+		}
+		repo, err := resolveCanonicalPath(repoPath)
 		if err != nil || repo != sandbox {
 			return false
 		}
 	} else if resolvedWorkDir != sandbox {
-		// At the repository root, the CLI's default --repo would target the root.
+		// At the repository root, the CLI default --repo would target the root.
 		return false
 	}
 	if _, _, err := engine.VerifyImplementationFingerprint(state.ID); err != nil {
@@ -743,7 +801,7 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 
 // parseWorkflowGateFlags accepts only the gate options that preserve measured
 // coverage and workflow binding. Values may use either --flag=value or
-// --flag value, matching Go's flag package.
+// --flag value, matching Go flag package.
 func parseWorkflowGateFlags(args []string) (map[string]string, map[string]bool, bool) {
 	valueFlags := map[string]bool{
 		"workflow-id": true, "workflow-repo": true, "repo": true,
@@ -791,7 +849,7 @@ func parseWorkflowGateFlags(args []string) (map[string]string, map[string]bool, 
 				}
 			}
 			// The hygiene bypass flags are forbidden by presence, including an
-			// explicit false value. json's value does not affect authorization.
+			// explicit false value. json flag value does not affect authorization.
 			bools[flag] = flag != "json"
 			continue
 		}
@@ -964,18 +1022,25 @@ func isPureReadOnlySegments(segments [][]string, repoRoot string) bool {
 		return false
 	}
 	for _, seg := range segments {
-		if !isReadOnlyWorkflowCommand(normalizeMYACommand(seg, repoRoot)) {
+		if !isReadOnlyWorkflowCommand(stripReadOnlyNegation(normalizeMYACommand(seg, repoRoot))) {
 			return false
 		}
 	}
 	return true
 }
 
+func stripReadOnlyNegation(args []string) []string {
+	if len(args) >= 2 && args[0] == "!" {
+		return args[1:]
+	}
+	return args
+}
+
 func isMYAWorkflowCommand(args []string) bool {
 	if len(args) < 3 || filepath.Base(args[0]) != "mya" || args[1] != "workflow" {
 		return false
 	}
-	// Approval is a human action and must be executed outside the agent's
+	// Approval is a human action and must be executed outside the agent
 	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
 	case "start", "next", "report", "status", "list", "cancel", "amend-targets":
@@ -993,6 +1058,158 @@ func isMYAApprovalCommand(args []string) bool {
 		return true
 	}
 	return len(args) >= 3 && args[1] == "workflow" && args[2] == "approve"
+}
+
+var scriptInterpreterBinaries = map[string]struct{}{
+	"python":  {},
+	"python3": {},
+	"node":    {},
+	"ruby":    {},
+	"perl":    {},
+	"php":     {},
+	"lua":     {},
+	"awk":     {},
+	"gawk":    {},
+	"mawk":    {},
+}
+
+func isScriptInterpreterBinary(bin string) bool {
+	lower := strings.ToLower(filepath.Base(strings.TrimSpace(bin)))
+	if lower == "" {
+		return false
+	}
+	if _, ok := scriptInterpreterBinaries[lower]; ok {
+		return true
+	}
+	return strings.HasPrefix(lower, "python3.") || strings.HasPrefix(lower, "python2")
+}
+
+func allowCmdTargetBinary(args []string) string {
+	for i := 2; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			if i+1 < len(args) {
+				return strings.TrimSpace(args[i+1])
+			}
+			return ""
+		}
+		if arg == "--repo" || arg == "-repo" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--repo=") || strings.HasPrefix(arg, "-repo=") ||
+			arg == "--json" || arg == "-json" ||
+			strings.HasPrefix(arg, "--json=") || strings.HasPrefix(arg, "-json=") {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return strings.TrimSpace(arg)
+	}
+	return ""
+}
+
+var (
+	pyOpenWriteRe = regexp.MustCompile(`open\s*\([^)]*(?:['"](?:w|wb|wt|w\+|wb\+|a|ab|at|a\+|ab\+|x|xb|r\+|rb\+)['"]|mode\s*=\s*['"](?:w|a|x))`)
+	rbPlOpenRe    = regexp.MustCompile(`open\s*\([^)]*['"]\s*>`)
+)
+
+func isInlineEvalFileWrite(args []string) bool {
+	if len(args) < 3 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(args[0]))
+	isPython := base == "python" || base == "python3" || strings.HasPrefix(base, "python3.") || strings.HasPrefix(base, "python2")
+	isNode := base == "node"
+	isRuby := base == "ruby"
+	isPerl := base == "perl"
+	if !isPython && !isNode && !isRuby && !isPerl {
+		return false
+	}
+	var scripts []string
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case isNode && (arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print"):
+			if i+1 < len(args) {
+				i++
+				scripts = append(scripts, args[i])
+			}
+		case isNode && strings.HasPrefix(arg, "--eval="):
+			scripts = append(scripts, strings.TrimPrefix(arg, "--eval="))
+		case isNode && strings.HasPrefix(arg, "--print="):
+			scripts = append(scripts, strings.TrimPrefix(arg, "--print="))
+		case isNode && strings.HasPrefix(arg, "-e="):
+			scripts = append(scripts, strings.TrimPrefix(arg, "-e="))
+		case isNode && strings.HasPrefix(arg, "-p="):
+			scripts = append(scripts, strings.TrimPrefix(arg, "-p="))
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) > 1:
+			cluster := arg[1:]
+			switch {
+			case isPython:
+				if idx := strings.IndexByte(cluster, 'c'); idx >= 0 {
+					if suffix := cluster[idx+1:]; suffix != "" {
+						scripts = append(scripts, suffix)
+					} else if i+1 < len(args) {
+						i++
+						scripts = append(scripts, args[i])
+					}
+				}
+			case isRuby || isPerl:
+				if idx := strings.IndexByte(cluster, 'e'); idx >= 0 {
+					if suffix := cluster[idx+1:]; suffix != "" {
+						scripts = append(scripts, suffix)
+					} else if i+1 < len(args) {
+						i++
+						scripts = append(scripts, args[i])
+					}
+				}
+			case isNode:
+				if idx := strings.IndexAny(cluster, "ep"); idx >= 0 {
+					if suffix := cluster[idx+1:]; strings.Trim(suffix, "ep") != "" {
+						scripts = append(scripts, suffix)
+					} else if i+1 < len(args) {
+						i++
+						scripts = append(scripts, args[i])
+					}
+				}
+			}
+		}
+	}
+	if len(scripts) == 0 {
+		return false
+	}
+	for _, script := range scripts {
+		if isPython {
+			for _, token := range []string{".write_text(", ".write_bytes(", "os.remove(", "os.unlink(", "os.rename(", "os.replace(", "shutil.rmtree(", "shutil.move(", "shutil.copy"} {
+				if strings.Contains(script, token) {
+					return true
+				}
+			}
+			if pyOpenWriteRe.MatchString(script) {
+				return true
+			}
+		}
+		if isNode {
+			for _, token := range []string{"writeFileSync(", "writeFile(", "appendFileSync(", "appendFile(", "rmSync(", "unlinkSync(", "renameSync(", "truncateSync(", "createWriteStream("} {
+				if strings.Contains(script, token) {
+					return true
+				}
+			}
+		}
+		if isRuby || isPerl {
+			for _, token := range []string{"File.write", "File.open", "File.delete", "FileUtils."} {
+				if strings.Contains(script, token) {
+					return true
+				}
+			}
+			if rbPlOpenRe.MatchString(script) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isMYAAllowCmdCommand(args []string) bool {
@@ -1099,11 +1316,7 @@ func sameCanonicalPath(left, right string) bool {
 	return err == nil && canonicalLeft == canonicalRight
 }
 
-func singleActiveSoloBolt(active []workflow.WorkflowState) bool {
-	if len(active) != 1 {
-		return false
-	}
-	state := active[0]
+func isSoloBolt(state workflow.WorkflowState) bool {
 	if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
 		return false
 	}
@@ -1119,6 +1332,13 @@ func singleActiveSoloBolt(active []workflow.WorkflowState) bool {
 		}
 	}
 	return false
+}
+
+func singleActiveSoloBolt(active []workflow.WorkflowState) bool {
+	if len(active) != 1 {
+		return false
+	}
+	return isSoloBolt(active[0])
 }
 
 func isReadOnlyWorkflowCommand(args []string) bool {
@@ -1420,7 +1640,7 @@ func isReadOnlyUniqCommand(args []string) bool {
 				}
 				i++
 			default:
-				// Long flags with '=' (including --skip-fields=, --skip-chars=,
+				// Long flags with "=" (including --skip-fields=, --skip-chars=,
 				// --check-chars=, --group=, --all-repeated=) and bare boolean or
 				// optional-arg long flags (--group, --all-repeated) consume no next arg.
 			}
@@ -1646,10 +1866,17 @@ func isPlainHelpToken(s string) bool {
 }
 
 func isApprovedSandboxGitCommitCommand(args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
-	if len(args) < 2 || filepath.Base(args[0]) != "git" || len(active) != 1 {
+	if len(args) < 2 || filepath.Base(args[0]) != "git" || len(active) == 0 {
 		return false
 	}
-	approved := workflow.ApprovedBoltSandboxes(active[0])
+	approved := make(map[string]bool)
+	for _, state := range active {
+		for k, ok := range workflow.ApprovedBoltSandboxes(state) {
+			if ok {
+				approved[k] = true
+			}
+		}
+	}
 	if len(approved) == 0 {
 		return false
 	}
@@ -2005,18 +2232,14 @@ func verificationWritesAllowed(engine *workflow.Engine, workDir, repoRoot string
 	if len(targets) == 0 {
 		return false
 	}
-	fromRepoRoot := sameCanonicalPath(workDir, repoRoot) && len(active) == 1
+	fromRepoRoot := sameCanonicalPath(workDir, repoRoot)
 	for _, target := range targets {
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(workDir, target)
 		}
 		if fromRepoRoot {
-			state := active[0]
-			if state.Stage == workflow.StageVerify {
-				return false
-			}
-			bolt, sandbox, ok := owningWaveBolt(repoRoot, target, state)
-			if !ok || engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox) != nil {
+			state, bolt, sandbox, ok, ambiguous := owningActiveBolt(repoRoot, target, active)
+			if ambiguous || !ok || state.Stage == workflow.StageVerify || engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox) != nil {
 				return false
 			}
 			continue
@@ -2026,6 +2249,110 @@ func verificationWritesAllowed(engine *workflow.Engine, workDir, repoRoot string
 		}
 	}
 	return true
+}
+
+func owningActiveBolt(repoRoot, target string, active []workflow.WorkflowState) (workflow.WorkflowState, workflow.Bolt, string, bool, bool) {
+	var matchedState workflow.WorkflowState
+	var matchedBolt workflow.Bolt
+	var matchedSandbox string
+	found := false
+	for _, state := range active {
+		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) {
+			continue
+		}
+		bolt, sandbox, ok := owningWaveBolt(repoRoot, target, state)
+		if !ok {
+			continue
+		}
+		if found {
+			return workflow.WorkflowState{}, workflow.Bolt{}, "", false, true
+		}
+		matchedState = state
+		matchedBolt = bolt
+		matchedSandbox = sandbox
+		found = true
+	}
+	return matchedState, matchedBolt, matchedSandbox, found, false
+}
+
+func attributeActiveWorkflow(repoRoot, cwd, targetPath string, active []workflow.WorkflowState) (wfID, stage, boltID string) {
+	if len(active) == 0 {
+		return "", "", ""
+	}
+	if len(active) == 1 {
+		wfID = active[0].ID
+		stage = string(active[0].Stage)
+		if active[0].BoltIndex >= 0 && active[0].BoltIndex < len(active[0].Bolts) {
+			boltID = active[0].Bolts[active[0].BoltIndex].ID
+		}
+		return wfID, stage, boltID
+	}
+	resolvedRoot, err := resolveCanonicalPath(repoRoot)
+	if err != nil {
+		return "", "", ""
+	}
+	var candidates []string
+	for _, raw := range []string{targetPath, cwd} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		// Skip shell command strings for artifact/sandbox path matching.
+		if !strings.ContainsAny(raw, " \t\n\r") {
+			abs := raw
+			if !filepath.IsAbs(abs) {
+				if strings.TrimSpace(cwd) != "" {
+					abs = filepath.Join(cwd, abs)
+				} else {
+					abs = filepath.Join(resolvedRoot, abs)
+				}
+			}
+			if canon, err := resolveCanonicalPath(abs); err == nil {
+				candidates = append(candidates, canon)
+			}
+		}
+	}
+	// First check artifact directories: .mya/workflows/<id>/
+	for _, canon := range candidates {
+		for _, state := range active {
+			wfDir := filepath.Join(resolvedRoot, ".mya", "workflows", state.ID)
+			if canon == wfDir || insidePath(canon, wfDir) {
+				return state.ID, string(state.Stage), ""
+			}
+		}
+	}
+	// Next check Bolt sandboxes (active wave first, then all bolts).
+	for _, canon := range candidates {
+		for _, state := range active {
+			for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+				if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
+					continue
+				}
+				sandbox := filepath.Join(resolvedRoot, filepath.FromSlash(state.Bolts[idx].SandboxPath))
+				resolvedSandbox, err := resolveCanonicalPath(sandbox)
+				if err != nil {
+					continue
+				}
+				if canon == resolvedSandbox || insidePath(canon, resolvedSandbox) {
+					return state.ID, string(state.Stage), state.Bolts[idx].ID
+				}
+			}
+			for _, bolt := range state.Bolts {
+				if strings.TrimSpace(bolt.SandboxPath) == "" {
+					continue
+				}
+				sandbox := filepath.Join(resolvedRoot, filepath.FromSlash(bolt.SandboxPath))
+				resolvedSandbox, err := resolveCanonicalPath(sandbox)
+				if err != nil {
+					continue
+				}
+				if canon == resolvedSandbox || insidePath(canon, resolvedSandbox) {
+					return state.ID, string(state.Stage), bolt.ID
+				}
+			}
+		}
+	}
+	return "", "", ""
 }
 
 func activeStage(states []workflow.WorkflowState, stage workflow.Stage) bool {
@@ -2104,6 +2431,29 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 				if strings.TrimSpace(value) == "" {
 					return false
 				}
+			case "--base":
+				if sub != "integrate" {
+					return false
+				}
+				if !hasEq {
+					if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+						return false
+					}
+					i++
+					value = args[i]
+				}
+				if !isSafeGitBaseRef(value) {
+					return false
+				}
+			case "--delete-branch":
+				if sub != "clean" {
+					return false
+				}
+				if hasEq {
+					if _, err := strconv.ParseBool(value); err != nil {
+						return false
+					}
+				}
 			case "--json":
 				if hasEq {
 					if _, err := strconv.ParseBool(value); err != nil {
@@ -2139,6 +2489,17 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 		if name == "" || (!approved[name] && !approved[clean]) {
 			return false
 		}
+	}
+	return true
+}
+
+func isSafeGitBaseRef(ref string) bool {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") {
+		return false
+	}
+	if strings.ContainsAny(ref, " \t\n\r;&|\x60$<>()") {
+		return false
 	}
 	return true
 }
@@ -2254,22 +2615,14 @@ func allowedSandboxMakeTarget(target string) bool {
 }
 
 func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot string, states []workflow.WorkflowState, sandboxFlag string) bool {
-	if engine == nil || len(states) != 1 {
+	if engine == nil || len(states) == 0 {
 		return false
 	}
-	state := states[0]
-	if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) {
-		return false
-	}
-	directive, err := engine.Next(state.ID)
-	if err != nil || directive.Kind != workflow.DirectiveDispatch || directive.Role != workflowRoleForStage(state.Stage) {
-		return false
-	}
-	root, err := filepath.EvalSymlinks(repoRoot)
+	root, err := resolveCanonicalPath(repoRoot)
 	if err != nil {
 		return false
 	}
-	resolvedWorkDir, err := filepath.EvalSymlinks(workDir)
+	resolvedWorkDir, err := resolveCanonicalPath(workDir)
 	if err != nil {
 		return false
 	}
@@ -2279,28 +2632,37 @@ func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot st
 		if !filepath.IsAbs(requestedPath) {
 			requestedPath = filepath.Join(workDir, requestedPath)
 		}
-		requestedSandbox, err = filepath.EvalSymlinks(requestedPath)
+		requestedSandbox, err = resolveCanonicalPath(requestedPath)
 		if err != nil {
 			return false
 		}
 	}
-	for _, idx := range workflow.ActiveWaveBoltIndices(state) {
-		if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
+	for _, state := range states {
+		if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) {
 			continue
 		}
-		sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[idx].SandboxPath))
-		sandbox, err = filepath.EvalSymlinks(sandbox)
-		if err != nil || !insidePath(sandbox, root) {
+		directive, err := engine.Next(state.ID)
+		if err != nil || directive.Kind != workflow.DirectiveDispatch || directive.Role != workflowRoleForStage(state.Stage) {
 			continue
 		}
-		if sandboxFlag == "" {
-			if insidePath(resolvedWorkDir, sandbox) {
+		for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+			if idx < 0 || idx >= len(state.Bolts) || strings.TrimSpace(state.Bolts[idx].SandboxPath) == "" {
+				continue
+			}
+			sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[idx].SandboxPath))
+			sandbox, err = resolveCanonicalPath(sandbox)
+			if err != nil || !insidePath(sandbox, root) {
+				continue
+			}
+			if sandboxFlag == "" {
+				if insidePath(resolvedWorkDir, sandbox) {
+					return true
+				}
+				continue
+			}
+			if requestedSandbox == sandbox && (resolvedWorkDir == root || insidePath(resolvedWorkDir, sandbox)) {
 				return true
 			}
-			continue
-		}
-		if requestedSandbox == sandbox && (resolvedWorkDir == root || insidePath(resolvedWorkDir, sandbox)) {
-			return true
 		}
 	}
 	return false
