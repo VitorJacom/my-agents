@@ -358,12 +358,12 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 	}
 
 	var (
-		binding     workflowBinding
-		repoDir     string
+		binding      workflowBinding
+		repoDir      string
 		workflowRepo string
-		auditDone   bool
-		auditRule   = "contract-integration-gate"
-		auditReason string
+		auditDone    bool
+		auditRule    = "contract-integration-gate"
+		auditReason  string
 	)
 	defer func() {
 		if auditDone {
@@ -434,7 +434,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 	fs.StringVar(&workflowRepo, "workflow-repo", ".", "Raiz do repositório que contém o estado .mya/workflows")
 	fs.StringVar(&workflowID, "workflow-id", "", "Vincula o resultado ao Bolt ativo e fingerprint do workflow")
 	fs.StringVar(&baseRef, "base-ref", "", "Ref Git base para diff de higiene (ex: main ou HEAD)")
-	fs.BoolVar(&hygieneOnly, "hygiene-only", false, "Executa apenas as 4 etapas de higiene estática sem rodar a suíte de testes")
+	fs.BoolVar(&hygieneOnly, "hygiene-only", false, "Executa apenas as 5 etapas de higiene estática sem rodar a suíte de testes")
 	fs.BoolVar(&skipHygiene, "skip-hygiene", false, "Ignora explicitamente a verificação de higiene estática")
 	fs.BoolVar(&jsonOutput, "json", false, "Emite resultado em formato JSON")
 

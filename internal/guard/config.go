@@ -26,7 +26,7 @@ type ProjectConfig struct {
 	// Bolt sandbox during Construction/Verification, by base name (for example,
 	// "pytest", "npm", or "cargo").
 	AllowedCommands []string `json:"allowed_commands,omitempty"`
-	// AutoDetectCommands controls whether committed manifest files at the repo
+	// AutoDetectCommands controls whether root manifest files at the repo
 	// root automatically add their ecosystem toolchain binaries to the sandbox
 	// allowlist. Defaults to true when omitted.
 	AutoDetectCommands *bool `json:"auto_detect_commands,omitempty"`
@@ -193,8 +193,8 @@ func ensureGitignoreEntry(gitignorePath, entry string) (bool, error) {
 	return true, nil
 }
 
-// detectManifestCommands inspects committed manifest files at repoRoot and
-// returns a sorted, deduplicated slice of ecosystem toolchain binary names.
+// detectManifestCommands inspects root manifest files at repoRoot via os.Stat
+// and returns a sorted, deduplicated slice of ecosystem toolchain binary names.
 func detectManifestCommands(repoRoot string) []string {
 	root := strings.TrimSpace(repoRoot)
 	if root == "" {

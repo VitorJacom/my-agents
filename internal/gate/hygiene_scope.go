@@ -139,5 +139,5 @@ func isDocOrConfigFile(rel string) bool {
 		return true
 	}
 	base := path.Base(rel)
-	return base == "Makefile" || base == "Dockerfile" || strings.HasPrefix(base, ".")
+	return base == "Makefile" || base == "Dockerfile" || base == "LICENSE" || base == "NOTICE" || base == "COPYING" || base == "CODEOWNERS" || strings.HasPrefix(base, ".")
 }
