@@ -1,168 +1,201 @@
 # my-agents (`mya`)
 
-Adaptação do **AWS AI-DLC (AI-Driven Development Lifecycle)** para **desenvolvedor solo + agentes especialistas isolados**, acoplada a um **harness determinístico em Go (`stdlib-only`, zero dependências externas)**. Integra-se ao **OpenAI Codex CLI** e ao **Antigravity (AGY)** para conduzir mudanças em 5 fases verificáveis e impor invariantes via código de saída (`exit != 0`).
+[![CI](https://github.com/VitorJacom/my-agents/actions/workflows/ci.yml/badge.svg)](https://github.com/VitorJacom/my-agents/actions/workflows/ci.yml)
+[![CLI Install Smoke](https://github.com/VitorJacom/my-agents/actions/workflows/cli-install-smoke.yml/badge.svg)](https://github.com/VitorJacom/my-agents/actions/workflows/cli-install-smoke.yml)
+[![Release](https://github.com/VitorJacom/my-agents/actions/workflows/release-mya.yml/badge.svg)](https://github.com/VitorJacom/my-agents/actions/workflows/release-mya.yml)
+[![Go 1.22+](https://img.shields.io/badge/Go-%3E%3D%201.22-00ADD8?logo=go)](go.mod)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![Real Codex CLI session with mya hooks, worktree sandbox, gate, and verify](docs/assets/demo.gif)
+**Engenharia de software guiada por agentes, com isolamento e evidência verificável.** O `my-agents` adapta o AWS AI-DLC para desenvolvimento solo com skills e agentes especialistas em contextos separados. O harness `mya`, escrito em Go e sem dependências externas, aplica invariantes por código de saída e mantém o estado do workflow local.
 
----
+Funciona com **OpenAI Codex CLI** e **Antigravity (AGY)**. A metodologia organiza mudanças em cinco fases; o CLI reforça limites de escopo, integridade dos testes, execução de verificações e integração de worktrees.
 
-## Por que não resolver só com um bom prompt — e por que não é só guardrail?
+![Sessão real do Codex CLI com hooks mya, sandbox em worktree, gate e verify](docs/assets/demo.gif)
 
-Quem usa agentes de código no dia a dia costuma cair em dois extremos:
+## Por que skills e harness?
 
-- **Só prompts (`AGENTS.md` / skills soltas):** funciona bem no turno 1. Mas depois de dezenas de turnos, compactação de contexto ou falhas seguidas de teste, prompts continuam sendo probabilísticos — o agente tende a pular especificação, afrouxar asserções em um `*_test.go` existente para o build ficar verde ou alterar arquivos fora do combinado.
-- **Só guardrails (hooks bloqueando comandos destrutivos):** evita desastres como `git push --force` ou `rm -rf`, mas não melhora a qualidade do código gerado nem impede um único chat de especificar, implementar, testar e aprovar a própria solução com viés de confirmação.
+Prompts orientam o trabalho, mas não são uma barreira determinística. Guardrails bloqueiam operações perigosas, mas não organizam a engenharia nem separam implementação, QA e revisão. O projeto combina as duas camadas: skills definem um processo enxuto; `mya` verifica invariantes por mecanismos executáveis.
 
-Assim como **linter, `pre-commit` e branch protection**, você não usa o `mya` porque escreve prompts ruins — usa porque **invariantes críticos não devem depender da memória do modelo nem de revisão manual em cada turno**, enquanto a **metodologia em skills** reduz improviso antes da primeira linha de código.
-
-| Situação real com agentes | Só prompt (`AGENTS.md`) | Só guardrail | `my-agents` (Skills + `mya`) |
+| Necessidade | Só prompt | Só guardrail | my-agents: Skills + `mya` |
 | :--- | :--- | :--- | :--- |
-| Requisito ambíguo / casos de borda | Depende de o modelo perguntar antes de codar | Não trata | `specify-change` exige especificação + Bolts antes de Construction |
-| Viés de auto-revisão no mesmo chat | Mesmo contexto escreve e aprova | Não trata | `implementer`, `quality-engineer` e `reviewer` rodam em contextos separados |
-| Agente altera `*_test.go` para passar | Regra pode ser ignorada sob pressão | Depende de regra | Bloqueado deterministicamente (`--golden-rule`, `exit 2`) até `MYA_ALLOW_TEST_EDIT=1` |
-| Agente tenta aprovar o próprio gate humano | Pode ignorar instrução em texto | Não trata | `mya guard --workflow` bloqueia `workflow approve` no shell do agente (`exit 2`) |
-| `git push --force`, `DROP TABLE`, `rm -rf data/` | Exige aprovação manual de cada comando | Bloqueia | Bloqueado antes da execução no `PreToolUse` (`exit 2`) |
-| Agente afirma "testes passando" sem provar | Conferência manual | Não trata | `mya gate` roda a suíte real, mede cobertura (Go) e audita higiene do diff |
+| Requisito ambíguo | Depende da disciplina do agente | Não cobre especificação | `specify-change` estrutura requisitos, casos de borda e Bolts antes da implementação |
+| Auto-revisão | O mesmo contexto pode escrever e aprovar | Não cobre viés de revisão | Implementação, QA e revisão usam papéis e contextos separados |
+| Teste alterado para passar | Instrução pode ser ignorada | Depende de regra textual | Golden Rule bloqueia alterações protegidas, com bypass explícito para refatoração intencional |
+| Ação destrutiva | Exige inspeção manual | Pode bloquear comandos perigosos | `mya guard` avalia chamadas de ferramenta antes da execução |
+| Resultado de teste alegado | Conferência manual | Não executa a suíte | `mya gate` executa verificações reais e registra evidências locais |
 
----
+## AI-DLC adaptado: cinco fases
 
-## Metodologia: AWS AI-DLC adaptado para desenvolvedor solo (5 fases)
+O AI-DLC usa ciclos curtos chamados **Bolts**. Aqui, o trabalho passa por cinco fases e pode ser dimensionado conforme o risco e o tamanho da mudança.
 
-A AWS propôs o **AI-DLC (AI-Driven Development Lifecycle)** substituindo sprints tradicionais por **Bolts** (ciclos curtos executados por IA sob validação humana) em *Inception → Construction → Operations*, com sessões presenciais de equipe (*Mob Elaboration* e *Mob Construction*).
-
-O `my-agents` traz essa disciplina para **1 desenvolvedor solo**, trocando reuniões de equipe por **6 papéis especialistas em contextos isolados** e materializando o ciclo em **5 fases executáveis no engine Go (`internal/workflow`)**:
-
-| Fase | Papel na metodologia | O que o `mya` impõe deterministicamente |
+| Fase | Trabalho | Apoio do projeto |
 | :--- | :--- | :--- |
-| **1. `Initialization`** | Lê `PROJECT_CONTEXT.md`, estado Git e worktrees antes de propor qualquer plano | `mya context` (`SessionStart`) injeta o contexto vivo; `mya workflow start` fixa o estado inicial |
-| **2. `Ideation`** *(condicional)* | Compara alternativas arquiteturais e trade-offs com `researcher` e `software-architect` | Exige aprovação humana na direção escolhida antes de especificar |
-| **3. `Inception`** (`specify-change`) | Produz 5 artefatos proporcionais (`requirements`, `edge_cases`, `architecture`, `test_plan`, `bolt_plan`) sem editar código de produção | `mya workflow` calcula SHA-256 dos artefatos e trava Construction até o gate humano (`mya guard` bloqueia `workflow approve` pelo agente) |
-| **4. `Construction`** (`implement-change`) | Executa **Bolts** pequenos em `git worktree` isolada: `implementer` escreve; `quality-engineer` e `reviewer` validam em contextos novos | `mya sandbox` isola cada Bolt; `mya guard` impõe allowlist + `--golden-rule`; `mya gate` roda testes reais, cobertura (Go) e Hygiene Gate |
-| **5. `Operation`** (`review-change`) | Consolida diff local, evidências e riscos abertos para decisão final do desenvolvedor | Mantém tudo local-first; merge, PR e deploy só ocorrem sob comando explícito do usuário |
+| **1. Initialization** | Ler contexto, estado Git e workflows ativos | `mya context` fornece contexto vivo; o workflow registra estado inicial |
+| **2. Ideation** *(opcional)* | Pesquisar alternativas e explicitar trade-offs | `researcher` e `software-architect` apoiam decisões antes da especificação |
+| **3. Inception** | Definir requisitos, bordas, arquitetura, plano de testes e Bolts | `specify-change` produz artefatos versionáveis; gates humanos controlam a transição |
+| **4. Construction** | Implementar Bolts em worktrees isoladas e verificar cada resultado | `implement-change`, `mya sandbox`, `mya guard` e `mya gate` sustentam execução e QA |
+| **5. Operation** | Revisar o diff, evidências e riscos para decidir a entrega | `review-change` prepara a decisão; merge, PR e deploy seguem sob comando humano |
 
-### Como as duas camadas se conversam
-
-O projeto separa estritamente **como estruturar a engenharia** (camada semântica em Markdown, enxuta e construtiva) do que **não pode ser violado** (camada determinística em Go, com política *fail-closed*):
+A camada semântica mantém as instruções curtas e construtivas. A camada determinística em Go aplica os limites observáveis: estado de workflow, escopo das worktrees, comandos autorizados, Golden Rule e gates.
 
 ```mermaid
 flowchart LR
-    subgraph M["Camada Semântica (AI-DLC Solo — 4 Skills & 6 Papéis)"]
-        direction TB
-        M1["1–3. Init · Ideation · Inception<br/>specify-change -> 5 artefatos + Bolts<br/>(researcher · software-architect · planner)"]
-        M2["4. Construction · implement-change<br/>1 Bolt por worktree · implementer isolado<br/>quality-engineer em contexto limpo"]
-        M3["5. Operation · review-change<br/>reviewer independente<br/>(sem histórico privado do implementer)"]
-        M1 --> M2 --> M3
+    subgraph S["Skills e papéis especialistas"]
+        A["Initialization e Ideation"] --> B["Inception: especificar e planejar Bolts"]
+        B --> C["Construction: implementar e verificar"]
+        C --> D["Operation: revisar evidências e diff"]
     end
-
-    subgraph H["Camada Determinística (Cinto de Segurança — Binário Go mya)"]
-        direction TB
-        H1["mya workflow<br/>Estado em .mya/workflows/ · SHA-256 dos artefatos<br/>Trava transições até aprovação humana"]
-        H2["mya sandbox + mya guard (PreToolUse)<br/>Worktree isolada · golden-rule · workflow approve<br/>force-push · SQL/rm/docker destrutivo"]
-        H3["mya gate<br/>Executa testes reais · cobertura (Go)<br/>Hygiene Gate (escopo, órfãos, sufixos, DOC_DRIFT)"]
+    subgraph H["Harness determinístico mya"]
+        W["workflow: estado e aprovações"]
+        G["guard: hooks, escopo e Golden Rule"]
+        T["gate: testes e higiene"]
+        I["sandbox: worktrees e integração"]
     end
-
-    M1 <--> H1
-    M2 <--> H2
-    M3 <--> H3
+    A -. contexto .-> W
+    B -. artefatos .-> W
+    C -. limites .-> G
+    C -. isolamento .-> I
+    D -. evidências .-> T
 ```
 
-### Por que funciona bem como cinto de segurança
+## Paralelismo em 2 níveis e integração segura
 
-- **Privilégio mínimo e contexto limpo:** `researcher`, `software-architect` e `planner` são somente leitura; `implementer` altera apenas os arquivos do Bolt aprovado; `quality-engineer` e `reviewer` auditam sem herdar o viés do chat de implementação.
-- **Prompts curtos por design:** as proibições ficam no binário Go, não em listas extensas no Markdown — preservando a janela de contexto para o problema real.
-- **Invisível no caminho feliz, rígido nos desvios:** enquanto o agente segue o contrato, o `mya` atua em milissegundos no `SessionStart`/`PreToolUse`. Ao tentar aprovar o próprio gate humano, alterar um teste protegido ou rodar comando destrutivo, encerra com `exit 2`.
-- **Evidência real e reversão barata:** um "PASS" relatado por agente fica como `reported_unverified` até a execução do `mya gate` na worktree do Bolt (`mya sandbox`), preservando a branch principal intacta.
+O workflow oferece dois modos complementares de paralelismo, sempre com atenção aos caminhos que cada tarefa pode alterar.
 
----
+- **Entre workflows:** workflows independentes podem avançar em terminais diferentes, como desenvolvedores em paralelo no mesmo repositório. `OverlappingWorkflowTargets` identifica alvos sobrepostos entre workflows ativos e fornece avisos para coordenar o trabalho.
+- **Dentro de um workflow:** `BuildExecutionWaves` agrupa Bolts independentes em waves e serializa dependências ou alvos conflitantes. Cada worker recebe isolamento de escrita por workflow, Bolt, diretório e alvo.
+- **Integração serial:** `mya sandbox integrate` integra cada sandbox à base atual. `ErrIntegrationStaleBase` indica uma base desatualizada; `ErrIntegrationConflict` identifica conflitos que precisam de resolução antes de prosseguir.
 
-## Adoção progressiva (instale em 30 segundos, sem mudar seu fluxo)
+O fluxo preserva trabalho paralelo e torna explícito quando uma integração precisa ser atualizada ou resolvida. Consulte [workflow e integração](docs/workflow.md) para estados, contratos e comandos.
 
-Pré-requisitos: Go `>= 1.22` e Git. O binário embute todos os assets canônicos via `//go:embed`.
+## Adoção progressiva
 
-### Nível 1 — Apenas o Cinto de Segurança (qualquer stack: TS/JS, Python, Go)
+### Nível 1: guardrails em 30 segundos, em múltiplas stacks
+
+Requer Go `>= 1.22` e Git. O binário incorpora os assets necessários; o detector reconhece manifests de sete ecossistemas: Go, Node.js, Python, Rust, Java, .NET e Godot. Ferramentas MCP que não escrevem arquivos passam pelos hooks como pass-through.
 
 ```bash
-# 1. Instalar o binário stdlib-only (garanta que $(go env GOPATH)/bin esteja no PATH)
 go install github.com/VitorJacom/my-agents/cmd/mya@latest
-
-# 2. Registrar hooks e assets no runtime (merge idempotente; preserva hooks existentes)
-mya install --runtime codex   # ~/.codex/hooks.json + skills + subagentes .toml
-mya install --runtime agy     # ~/.gemini/config/plugins/my-agents
-
-# 3. Inicializar política no repositório alvo (.mya.json + .gitignore)
+mya install --runtime codex
+# ou: mya install --runtime agy
+cd /caminho/do/seu/repositorio
 mya init
 ```
 
-Você continua usando Codex ou AGY exatamente como hoje — mas com `SessionStart` (`mya context`) e `PreToolUse` (`mya guard` + `--golden-rule`) ativos automaticamente em background.
+A instalação registra hooks e assets do runtime; `mya init` cria a política local inicial. Continue usando seu CLI de agentes como antes, com verificações de contexto e chamadas de ferramenta integradas.
 
-### Nível 2 — Metodologia completa em mudanças maiores (opcional)
+### Nível 2: metodologia completa para mudanças maiores
 
-Para features, integrações ou refatorações que justificam especificação e revisão independente, acione as skills instaladas (`orchestrate-development`, `specify-change`, `implement-change`, `review-change`) junto ao estado local de `mya workflow` e `mya sandbox`.
+Use `orchestrate-development` para coordenar o ciclo e `specify-change`, `implement-change` e `review-change` nas fases apropriadas. O workflow persiste estado e artefatos localmente; Bolts podem ser implementados e verificados em worktrees isoladas, com QA e revisão em contextos próprios.
 
----
+## Como o repositório prova a própria qualidade
 
-## Verificar localmente (sem API keys, sem rede)
+Os mecanismos abaixo tornam a qualidade e a compatibilidade inspecionáveis no próprio código-fonte.
+
+| Evidência | Caminho | O que demonstra |
+| :--- | :--- | :--- |
+| CI, instalação e releases | [`.github/workflows/`](.github/workflows/) (`ci.yml`, `cli-install-smoke.yml`, `release-mya.yml`) | Vet, suíte, demo, smoke dos CLIs e artefatos de release com checksums |
+| Limites arquiteturais e testes | [`arch_test.go`](arch_test.go), [`internal/`](internal/) (`*_test.go`) | Restrições entre pacotes e testes unitários/integrados do harness |
+| Contratos dos hooks | [`cmd/mya/e2e_*_test.go`](cmd/mya/), [`hooks_integration_test.go`](cmd/mya/hooks_integration_test.go) | Comportamento ponta a ponta e integração com os runtimes |
+| Entradas representativas | [`internal/adapter/testdata/`](internal/adapter/testdata/) | Fixtures seguras, perigosas, de sessão e de pass-through MCP |
+| Dependências de runtime | [`go.mod`](go.mod) | Módulo Go sem dependências externas |
+| Gate local de push | [`.githooks/pre-push`](.githooks/pre-push) | Verificação opcional de evidências E2E locais |
+| Verificação reproduzível | [`Makefile`](Makefile), `mya verify` | Comandos documentados de teste, demo e cenários determinísticos |
+| E2E live | [`docs/testing/live-cli-plan-usage.md`](docs/testing/live-cli-plan-usage.md) | Perfis locais autenticados, escopo e política de evidência |
+
+## Verificar localmente
+
+A demo e a suíte não precisam de API keys nem de acesso à rede depois de obter o código e as ferramentas Go.
 
 ```bash
 git clone https://github.com/VitorJacom/my-agents.git
 cd my-agents
-
-# Compila ./bin/mya e executa 4 cenários em um repo Git temporário isolado (< 1s)
 make demo
-
-# Roda a suíte Go completa (-race) e valida cobertura agregada >= 85% em internal/
 make test
 ```
 
-Testando o hook `PreToolUse` diretamente via `stdin`:
+`make demo` compila `mya` e executa cenários em um repositório Git temporário. `make test` roda `go test -race` em `./...` e aplica o gate de cobertura agregada de pelo menos 85% em `internal/`.
+
+Exemplo de entrada via stdin para o guard do Codex:
 
 ```bash
-# Retorna decision=block e exit status 2
-printf '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}\n' \
+printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"}}' \
   | ./bin/mya guard --runtime codex
+# decisão block; código de saída 2
+```
 
-# Verifica integridade dos testes protegidos contra origin/main
+Para conferir alterações nos testes protegidos contra uma base Git:
+
+```bash
 ./bin/mya guard --golden-rule --repo . --base origin/main
 ```
 
----
+## Releases e verificação de checksums
 
-## Configuração por repositório (`.mya.json`) e Subcomandos
+Releases versionadas publicam binários e `checksums.txt`. Depois de baixar o manifesto e o binário correspondente, execute a verificação no diretório dos arquivos:
+
+```bash
+sha256sum -c checksums.txt
+```
+
+A workflow de release também valida os checksums gerados antes da publicação. Consulte [release-mya.yml](.github/workflows/release-mya.yml) para a matriz de builds e detalhes do processo.
+
+## Configuração por repositório (`.mya.json`)
+
+`mya init` cria a configuração local. Os campos suportados permitem ajustar aprovação, proteção de testes, comandos e auditoria:
 
 ```json
 {
   "approval_mode": "terminal",
   "protected_tests": ["**/*.test.ts", "**/*.spec.ts", "tests/**/test_*.py", "internal/**/*_test.go"],
   "allowed_commands": [],
+  "auto_detect_commands": true,
+  "audit_log": true,
   "disable_golden_rule": false
 }
 ```
 
-- `approval_mode`: `terminal` (padrão) ou `chat` — define onde aprovações humanas de workflow são aceitas.
-- `protected_tests`: globs protegidos pela Golden Rule; refatorações intencionais usam `MYA_ALLOW_TEST_EDIT=1`.
-- `allowed_commands`: executáveis permitidos no sandbox endurecido para stacks não-Go.
-
-| Subcomando | Função |
+| Campo | Uso |
 | :--- | :--- |
-| `mya guard` | Hook `PreToolUse` (force-push, segredos, SQL/rm/docker destrutivo, workflow) e `--golden-rule` |
-| `mya gate` (`contract-integration-gate`) | Executa testes com timeout, calcula cobertura real (Go) e roda o Hygiene Gate |
-| `mya workflow` | Mantém estado em `.mya/workflows/`, hashes SHA-256 de artefatos e aprovações humanas |
-| `mya sandbox` | Gerencia `git worktree` isoladas por Bolt (`create`, `list`, `clean`) |
-| `mya context` | Hook `SessionStart`: injeta `PROJECT_CONTEXT.md`, estado Git e workflows ativos |
-| `mya validate-interface-contract` | Valida os 5 pilares do contrato de interface |
-| `mya install` / `init` / `verify` | Instalação multi-runtime (`codex`/`agy`), bootstrap de `.mya.json` e verificação local |
-| `mya trace` / `metrics` / `version` | Inspeciona logs de `MYA_DEV_MODE=1`, telemetria local e versão |
+| `approval_mode` | `terminal` ou `chat`; define onde aprovações humanas do workflow são aceitas. |
+| `protected_tests` | Padrões de arquivos protegidos pela Golden Rule. O bypass intencional usa `MYA_ALLOW_TEST_EDIT=1`. |
+| `allowed_commands` | Executáveis autorizados nas verificações de comando do projeto. Gerencie entradas com `mya allow-cmd`. |
+| `auto_detect_commands` | Detecta comandos de toolchains a partir de manifests conhecidos; padrão `true`. |
+| `audit_log` | Habilita ou desabilita o log local de decisões quando definido. |
+| `disable_golden_rule` | Desativa a Golden Rule para o projeto quando `true`. |
 
----
+## CLI: comandos visíveis e operacionais
+
+`mya --help` apresenta a interface principal. Alguns comandos são operacionais e não aparecem no help geral, mas podem ser chamados diretamente.
+
+| Comando | Disponibilidade | Função |
+| :--- | :--- | :--- |
+| `mya guard` | Visível | Avalia chamadas de ferramentas, políticas e Golden Rule. |
+| `mya gate` | Visível | Executa verificações de integração, testes e higiene. |
+| `mya sandbox create` / `list` / `clean` / `integrate` | Visível | Cria, lista, limpa e integra worktrees de Bolts. |
+| `mya context` | Visível | Carrega contexto local para o início de sessão. |
+| `mya validate-interface-contract` | Visível | Valida o contrato de interface do projeto. |
+| `mya install` / `mya init` | Visível | Instala assets no runtime e inicializa política do repositório. |
+| `mya verify` | Visível | Executa verificações e cenários locais do harness. |
+| `mya trace` / `mya metrics` | Visível | Consulta trace de desenvolvimento e métricas locais. |
+| `mya version` | Visível | Exibe a versão do binário. |
+| `mya workflow` | Operacional | Gerencia o estado e os artefatos do workflow local. |
+| `mya approve` | Operacional | Registra uma aprovação humana do workflow. |
+| `mya audit` | Operacional | Consulta auditoria local/global e seus relatórios. |
+| `mya allow-cmd` | Operacional | Adiciona um executável permitido à configuração do projeto. |
 
 ## Escopo e limitações conhecidas
 
-- **Não substitui bons testes nem revisão de domínio:** o `mya` aplica invariantes estruturais e operacionais verificáveis por exit code; a qualidade das asserções continua dependendo da sua suíte e dos critérios definidos em Inception.
-- **Interceptação no Codex CLI:** nas versões atuais do Codex CLI, o hook `PreToolUse` dispara em chamadas de shell (`Bash`), mas ainda não intercepta `apply_patch` nativo antes da escrita em disco. Nesse runtime, `--golden-rule` bloqueia o avanço na próxima chamada de shell (ex.: `go test`) e no `mya gate`.
-- **Cobertura automática:** a extração automática de cobertura (`--go-test-packages` / `--go-cover-packages`) suporta apenas projetos Go; outras stacks usam guardrails, worktrees, skills e `--test-cmd` sem extração automática de cobertura.
-- **Testes E2E live:** `make e2e-live` executa `codex` e `agy` reais usando as sessões autenticadas da máquina e é manual/opcional (não integra `make test` nem o CI).
+- `mya` aplica invariantes estruturais e operacionais; não substitui testes de domínio, critérios de aceitação nem revisão especializada do comportamento do produto.
+- A extração automática de cobertura é específica para Go. Outras stacks podem executar a verificação real com `--test-cmd '<comando>'`; nesse caso, o resultado de cobertura é `null`.
+- `make e2e-live` é local e opcional. Ele usa CLIs autenticados na máquina para executar perfis live; não faz parte de `make test` nem representa comportamento de agente em CI.
+- Hooks do Codex cobrem chamadas `Bash` e ferramentas de escrita `apply_patch`, `Edit`, `Write`, `NotebookEdit` e `MultiEdit`. Os hooks AGY também declaram ferramentas de escrita suportadas pelo runtime.
 
-## Documentação adicional
+## Documentação aprofundada e comunidade
 
-- [docs/workflow.md](docs/workflow.md) — Instalação via clone, workflow local (`mya workflow`), gate de cobertura Go, testes E2E live e superfície do plugin.
-- [docs/testing/live-cli-plan-usage.md](docs/testing/live-cli-plan-usage.md) — Escopo, isolamento de credenciais e limites de uso dos testes E2E live.
+- [Skills e agentes](docs/skills-and-agents.md) — responsabilidades, handoffs e uso dos papéis especialistas.
+- [Workflow e integração](docs/workflow.md) — fases, paralelismo, gates e integração de sandboxes.
+- [Guardrails e auditoria](docs/guardrails-and-audit.md) — regras, detecção multi-stack e logs de decisão.
+- [Uso de planos nos testes live](docs/testing/live-cli-plan-usage.md) — perfis autenticados, evidências e limites dos testes E2E.
+- [Contribuindo](CONTRIBUTING.md) — desenvolvimento e validação do projeto.
+- [Licença MIT](LICENSE) — termos de uso e redistribuição.
