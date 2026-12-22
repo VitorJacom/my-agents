@@ -1,123 +1,97 @@
-# Workflow Local, Gate de Cobertura e E2E Live
+# Workflow, integração e execução
 
-Este documento concentra a referência operacional avançada do `my-agents` (`mya`) para desenvolvimento local, gerenciamento de workflows encadeados, gate de cobertura e execução dos testes E2E com CLIs autenticados.
+`mya workflow` persiste estado, artefatos e eventos em `.mya/workflows/`, permitindo retomar o processo. O fluxo reúne cinco fases e nove stages:
 
----
-
-## Instalação Local a partir de Checkout (`git clone`)
-
-Para desenvolvimento ou customização do binário e dos assets do plugin:
-
-```bash
-# 1. Clonar o repositório e compilar o binário do harness
-git clone https://github.com/VitorJacom/my-agents.git
-cd my-agents
-make build
-
-# 2. (Opcional) Instalar o binário mya no PATH para uso em qualquer projeto
-cp bin/mya ~/.local/bin/mya
-
-# 3. Registrar o plugin no Antigravity (AGY) ou instalar a partir do checkout local
-agy plugin install "$(pwd)"
-agy plugin list
-
-# Ou instalar explicitamente a partir do diretório local:
-./bin/mya install --runtime agy --source . --target ~/.gemini/config/plugins/my-agents
-./bin/mya install --runtime codex --source . --target ~/.codex
+```mermaid
+flowchart TD
+  A["Initialization: initialize"] --> B{"Ideation: ideate (opcional)"}
+  B --> C["Inception: specify"]
+  C --> D["Construction: approve_bolt_plan"]
+  D --> E["prepare_sandbox"]
+  E --> F["implement"]
+  F --> G["verify"]
+  G --> H["review"]
+  H -->|mais Bolts| D
+  H --> I["Operation: operation_summary"]
+  I --> J["complete"]
 ```
 
-Para atualizar o binário canônico (`~/.local/bin/mya`) e remover duplicatas executáveis (`mya` ou `aidd`) presentes no `$PATH` ou em `~/go/bin`:
+## Escopo, gates e integridade
 
-```bash
-mya install --runtime agy --clean-duplicates
-# ou
-mya install --runtime codex --clean-duplicates
+| Escopo | Comportamento |
+|---|---|
+| `quick` | Exige exatamente um Bolt. |
+| `feature` | Exige ao menos um Bolt, sem limite de quantidade definido pelo engine. |
+| `deep` | Exige ao menos um Bolt e ativa Ideation automaticamente. |
+
+Qualquer escopo pode solicitar Ideation. Gates humanos cobrem direção da Ideation (se usada), especificação, plano de Bolts, resultado revisado de cada Bolt e resultado da operação. A revisão retorna ao stage correspondente; rejeição é terminal. `workflow approve` aceita `--yes`, `--revise`, `--reject`, prompt interativo ou objeto JSON. Na aprovação ergonômica de `quick`, aprovar Inception também aprova o plano; a entrada JSON não usa esse atalho.
+
+Artefatos são verificados por fingerprints SHA-256. Os fingerprints de especificação/gate e Bolt derivam de entradas normalizadas serializadas em JSON; o fingerprint de implementação representa snapshot Git, diff binário e arquivos-alvo/não rastreados, incluindo conteúdo ou link simbólico. Mudança de snapshot invalida evidência stale. `approval_mode` padrão é `terminal`; o guard bloqueia aprovação iniciada por agente. Com `chat`, libera comando de aprovação isolado após confirmação explícita do usuário.
+
+`workflow cancel` cancela qualquer estado não terminal, limpa aprovação pendente e preserva worktrees e eventos; `canceled` é terminal. `workflow amend-targets` aplica-se à Construction em implement/verify/review: adiciona alvos seguros, limpa o fingerprint de implementação do Bolt e pede nova aprovação do plano.
+
+## Por que criar múltiplos workflows no mesmo repositório?
+
+Workflows distintos permitem que Dev A e Dev B trabalhem em objetivos independentes no mesmo clone, cada um com ID, estado e worktree próprios.
+
+```mermaid
+flowchart LR
+  subgraph Repo[Mesmo repositório]
+    A[Dev A · Terminal 1] --> WA[Workflow A]
+    B[Dev B · Terminal 2] --> WB[Workflow B]
+    WA --> WTA[(Worktree A · alvos A)]
+    WB --> WTB[(Worktree B · alvos B)]
+    WA -. OverlappingWorkflowTargets advisory .-> WB
+    WTA --> OR[Ownership routing]
+    WTB --> OR
+    OR --> Guard[Guard confere workflow, Bolt, etapa, cwd e alvo]
+  end
 ```
 
-### Política de Resolução Fail-Closed dos Hooks
+O roteamento de ownership em `internal/workflow/write_policy.go` atribui escritas aos artefatos ou alvos da worktree proprietária, validando workflow, Bolt, etapa, caminho e diretório corrente. `StatusCanceled` é terminal e deixa de reservar escrita ou sandbox. `OverlappingWorkflowTargets` detecta alvos iguais ou pai/filho e acrescenta um advisory não bloqueante às diretivas.
 
-Os hooks em `hooks.json` operam em modo **fail-closed** e resolvem o binário nesta ordem estrita:
+## Paralelismo dentro de um workflow
 
-1. `$root/bin/mya`
-2. `go run ./cmd/mya` (quando o checkout atual contém `go.mod` e `cmd/mya`)
-3. `~/.local/bin/mya`
-4. `mya` no `$PATH`
+`BuildExecutionWaves` cria ondas em ordem topológica estável: só Bolts com dependências prontas entram, e alvos iguais ou pai/filho ficam em ondas separadas. O limite padrão é de dois Bolts por wave. Por exemplo, B1 altera `internal/parser/`, B2 altera `docs/` e B3 depende de ambos: B1 e B2 podem rodar em paralelo; B3 aguarda.
 
-Se nenhuma fonte estiver disponível, o hook encerra com erro explícito em vez de liberar a ação silenciosamente.
+Cada worker recebe contrato, sandbox e `(workflow_id, bolt_id, cwd, target)` próprios, com isolamento de escrita. No Unix, gravações de estado usam `flock` exclusivo. Sequência obsoleta retorna `ErrConcurrentUpdate`; `Report` recarrega e tenta novamente até cinco vezes, com atrasos crescentes a partir de 10 ms.
 
----
+## Integração serial e conflitos
 
-## Gate de Integração e Cobertura Real (Go)
+`mya sandbox create|list|clean|integrate` gerencia worktrees. `IntegrateSerial` integra branches uma a uma numa worktree de integração, conferindo limpeza e ancestralidade da base.
 
-Para projetos Go, o gate executa a suíte de testes com timeout rígido e extrai a cobertura agregada diretamente do perfil de `go test`:
-
-```bash
-mya contract-integration-gate \
-  --repo . \
-  --go-test-packages './...' \
-  --go-cover-packages './internal/...' \
-  --min-coverage 85 \
-  --json
+```sh
+mya sandbox create bolt-parser --repo . --base main
+mya sandbox create bolt-docs --repo . --base main
+mya sandbox list --repo .
+mya sandbox integrate --repo . --base main --target int-release bolt-parser bolt-docs
+mya sandbox clean --repo . bolt-parser
 ```
 
-- `--go-test-packages`: seleciona os pacotes testados.
-- `--go-cover-packages`: seleciona os pacotes instrumentados (por padrão, herda `--go-test-packages`).
-- O perfil temporário é gravado fora do repositório; esse modo rejeita `--coverage` informado manualmente.
-- O modo genérico `--test-cmd` continua disponível para outras stacks, sem extração automática de cobertura.
+`ErrIntegrationStaleBase` ocorre quando uma worktree de integração reutilizada não contém o commit-base atual. Um conflito retorna `ErrIntegrationConflict` com `ConflictFiles` ordenados; o merge corrente é abortado e merges anteriores e worktrees de origem ficam intactos. `RollbackIntegration` aborta merge em curso e reseta a worktree de integração ao commit informado, sem alterar checkout principal nem sandboxes de origem.
 
----
+## Instalação, gate, E2E e superfície do plugin
 
-## Workflow Local (`mya workflow`)
+A partir de clone: `git clone https://github.com/VitorJacom/my-agents.git`, `cd my-agents`, `make build`; opcionalmente copie `bin/mya` para `~/.local/bin/mya` e execute `mya install --runtime agy` ou `mya install --runtime codex`. Veja [skills e agentes](skills-and-agents.md) e [guardrails e auditoria](guardrails-and-audit.md).
 
-Cada workflow persiste estado, artefatos e eventos em `.mya/workflows/` e pode ser retomado entre sessões:
+Para Go, `contract-integration-gate --go-test-packages './...' --go-cover-packages './internal/...' --min-coverage 85` executa testes com race e calcula cobertura agregada de perfil temporário. Para outras stacks, `--test-cmd '<cmd>'` executa o comando real com higiene e `coverage: null`. O gate integrado ao workflow usa sandbox e contrato aprovados.
 
-```bash
-mya workflow start --scope quick --intent "Corrigir o cálculo de arredondamento" --json
-mya workflow list
-mya workflow status --json <workflow-id>
-mya workflow next <workflow-id>
-cat stage-result.json | mya workflow report <workflow-id>
-cat human-decision.json | mya workflow approve <workflow-id>
+`make e2e-live PROFILE=runtime-hooks` e `make e2e-live PROFILE=agent-workflow` usam sessões autenticadas locais e produzem evidências distintas. O smoke de instalação no CI não autentica sessões nem chama modelos; consulte [uso dos perfis live](testing/live-cli-plan-usage.md).
+
+A superfície do plugin inclui hooks AGY/Codex para `mya guard` (`PreToolUse`) e `mya context` (`SessionStart`), `rules/AGENTS.md`, seis agentes e quatro skills. Os assets estão incorporados em `assets.go`.
+
+## Comandos do ciclo
+
+Os exemplos usam `mya workflow`; `--repo` aponta à raiz do repositório. `start` devolve o ID usado nas ações seguintes. `report` lê um objeto `StageResult` JSON pela entrada padrão.
+
+```sh
+mya workflow start --repo . --scope feature --intent "Adicionar exportação CSV"
+mya workflow status --repo . <workflow-id>
+mya workflow next --repo . <workflow-id>
+cat result.json | mya workflow report --repo . <workflow-id>
+mya workflow approve --repo . --yes <workflow-id>
+mya workflow approve --repo . --revise --comment "Explicitar tratamento de erro" <workflow-id>
+mya workflow approve --repo . --reject --comment "Escopo não aprovado" <workflow-id>
+mya workflow cancel --repo . --comment "Trabalho interrompido" <workflow-id>
+mya workflow amend-targets --repo . --bolt <bolt-id> --add internal/export.go <workflow-id>
 ```
-
-### Garantias do Engine
-
-- **Entrada estruturada:** `report` e `approve` leem exatamente um objeto JSON de `stdin`.
-- **Integridade de artefatos:** artefatos de especificação ficam em `.mya/workflows/<workflow-id>/artifacts/`; o engine calcula e valida seus hashes SHA-256 antes de aceitar reports ou aprovações.
-- **Vínculo ao snapshot:** evidências de qualidade ficam vinculadas ao snapshot real da worktree. Se o snapshot ou o commit mudar durante a execução, o gate rejeita a evidência como *stale*.
-- **Aprovação humana obrigatória:** o hook `PreToolUse` bloqueia `mya workflow approve` quando invocado por ferramentas do agente; o desenvolvedor confirma a transição no próprio terminal após revisar o gate (ou conforme `approval_mode` em `.mya.json`).
-- **Agenda em ondas (`execution_waves`):** Bolts dependentes ou com arquivos-alvo sobrepostos são agrupados em ondas distintas. O MVP executa um Bolt por vez; a onda representa uma agenda validada, não despacho paralelo habilitado.
-- **Gate vinculado ao workflow:** usando `--workflow-id`, `--workflow-repo` e `--repo` apontando para a worktree aprovada, o gate aplica automaticamente os arquivos-alvo do Bolt e o commit-base na checagem de higiene, exigindo `--go-test-packages` e rejeitando cobertura manual, saídas simuladas e `--skip-hygiene`.
-
----
-
-## Testes E2E Live (Perfis Autenticados)
-
-```bash
-# 1. Suíte Go completa com detector de race e cobertura mínima de 85% em internal/
-make test
-
-# 2. E2E live por perfil, utilizando as sessões de plano já autenticadas nos CLIs
-make e2e-live PROFILE=runtime-hooks
-make e2e-live PROFILE=agent-workflow
-```
-
-- Compila e utiliza somente `./bin/mya` da worktree atual, criando fixtures temporárias e apagando-as ao final.
-- **Codex:** copia apenas `auth.json` para um `CODEX_HOME` temporário (origem configurável via `MYA_E2E_CODEX_SOURCE_HOME`).
-- **AGY:** utiliza `HOME`/`XDG` temporários mantendo a sessão de plano do keyring do sistema operacional.
-- Variáveis de API key herdadas são removidas do processo live para impedir troca silenciosa para cobrança por API; configurações e binários globais não são alterados.
-- **`runtime-hooks`**: valida injeção de contexto (`SessionStart`) e bloqueios de hooks (`PreToolUse`).
-- **`agent-workflow`**: conduz os CLIs por Initialization e Inception até a aprovação humana pendente, exigindo delegação real a subagente.
-- O workflow de CI [CLI Version and Install Smoke](../.github/workflows/cli-install-smoke.yml) valida versões e `mya install --dry-run` em diretórios temporários sem autenticar sessões nem chamar modelos; ele não substitui `make e2e-live`.
-- Detalhes de propósito, limites e fontes oficiais estão em [docs/testing/live-cli-plan-usage.md](testing/live-cli-plan-usage.md).
-
----
-
-## Superfície de Acoplamento do Plugin (AGY e Codex)
-
-O `mya` mantém uma superfície de acoplamento mínima e auditável:
-
-- `hooks.json` / `adapters/codex/hooks.json` — dispara `mya guard` (`PreToolUse`) e `mya context` (`SessionStart`) em modo **fail-closed**.
-- `rules/AGENTS.md` — fluxo cognitivo enxuto (~1.5 KB).
-- `agents/` — 6 papéis especialistas (`researcher`, `software-architect`, `planner`, `implementer`, `quality-engineer`, `reviewer`). No Codex, o instalador projeta as definições para `.toml` a partir do Markdown canônico.
-- `skills/` — 4 fluxos universais (`orchestrate-development`, `specify-change`, `implement-change`, `review-change`).
