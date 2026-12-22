@@ -906,6 +906,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		passThrough := fs.Bool("pass-through", false, "Show only pass-through entries")
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
+		runtimeFilter := fs.String("runtime", "", "Filter by runtime (agy, codex, cli)")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
 			return 1
@@ -922,6 +923,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		filtered := FilterEntries(entries, FilterOptions{
 			Rule:       *rule,
 			WorkflowID: *workflowID,
+			Runtime:    *runtimeFilter,
 		})
 		if *blocked || *allowed || *passThrough {
 			decisionFiltered := make([]Entry, 0, len(filtered))

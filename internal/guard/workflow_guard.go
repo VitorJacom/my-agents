@@ -217,17 +217,31 @@ func isWorkflowShellTool(toolName string) bool {
 }
 
 func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState) Result {
-	chain, err := tokenizeWorkflowChain(command)
+	chain, hasSemicolon, err := tokenizeWorkflowChainInternal(command, true, true)
 	if err != nil || len(chain) == 0 {
 		return Result{
 			Allowed: false,
 			Rule:    "workflow-command",
 			Reason:  "shell command is ambiguous while a workflow is active",
-			Hint:    "use simple commands, read-only pipelines, or cd <approved-sandbox> && <command> chains; avoid ;, >, <, $(...), and background &",
+			Hint:    "use simple commands, read-only pipelines, read-only semicolon lists, or cd <approved-sandbox> && <command> chains; avoid >, <, $(...), and background &",
 		}
+	}
+	if hasSemicolon {
+		for _, segments := range chain {
+			if !isPureReadOnlySegments(segments, repoRoot) {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-command",
+					Reason:  "semicolon-chained command contains a non-read-only item",
+					Hint:    "use ; only between pure read-only inspection commands",
+				}
+			}
+		}
+		return Result{Allowed: true, Rule: "workflow-command"}
 	}
 	virtualCWD := workDir
 	singleChainItem := len(chain) == 1
+	usedCD := false
 	for _, segments := range chain {
 		if len(segments) == 1 && isCDCommand(segments[0]) {
 			nextCWD, ok := resolveAllowedCDTarget(segments[0], virtualCWD, repoRoot, active)
@@ -240,7 +254,16 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 				}
 			}
 			virtualCWD = nextCWD
+			usedCD = true
 			continue
+		}
+		if usedCD && len(segments) == 1 && isMYAWorkflowCommand(normalizeMYACommand(segments[0], repoRoot)) {
+			return Result{
+				Allowed: false,
+				Rule:    "workflow-command",
+				Reason:  "mya workflow commands cannot follow cd in a chain",
+				Hint:    "run mya workflow commands directly without chaining after cd",
+			}
 		}
 		res := authorizeWorkflowChainItem(engine, segments, virtualCWD, repoRoot, active, singleChainItem)
 		if !res.Allowed {
@@ -288,6 +311,9 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox creation is allowed only for an approved Bolt"}
 		}
 		if singleChainItem && isApprovedSandboxLifecycleCommand(norm, repoRoot, active) {
+			return Result{Allowed: true, Rule: "workflow-command"}
+		}
+		if isApprovedSandboxGitCommitCommand(seg, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isSandboxConfinedRM(seg, virtualCWD, repoRoot, active) {
@@ -372,6 +398,13 @@ func resolveAllowedCDTarget(args []string, virtualCWD, repoRoot string, active [
 				continue
 			}
 			if canonicalTarget == resolvedSandbox || insidePath(canonicalTarget, resolvedSandbox) {
+				return canonicalTarget, true
+			}
+		}
+	}
+	if len(active) == 1 {
+		if resolvedRoot, err := resolveCanonicalPath(repoRoot); err == nil {
+			if isInsideApprovedBoltSandbox(canonicalTarget, resolvedRoot, workflow.ApprovedBoltSandboxes(active[0])) {
 				return canonicalTarget, true
 			}
 		}
@@ -783,7 +816,7 @@ func safeWorkflowPackageList(raw string) bool {
 // tokenizeWorkflowCommand accepts simple commands and pipelines only. Other
 // shell operators, substitutions, and multiline commands are denied.
 func tokenizeWorkflowCommand(command string) ([][]string, error) {
-	chain, err := tokenizeWorkflowChainInternal(command, false)
+	chain, _, err := tokenizeWorkflowChainInternal(command, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -797,23 +830,25 @@ func tokenizeWorkflowCommand(command string) ([][]string, error) {
 // rejecting other shell control operators, substitutions, and redirections
 // (except exact unquoted 2>&1 which is stripped cleanly).
 func tokenizeWorkflowChain(command string) ([][][]string, error) {
-	return tokenizeWorkflowChainInternal(command, true)
+	chain, _, err := tokenizeWorkflowChainInternal(command, true, false)
+	return chain, err
 }
 
-func tokenizeWorkflowChainInternal(command string, allowAndChain bool) ([][][]string, error) {
+func tokenizeWorkflowChainInternal(command string, allowAndChain, allowSemicolon bool) ([][][]string, bool, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
-		return nil, errors.New("empty command")
+		return nil, false, errors.New("empty command")
 	}
 	runes := []rune(command)
 	var (
-		chain    [][][]string
-		segments [][]string
-		tokens   []string
-		token    strings.Builder
-		quote    rune
-		escaped  bool
-		hasToken bool
+		chain        [][][]string
+		segments     [][]string
+		tokens       []string
+		token        strings.Builder
+		quote        rune
+		escaped      bool
+		hasToken     bool
+		hasSemicolon bool
 	)
 	flushToken := func() {
 		if hasToken {
@@ -865,7 +900,7 @@ func tokenizeWorkflowChainInternal(command string, allowAndChain bool) ([][][]st
 			continue
 		}
 		if allowAndChain && !hasToken && i+4 <= len(runes) && string(runes[i:i+4]) == "2>&1" {
-			nextOK := i+4 == len(runes) || runes[i+4] == ' ' || runes[i+4] == '\t' || runes[i+4] == '|' || (i+5 < len(runes) && runes[i+4] == '&' && runes[i+5] == '&')
+			nextOK := i+4 == len(runes) || runes[i+4] == ' ' || runes[i+4] == '\t' || runes[i+4] == '|' || (allowSemicolon && runes[i+4] == ';') || (i+5 < len(runes) && runes[i+4] == '&' && runes[i+5] == '&')
 			if nextOK {
 				i += 3
 				continue
@@ -874,7 +909,7 @@ func tokenizeWorkflowChainInternal(command string, allowAndChain bool) ([][][]st
 		const devNullRedirect = "2>/dev/null"
 		if allowAndChain && !hasToken && i+len(devNullRedirect) <= len(runes) && string(runes[i:i+len(devNullRedirect)]) == devNullRedirect {
 			end := i + len(devNullRedirect)
-			nextOK := end == len(runes) || runes[end] == ' ' || runes[end] == '\t' || runes[end] == '|' || (end+1 < len(runes) && runes[end] == '&' && runes[end+1] == '&')
+			nextOK := end == len(runes) || runes[end] == ' ' || runes[end] == '\t' || runes[end] == '|' || (allowSemicolon && runes[end] == ';') || (end+1 < len(runes) && runes[end] == '&' && runes[end+1] == '&')
 			if nextOK {
 				i = end - 1
 				continue
@@ -886,33 +921,54 @@ func tokenizeWorkflowChainInternal(command string, allowAndChain bool) ([][][]st
 			hasToken = true
 		case '|':
 			if err := flushSegment(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 		case '&':
 			if allowAndChain && i+1 < len(runes) && runes[i+1] == '&' {
 				if err := flushChainItem(); err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				i++
 				continue
 			}
-			return nil, fmt.Errorf("unsupported shell operator %q", char)
+			return nil, false, fmt.Errorf("unsupported shell operator %q", char)
+		case ';':
+			if allowSemicolon {
+				if err := flushChainItem(); err != nil {
+					return nil, false, err
+				}
+				hasSemicolon = true
+				continue
+			}
+			return nil, false, fmt.Errorf("unsupported shell operator %q", char)
 		case ' ', '\t':
 			flushToken()
-		case ';', '>', '<', '`', '$', '\n', '\r', '(', ')':
-			return nil, fmt.Errorf("unsupported shell operator %q", char)
+		case '>', '<', '`', '$', '\n', '\r', '(', ')':
+			return nil, false, fmt.Errorf("unsupported shell operator %q", char)
 		default:
 			token.WriteRune(char)
 			hasToken = true
 		}
 	}
 	if quote != 0 || escaped {
-		return nil, errors.New("unterminated quote or escape")
+		return nil, false, errors.New("unterminated quote or escape")
 	}
 	if err := flushChainItem(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return chain, nil
+	return chain, hasSemicolon, nil
+}
+
+func isPureReadOnlySegments(segments [][]string, repoRoot string) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		if !isReadOnlyWorkflowCommand(normalizeMYACommand(seg, repoRoot)) {
+			return false
+		}
+	}
+	return true
 }
 
 func isMYAWorkflowCommand(args []string) bool {
@@ -1519,9 +1575,14 @@ func isReadOnlyMYACommand(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
+	if isCleanMYAHelpCommand(args) {
+		return true
+	}
 	switch args[0] {
 	case "version":
 		return len(args) == 1
+	case "workflow":
+		return len(args) >= 2 && (args[1] == "status" || args[1] == "next" || args[1] == "list")
 	case "validate-interface-contract":
 		if len(args) > 2 {
 			return false
@@ -1551,6 +1612,184 @@ func isReadOnlyMYACommand(args []string) bool {
 	default:
 		return false
 	}
+}
+
+func isCleanMYAHelpCommand(args []string) bool {
+	if len(args) == 1 && args[0] == "help" {
+		return true
+	}
+	if len(args) < 1 || len(args) > 3 {
+		return false
+	}
+	last := args[len(args)-1]
+	if last != "--help" && last != "-h" {
+		return false
+	}
+	for _, tok := range args[:len(args)-1] {
+		if !isPlainHelpToken(tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlainHelpToken(s string) bool {
+	if s == "" || strings.HasPrefix(s, "-") {
+		return false
+	}
+	for _, ch := range s {
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isApprovedSandboxGitCommitCommand(args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
+	if len(args) < 2 || filepath.Base(args[0]) != "git" || len(active) != 1 {
+		return false
+	}
+	approved := workflow.ApprovedBoltSandboxes(active[0])
+	if len(approved) == 0 {
+		return false
+	}
+	rest := args[1:]
+	effectiveDir := workDir
+	if rest[0] == "-C" {
+		if len(rest) < 3 || strings.TrimSpace(rest[1]) == "" || strings.HasPrefix(rest[1], "-") {
+			return false
+		}
+		effectiveDir = rest[1]
+		if !filepath.IsAbs(effectiveDir) {
+			effectiveDir = filepath.Join(workDir, effectiveDir)
+		}
+		rest = rest[2:]
+	} else if strings.HasPrefix(rest[0], "-C") && len(rest[0]) > 2 {
+		dir := strings.TrimPrefix(rest[0], "-C")
+		effectiveDir = dir
+		if !filepath.IsAbs(effectiveDir) {
+			effectiveDir = filepath.Join(workDir, effectiveDir)
+		}
+		rest = rest[1:]
+	}
+	if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+		return false
+	}
+	canonicalDir, err := resolveCanonicalPath(effectiveDir)
+	if err != nil {
+		return false
+	}
+	resolvedRoot, err := resolveCanonicalPath(repoRoot)
+	if err != nil || canonicalDir == resolvedRoot {
+		return false
+	}
+	if !isInsideApprovedBoltSandbox(canonicalDir, resolvedRoot, approved) {
+		return false
+	}
+	switch rest[0] {
+	case "add":
+		return isSafeGitAddArgs(rest[1:])
+	case "commit":
+		return isSafeGitCommitArgs(rest[1:])
+	default:
+		return false
+	}
+}
+
+func isInsideApprovedBoltSandbox(canonicalDir, resolvedRoot string, approved map[string]bool) bool {
+	for key, ok := range approved {
+		if !ok || !strings.HasPrefix(key, ".worktrees/") {
+			continue
+		}
+		sandbox := filepath.Join(resolvedRoot, filepath.FromSlash(key))
+		resolvedSandbox, err := resolveCanonicalPath(sandbox)
+		if err != nil {
+			continue
+		}
+		if canonicalDir == resolvedSandbox || insidePath(canonicalDir, resolvedSandbox) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeGitAddArgs(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	hasTarget := false
+	endOfFlags := false
+	for _, arg := range args {
+		if !endOfFlags && arg == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !endOfFlags && strings.HasPrefix(arg, "-") {
+			switch arg {
+			case "-A", "--all", "-u", "--update":
+				hasTarget = true
+				continue
+			default:
+				return false
+			}
+		}
+		if !isSafeRelativeGitPath(arg) {
+			return false
+		}
+		hasTarget = true
+	}
+	return hasTarget
+}
+
+func isSafeGitCommitArgs(args []string) bool {
+	hasMessage := false
+	endOfFlags := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !endOfFlags && arg == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !endOfFlags && strings.HasPrefix(arg, "-") {
+			switch {
+			case arg == "-m" || arg == "--message":
+				if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+					return false
+				}
+				i++
+				hasMessage = true
+			case strings.HasPrefix(arg, "-m") && len(arg) > 2:
+				if strings.TrimSpace(strings.TrimPrefix(arg, "-m")) == "" {
+					return false
+				}
+				hasMessage = true
+			case strings.HasPrefix(arg, "--message="):
+				if strings.TrimSpace(strings.TrimPrefix(arg, "--message=")) == "" {
+					return false
+				}
+				hasMessage = true
+			default:
+				return false
+			}
+			continue
+		}
+		if !endOfFlags || !isSafeRelativeGitPath(arg) {
+			return false
+		}
+	}
+	return hasMessage
+}
+
+func isSafeRelativeGitPath(raw string) bool {
+	if strings.TrimSpace(raw) == "" || strings.HasPrefix(raw, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(filepath.ToSlash(raw), "/") {
+		if seg == ".." || seg == ".git" {
+			return false
+		}
+	}
+	return true
 }
 
 func readOnlyTraceFlags(args []string) bool {
