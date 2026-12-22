@@ -4,6 +4,7 @@ dist/
 build/
 /bin/
 *.log
+coverage.out
 
 # Ambiente e Segredos
 .env

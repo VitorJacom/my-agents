@@ -1,3 +1,7 @@
+# Status: Completed
+
+Este plano foi concluído. Consulte o código, os testes e `docs/testing/live-cli-plan-usage.md` para o comportamento atual.
+
 # Plano: perfil live `agent-workflow`
 
 ## Objetivo

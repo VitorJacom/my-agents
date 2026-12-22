@@ -1,3 +1,7 @@
+# Status: Historical
+
+Este documento registra uma proposta de planejamento; decisões e implementação atuais devem ser conferidas no código e em `PROJECT_CONTEXT.md`.
+
 # AI-DLC solo com orquestração adaptativa
 
 ## Objetivo
