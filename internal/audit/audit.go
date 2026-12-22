@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -121,6 +123,13 @@ type Summary struct {
 	ByRuntime     []CountItem       `json:"by_runtime,omitempty"`
 	ByTool        []CountItem       `json:"by_tool,omitempty"`
 	Hotspots      []FrictionHotspot `json:"hotspots,omitempty"`
+	Confusion     *confusionMatrix  `json:"confusion,omitempty"`
+}
+
+func entryID(e Entry) string {
+	raw := e.Timestamp + "|" + e.Event + "|" + e.Runtime + "|" + e.ToolName + "|" + e.Decision + "|" + e.Rule + "|" + e.Target
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:5])
 }
 
 var (
@@ -687,6 +696,14 @@ func FormatSummaryText(s Summary) string {
 			fmt.Fprintf(&b, "  - %s (%dx, %s): %s\n", h.Rule, h.Count, ctxLabel, h.SampleReason)
 		}
 	}
+
+	if s.Confusion != nil {
+		cm := s.Confusion
+		fmt.Fprintf(&b, "\nConfusion Matrix:\n")
+		fmt.Fprintf(&b, "  Labeled: %d | TP: %d | FP: %d | TN: %d | FN: %d\n", cm.Labeled, cm.TP, cm.FP, cm.TN, cm.FN)
+		fmt.Fprintf(&b, "  Precision: %s | Recall: %s | FPR: %s | FNR: %s\n",
+			formatRate(cm.Precision), formatRate(cm.Recall), formatRate(cm.FPR), formatRate(cm.FNR))
+	}
 	return b.String()
 }
 
@@ -738,6 +755,21 @@ func FormatMarkdownReport(s Summary, recentBlocked []Entry) string {
 				escapeMD(e.Timestamp), escapeMD(e.Runtime), escapeMD(e.Rule), escapeMD(e.Target), escapeMD(e.Reason))
 		}
 	}
+
+	if s.Confusion != nil {
+		cm := s.Confusion
+		b.WriteString("\n## Confusion Matrix\n\n")
+		b.WriteString("| Metric | Value |\n| --- | --- |\n")
+		fmt.Fprintf(&b, "| Labeled | %d |\n", cm.Labeled)
+		fmt.Fprintf(&b, "| TP | %d |\n", cm.TP)
+		fmt.Fprintf(&b, "| FP | %d |\n", cm.FP)
+		fmt.Fprintf(&b, "| TN | %d |\n", cm.TN)
+		fmt.Fprintf(&b, "| FN | %d |\n", cm.FN)
+		fmt.Fprintf(&b, "| Precision | %s |\n", formatRate(cm.Precision))
+		fmt.Fprintf(&b, "| Recall | %s |\n", formatRate(cm.Recall))
+		fmt.Fprintf(&b, "| FPR | %s |\n", formatRate(cm.FPR))
+		fmt.Fprintf(&b, "| FNR | %s |\n", formatRate(cm.FNR))
+	}
 	return b.String()
 }
 
@@ -780,7 +812,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: mya audit <on|off|status|summary|tail|export|clear> [flags]")
+		fmt.Fprintln(stderr, "Usage: mya audit <on|off|status|summary|tail|export|blindspots|label|clear> [flags]")
 		return 1
 	}
 
@@ -847,12 +879,16 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintf(stderr, "FAIL [audit/summary]: %v\n", err)
 			return 1
 		}
-		sum := Summarize(entries, FilterOptions{
+		opts := FilterOptions{
 			Since:      since,
 			Rule:       *rule,
 			WorkflowID: *workflowID,
 			Runtime:    *runtimeName,
-		})
+		}
+		sum := Summarize(entries, opts)
+		filtered := FilterEntries(entries, opts)
+		labels := readLabels(targetLabelsPath(*repoDir, *useGlobal))
+		sum.Confusion = computeConfusionMatrix(filtered, labels)
 		if *asJSON {
 			return writeAuditJSON(stdout, sum)
 		}
@@ -866,6 +902,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		repoDir := fs.String("repo", ".", "Repository root")
 		useGlobal := fs.Bool("global", false, "Read global audit log")
 		blocked := fs.Bool("blocked", false, "Show only blocked/failed entries")
+		allowed := fs.Bool("allowed", false, "Show only allowed entries")
+		passThrough := fs.Bool("pass-through", false, "Show only pass-through entries")
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
@@ -882,19 +920,36 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 		filtered := FilterEntries(entries, FilterOptions{
-			BlockedOnly: *blocked,
-			Rule:        *rule,
-			WorkflowID:  *workflowID,
+			Rule:       *rule,
+			WorkflowID: *workflowID,
 		})
+		if *blocked || *allowed || *passThrough {
+			decisionFiltered := make([]Entry, 0, len(filtered))
+			for _, e := range filtered {
+				dec := strings.ToLower(strings.TrimSpace(e.Decision))
+				if (*blocked && isBlockedDecision(dec)) || (*allowed && dec == "allow") || (*passThrough && dec == "pass-through") {
+					decisionFiltered = append(decisionFiltered, e)
+				}
+			}
+			filtered = decisionFiltered
+		}
 		if len(filtered) > *n {
 			filtered = filtered[len(filtered)-*n:]
 		}
 		if *asJSON {
-			return writeAuditJSON(stdout, filtered)
+			type tailEntry struct {
+				ID string `json:"id"`
+				Entry
+			}
+			out := make([]tailEntry, 0, len(filtered))
+			for _, e := range filtered {
+				out = append(out, tailEntry{ID: entryID(e), Entry: e})
+			}
+			return writeAuditJSON(stdout, out)
 		}
 		for _, e := range filtered {
-			fmt.Fprintf(stdout, "%s [%s/%s] %s rule=%s target=%s reason=%s (%dms)\n",
-				e.Timestamp, e.Event, e.Runtime, e.Decision, e.Rule, e.Target, e.Reason, e.DurationMS)
+			fmt.Fprintf(stdout, "%s [%s] [%s/%s] %s rule=%s target=%s reason=%s (%dms)\n",
+				e.Timestamp, entryID(e), e.Event, e.Runtime, e.Decision, e.Rule, e.Target, e.Reason, e.DurationMS)
 		}
 		return 0
 
@@ -930,6 +985,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return writeAuditJSON(stdout, filtered)
 		case "md", "markdown":
 			sum := Summarize(filtered, FilterOptions{})
+			labels := readLabels(targetLabelsPath(*repoDir, *useGlobal))
+			sum.Confusion = computeConfusionMatrix(filtered, labels)
 			var recentBlocks []Entry
 			for _, e := range filtered {
 				if isBlockedDecision(e.Decision) {
@@ -946,6 +1003,12 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 
+	case "blindspots":
+		return runBlindspotsCLI(rest, stdout, stderr)
+
+	case "label":
+		return runLabelCLI(rest, stdout, stderr)
+
 	case "clear":
 		fs := flag.NewFlagSet("audit clear", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -955,7 +1018,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 		p := targetLogPath(*repoDir, *useGlobal)
-		for _, target := range []string{p, p + ".1"} {
+		lp := targetLabelsPath(*repoDir, *useGlobal)
+		for _, target := range []string{p, p + ".1", lp} {
 			if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 				fmt.Fprintf(stderr, "FAIL [audit/clear]: %v\n", err)
 				return 1
@@ -965,7 +1029,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "FAIL [audit]: unknown subcommand %q (expected: on, off, status, summary, tail, export, clear)\n", sub)
+		fmt.Fprintf(stderr, "FAIL [audit]: unknown subcommand %q (expected: on, off, status, summary, tail, export, blindspots, label, clear)\n", sub)
 		return 1
 	}
 }

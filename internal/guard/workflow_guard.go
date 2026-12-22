@@ -1539,7 +1539,7 @@ func isReadOnlyMYACommand(args []string) bool {
 			return false
 		}
 		switch args[1] {
-		case "status", "summary", "tail", "export":
+		case "status", "summary", "tail", "export", "blindspots":
 			return true
 		default:
 			return false
