@@ -253,7 +253,7 @@ func (m *Manager) ensureNotActiveWorkflow(wtPath string) error {
 	}
 	candidate := canonicalSandboxPath(wtPath)
 	for _, state := range states {
-		if state.Status == workflow.StatusComplete || state.Status == workflow.StatusRejected {
+		if state.Status == workflow.StatusComplete || state.Status == workflow.StatusRejected || state.Status == workflow.StatusCanceled {
 			continue
 		}
 		for _, bolt := range state.Bolts {

@@ -852,7 +852,13 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 	case StageInitialize, StageIdeate, StageSpecify, StageOperationSummary:
 		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
 	case StagePrepareSandbox:
-		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Tasks: buildWaveSandboxTasks(state), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
+		dir := Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Tasks: buildWaveSandboxTasks(state), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}
+		if overlaps, err := e.OverlappingWorkflowTargets(state.ID); err == nil && len(overlaps) > 0 {
+			for _, ov := range overlaps {
+				dir.Findings = append(dir.Findings, fmt.Sprintf("target overlap with workflow %s bolt %s (local bolt %s): %s", ov.OtherWorkflow, ov.OtherBoltID, ov.BoltID, strings.Join(ov.Paths, ", ")))
+			}
+		}
+		return dir, nil
 	case StageImplement:
 		waveIndices := activeWaveBoltIndices(state)
 		if len(waveIndices) == 0 {
@@ -865,6 +871,11 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		}
 		dir := dispatchDirective(state, "implementer", "Implement the approved Bolt in the isolated sandbox")
 		dir.Tasks = buildWaveImplementTasks(state)
+		if overlaps, err := e.OverlappingWorkflowTargets(state.ID); err == nil && len(overlaps) > 0 {
+			for _, ov := range overlaps {
+				dir.Findings = append(dir.Findings, fmt.Sprintf("target overlap with workflow %s bolt %s (local bolt %s): %s", ov.OtherWorkflow, ov.OtherBoltID, ov.BoltID, strings.Join(ov.Paths, ", ")))
+			}
+		}
 		return dir, nil
 	case StageVerify:
 		return dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context"), nil

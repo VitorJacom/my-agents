@@ -18,6 +18,10 @@ var ErrIntegrationConflict = errors.New("sandbox: merge conflict during serial i
 // ErrIntegrationDirty is returned when a source or target worktree has uncommitted changes.
 var ErrIntegrationDirty = errors.New("sandbox: worktree has uncommitted changes; commit before integrating")
 
+// ErrIntegrationStaleBase is returned when reusing an existing integration branch
+// that does not contain the current base ref.
+var ErrIntegrationStaleBase = errors.New("sandbox: integration branch is behind base ref; clean or use a fresh --target")
+
 // IntegrateStep records the deterministic result of integrating one source sandbox.
 type IntegrateStep struct {
 	Sandbox       string   `json:"sandbox"`
@@ -93,6 +97,14 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 	}
 	if targetDirty {
 		return IntegrateReport{}, fmt.Errorf("%w: integration target %s", ErrIntegrationDirty, targetInfo.Path)
+	}
+	baseCommitOut, baseErr := m.runGit(ctx, m.RepoDir, "rev-parse", "--verify", targetInfo.BaseRef+"^{commit}")
+	if baseErr != nil {
+		return IntegrateReport{}, fmt.Errorf("sandbox: resolve base commit %q: %w", targetInfo.BaseRef, baseErr)
+	}
+	baseCommit := strings.TrimSpace(baseCommitOut)
+	if _, ancErr := m.runGit(ctx, targetInfo.Path, "merge-base", "--is-ancestor", baseCommit, "HEAD"); ancErr != nil {
+		return IntegrateReport{}, fmt.Errorf("%w: %s does not contain %s (%s)", ErrIntegrationStaleBase, targetInfo.Branch, targetInfo.BaseRef, baseCommit)
 	}
 
 	initialCommit, err := m.headCommit(ctx, targetInfo.Path)

@@ -36,12 +36,33 @@ func (e *Engine) AuthorizeWrite(targetPath string) error {
 	if err != nil {
 		return err
 	}
-	active := false
+	active := make([]WorkflowState, 0, len(states))
 	for _, state := range states {
-		if state.Status == StatusComplete || state.Status == StatusRejected {
+		if isTerminalStatus(state.Status) {
 			continue
 		}
-		active = true
+		active = append(active, state)
+	}
+	if len(active) == 0 {
+		return nil
+	}
+
+	// First pass: artifact ownership.
+	for _, state := range active {
+		if !isWorkflowArtifactTarget(repoRoot, target, state) {
+			continue
+		}
+		if authorizedArtifactWrite(repoRoot, target, state) {
+			return nil
+		}
+		return fmt.Errorf("%w: %s is not authorized for workflow %s stage %s", ErrWorkflowWriteBlocked, target, state.ID, state.Stage)
+	}
+
+	// Second pass: sandbox ownership.
+	for _, state := range active {
+		if !isWorkflowSandboxTarget(repoRoot, target, state) {
+			continue
+		}
 		if state.Status == StatusActive && (state.Stage == StageImplement || state.Stage == StageVerify) {
 			if err := e.verifyArtifacts(state); err != nil {
 				return fmt.Errorf("workflow: approved specification is no longer valid: %w", err)
@@ -50,13 +71,12 @@ func (e *Engine) AuthorizeWrite(targetPath string) error {
 		if state.Status == StatusActive && state.Stage == StageVerify && state.PendingApproval == nil {
 			return fmt.Errorf("%w: verification may add new protected test files only", ErrWorkflowVerificationWriteBlocked)
 		}
-		if authorizedArtifactWrite(repoRoot, target, state) || authorizedBoltWrite(repoRoot, target, state) {
+		if authorizedBoltWrite(repoRoot, target, state) {
 			return nil
 		}
+		return fmt.Errorf("%w: %s is outside Bolt target boundary in workflow %s", ErrWorkflowWriteBlocked, target, state.ID)
 	}
-	if !active {
-		return nil
-	}
+
 	return fmt.Errorf("%w: %s is not an active workflow artifact or approved Bolt target", ErrWorkflowWriteBlocked, target)
 }
 
@@ -94,7 +114,7 @@ func (e *Engine) AuthorizeWriteFromCWD(targetPath, cwd string) error {
 	}
 	active := false
 	for _, state := range states {
-		if state.Status == StatusComplete || state.Status == StatusRejected {
+		if isTerminalStatus(state.Status) {
 			continue
 		}
 		active = true
@@ -187,7 +207,7 @@ func (e *Engine) verifySandboxAvailable(workflowID, boltID, sandboxPath string) 
 		return err
 	}
 	for _, state := range states {
-		if state.Status == StatusComplete || state.Status == StatusRejected {
+		if isTerminalStatus(state.Status) {
 			continue
 		}
 		for _, bolt := range state.Bolts {
@@ -204,6 +224,47 @@ func (e *Engine) verifySandboxAvailable(workflowID, boltID, sandboxPath string) 
 		}
 	}
 	return nil
+}
+
+func isTerminalStatus(status WorkflowStatus) bool {
+	return status == StatusComplete || status == StatusRejected || status == StatusCanceled
+}
+
+func isWorkflowArtifactTarget(repoRoot, target string, state WorkflowState) bool {
+	base := filepath.Join(repoRoot, filepath.FromSlash(workflowDirectory), state.ID, "artifacts")
+	resolvedBase, err := canonicalPath(base)
+	if err != nil || resolvedBase != base {
+		return false
+	}
+	return insideDirectory(target, resolvedBase)
+}
+
+func isWorkflowSandboxTarget(repoRoot, target string, state WorkflowState) bool {
+	seen := make(map[int]struct{})
+	check := func(idx int) bool {
+		if idx < 0 || idx >= len(state.Bolts) {
+			return false
+		}
+		if _, ok := seen[idx]; ok {
+			return false
+		}
+		seen[idx] = struct{}{}
+		bolt := state.Bolts[idx]
+		if strings.TrimSpace(bolt.SandboxPath) == "" {
+			return false
+		}
+		sandbox, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath)))
+		if err != nil {
+			return false
+		}
+		return insideDirectory(target, sandbox)
+	}
+	for _, idx := range activeWaveBoltIndices(state) {
+		if check(idx) {
+			return true
+		}
+	}
+	return check(state.BoltIndex)
 }
 
 func authorizedArtifactWrite(repoRoot, target string, state WorkflowState) bool {
