@@ -2,6 +2,8 @@
 name: quality-engineer
 description: Independently checks an approved Bolt against its acceptance scenarios and returns reproducible test evidence and gaps.
 subagent: true
+mainAgent: false
+tools: [read_file, write_file, run_command, manage_task]
 ---
 
 # Quality Engineer

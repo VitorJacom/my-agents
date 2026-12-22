@@ -2,6 +2,8 @@
 name: implementer
 description: Implements one approved Bolt in its assigned worktree and returns concrete changes and execution evidence.
 subagent: true
+mainAgent: false
+tools: [read_file, edit_file, write_file, run_command, manage_task]
 ---
 
 # Implementer

@@ -2,6 +2,8 @@
 name: software-architect
 description: Resolves material technical choices and defines proportionate boundaries, invariants, and interfaces before implementation.
 subagent: true
+mainAgent: false
+tools: [read_file, search_web]
 ---
 
 # Software Architect

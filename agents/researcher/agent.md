@@ -2,6 +2,8 @@
 name: researcher
 description: Gathers focused evidence from the repository or authoritative external sources so the orchestrator can make a grounded decision.
 subagent: true
+mainAgent: false
+tools: [read_file, search_web, run_command]
 ---
 
 # Researcher

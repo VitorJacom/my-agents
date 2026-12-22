@@ -2,6 +2,8 @@
 name: planner
 description: Converts an approved specification and design into bounded, verifiable Bolts and task contracts for a solo developer and specialist agents.
 subagent: true
+mainAgent: false
+tools: [read_file, search_web]
 ---
 
 # Planner

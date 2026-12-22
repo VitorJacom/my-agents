@@ -871,6 +871,15 @@ func tokenizeWorkflowChainInternal(command string, allowAndChain bool) ([][][]st
 				continue
 			}
 		}
+		const devNullRedirect = "2>/dev/null"
+		if allowAndChain && !hasToken && i+len(devNullRedirect) <= len(runes) && string(runes[i:i+len(devNullRedirect)]) == devNullRedirect {
+			end := i + len(devNullRedirect)
+			nextOK := end == len(runes) || runes[end] == ' ' || runes[end] == '\t' || runes[end] == '|' || (end+1 < len(runes) && runes[end] == '&' && runes[end+1] == '&')
+			if nextOK {
+				i = end - 1
+				continue
+			}
+		}
 		switch char {
 		case '\'', '"':
 			quote = char
@@ -1062,8 +1071,10 @@ func isReadOnlyWorkflowCommand(args []string) bool {
 	}
 	switch filepath.Base(args[0]) {
 	case "pwd", "ls", "cat", "head", "tail", "rg", "grep", "wc", "file", "which",
-		"diff", "realpath", "dirname", "basename", "stat", "readlink":
+		"diff", "realpath", "dirname", "basename", "stat", "readlink", "nl":
 		return true
+	case "sed":
+		return isReadOnlySedCommand(args[1:])
 	case "sort":
 		return isReadOnlySortCommand(args[1:])
 	case "uniq":
@@ -1102,6 +1113,212 @@ func isReadOnlyWorkflowCommand(args []string) bool {
 	default:
 		return false
 	}
+}
+
+func isReadOnlySedCommand(args []string) bool {
+	var exprs []string
+	hasExplicitExpr := false
+	endOfFlags := false
+	hasPositionalExpr := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !endOfFlags && arg == "--" {
+			endOfFlags = true
+			continue
+		}
+		if !endOfFlags && strings.HasPrefix(arg, "--") {
+			switch {
+			case arg == "--in-place" || strings.HasPrefix(arg, "--in-place="),
+				arg == "--file" || strings.HasPrefix(arg, "--file="),
+				arg == "--follow-symlinks":
+				return false
+			case arg == "--expression":
+				if i+1 >= len(args) {
+					return false
+				}
+				i++
+				exprs = append(exprs, args[i])
+				hasExplicitExpr = true
+			case strings.HasPrefix(arg, "--expression="):
+				exprs = append(exprs, strings.TrimPrefix(arg, "--expression="))
+				hasExplicitExpr = true
+			case arg == "--quiet" || arg == "--silent" || arg == "--regexp-extended" ||
+				arg == "--unbuffered" || arg == "--null-data" || arg == "--posix" || arg == "--separate":
+				continue
+			default:
+				return false
+			}
+			continue
+		}
+		if !endOfFlags && strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			flags := arg[1:]
+			for j := 0; j < len(flags); j++ {
+				ch := flags[j]
+				switch ch {
+				case 'i', 'f':
+					return false
+				case 'e':
+					hasExplicitExpr = true
+					if j+1 < len(flags) {
+						exprs = append(exprs, flags[j+1:])
+					} else {
+						if i+1 >= len(args) {
+							return false
+						}
+						i++
+						exprs = append(exprs, args[i])
+					}
+					j = len(flags)
+				case 'n', 'E', 'r', 'u', 'z', 's':
+					continue
+				default:
+					return false
+				}
+			}
+			continue
+		}
+		if !hasExplicitExpr && !hasPositionalExpr {
+			exprs = append(exprs, arg)
+			hasPositionalExpr = true
+		}
+	}
+	if len(exprs) == 0 {
+		return false
+	}
+	for _, expr := range exprs {
+		if !isSafeReadOnlySedExpr(expr) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeReadOnlySedExpr(expr string) bool {
+	if strings.ContainsAny(expr, "\n\r") {
+		return false
+	}
+	var clauses []string
+	var current strings.Builder
+	inRegex := false
+	escaped := false
+	for _, ch := range expr {
+		if escaped {
+			current.WriteRune(ch)
+			escaped = false
+			continue
+		}
+		if inRegex {
+			current.WriteRune(ch)
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '/' {
+				inRegex = false
+			}
+			continue
+		}
+		if ch == '/' {
+			inRegex = true
+			current.WriteRune(ch)
+			continue
+		}
+		if ch == ';' {
+			clauses = append(clauses, current.String())
+			current.Reset()
+			continue
+		}
+		current.WriteRune(ch)
+	}
+	if inRegex || escaped {
+		return false
+	}
+	clauses = append(clauses, current.String())
+
+	seenCmd := false
+	for _, raw := range clauses {
+		clause := strings.TrimSpace(raw)
+		if clause == "" {
+			continue
+		}
+		if !isSafeReadOnlySedClause(clause) {
+			return false
+		}
+		seenCmd = true
+	}
+	return seenCmd
+}
+
+func isSafeReadOnlySedClause(clause string) bool {
+	rest, ok := skipOptionalSedAddress(clause, false)
+	if !ok {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	if strings.HasPrefix(rest, ",") {
+		rest = strings.TrimLeft(rest[1:], " \t")
+		var ok2 bool
+		rest, ok2 = skipOptionalSedAddress(rest, true)
+		if !ok2 || rest == clause {
+			return false
+		}
+		rest = strings.TrimLeft(rest, " \t")
+	}
+	if strings.HasPrefix(rest, "!") {
+		rest = strings.TrimLeft(rest[1:], " \t")
+	}
+	if len(rest) != 1 {
+		return false
+	}
+	switch rest[0] {
+	case 'p', 'P', 'q', 'Q', '=':
+		return true
+	default:
+		return false
+	}
+}
+
+func skipOptionalSedAddress(s string, allowOffset bool) (string, bool) {
+	if s == "" {
+		return "", true
+	}
+	if s[0] == '$' {
+		return s[1:], true
+	}
+	if allowOffset && s[0] == '+' {
+		i := 1
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == 1 {
+			return "", false
+		}
+		return s[i:], true
+	}
+	if s[0] >= '0' && s[0] <= '9' {
+		i := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		return s[i:], true
+	}
+	if s[0] == '/' {
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if s[i] == '\\' {
+				escaped = true
+				continue
+			}
+			if s[i] == '/' {
+				return s[i+1:], true
+			}
+		}
+		return "", false
+	}
+	return s, true
 }
 
 func isReadOnlySortCommand(args []string) bool {

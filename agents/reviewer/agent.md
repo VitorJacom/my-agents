@@ -2,6 +2,8 @@
 name: reviewer
 description: Independently inspects a completed Bolt diff for correctness, missing behavior, scope drift, and concrete risks.
 subagent: true
+mainAgent: false
+tools: [read_file, run_command]
 ---
 
 # Reviewer

@@ -92,6 +92,7 @@ func parseAgentMarkdown(data []byte) (map[string]string, string, error) {
 	}
 	metadata := make(map[string]string)
 	end := -1
+	skipList := false
 	for i := 1; i < len(lines); i++ {
 		rawLine := lines[i]
 		line := strings.TrimSpace(rawLine)
@@ -103,13 +104,24 @@ func parseAgentMarkdown(data []byte) (map[string]string, string, error) {
 			continue
 		}
 		if rawLine != line {
-			continue // Ignore nested YAML such as legacy tools lists.
+			continue // Ignore nested YAML such as block tools lists.
 		}
+		if skipList && strings.HasPrefix(line, "- ") {
+			continue // Ignore unindented list items under a skipped AGY key.
+		}
+		skipList = false
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			return nil, "", fmt.Errorf("invalid frontmatter field %q", line)
 		}
-		metadata[strings.TrimSpace(key)] = strings.Trim(strings.TrimSpace(value), "\"'")
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if key == "mainAgent" || key == "tools" {
+			// AGY-only frontmatter; omit from Codex TOML projection.
+			skipList = key == "tools" && value == ""
+			continue
+		}
+		metadata[key] = strings.Trim(value, "\"'")
 	}
 	if end < 0 {
 		return nil, "", errors.New("unterminated YAML frontmatter")

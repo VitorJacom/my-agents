@@ -9,7 +9,7 @@ Use esta skill como entrada e interlocutor único do usuário em trabalho de eng
 
 ## Seleção do CLI
 
-Antes da primeira chamada ao CLI, selecione o prefixo e use-o explicitamente em cada comando desta skill, inclusive `list`, `start`, `status`, `next`, `report` e `approve`. Não dependa de alias ou função definidos em outro bloco de shell:
+Antes da primeira chamada ao CLI, selecione o prefixo e use-o explicitamente em cada comando desta skill, inclusive `list`, `start`, `status`, `next`, `report`, `cancel`, `amend-targets` e `approve`. Não dependa de alias ou função definidos em outro bloco de shell:
 
 - No checkout `my-agents`, use `./bin/mya` se estiver disponível; caso contrário, execute `go run ./cmd/mya` a partir da raiz do checkout.
 - Em projetos consumidores sem a fonte do harness (`go.mod` e `cmd/mya`), use `mya` encontrado no `PATH`.
@@ -29,9 +29,13 @@ Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em c
    {CLI} workflow list
    {CLI} workflow status --json <workflow-id>
    {CLI} workflow next <workflow-id>
+   {CLI} workflow cancel <workflow-id>
+   {CLI} workflow amend-targets <workflow-id> --bolt <bolt-id> --targets a,b
+   {CLI} audit status|summary|tail|export
+   {CLI} allow-cmd <bin>
    ```
 
-   Reports são um único objeto JSON enviado por `stdin` a `{CLI} workflow report <workflow-id>`.
+   Reports são um único objeto JSON enviado por `stdin` a `{CLI} workflow report <workflow-id>`. Use `{CLI} audit status|summary|tail|export` para inspecionar decisões de guard/gate e `{CLI} allow-cmd <bin>` para liberar ferramentas validadas do projeto em `.mya.json`.
 
 5. Em Initialization, inspecione projeto, Git e worktrees. Em Ideation, quando solicitada, reúna evidências e compare alternativas relevantes; reporte a direção para o gate humano.
 6. Em Inception, conduza `specify-change`. Entregue requisitos, casos de borda, arquitetura proporcional, plano de teste e Bolts pequenos. Escreva os artefatos somente em `.mya/workflows/<workflow-id>/artifacts/` e reporte-os. Nenhum código de produção é editado nesta fase.
@@ -41,7 +45,7 @@ Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em c
    - **Riscos ou decisões abertas** que realmente exigem julgamento humano.
 
    Se o repositório usa `"approval_mode": "chat"` em `.mya.json`, assim que o usuário confirmar no chat, o orquestrador registra `{CLI} approve --yes` (ou `{CLI} approve --revise`/`{CLI} approve --reject`) diretamente. No modo estrito `"terminal"`, o usuário executa `{CLI} approve --yes` no terminal dele. Nunca aprove sem confirmação explícita do usuário. Depois, confira com `{CLI} workflow status` e retome com `{CLI} workflow next`.
-8. Em Construction, aprove cada plano de Bolt antes de criar o sandbox. Prepare a worktree indicada pelo workflow, reporte seu caminho e só então despache `implementer` em um contexto novo. Despache `quality-engineer` e `reviewer` em contextos novos, independentes do implementer. O engine atual mantém um Bolt ativo por workflow: até existir uma diretiva de wave com worktrees e contratos próprios por worker, não faça fan-out de escrita de Bolts; paralelize apenas pesquisa, análise e revisão read-only. Quando waves estiverem disponíveis, só execute Bolts independentes com arquivos disjuntos em worktrees diferentes, e integre os resultados um por vez.
+8. Em Construction, aprove cada plano de Bolt antes de criar o sandbox. Prepare a worktree indicada pelo workflow, reporte seu caminho e só então despache `implementer` em um contexto novo. Despache `quality-engineer` e `reviewer` em contextos novos, independentes do implementer. Quando `execution_waves` retornar múltiplos Bolts disjuntos na mesma wave, o engine suporta dispatch paralelo com worktree e contrato próprios por worker; cada Bolt ainda é integrado serialmente via `{CLI} sandbox integrate` após aprovação. Paralelize pesquisa, análise e revisão read-only sempre que fizer sentido.
 9. Resuma resultados dos especialistas, compare-os com o contrato e reporte findings/evidências sem colar logs extensos no contexto principal. Resultados de agente são relatos; use os gates determinísticos disponíveis e não trate afirmações `reported_unverified` como PASS verificado.
 10. Em Operation, registre resumo local, diff e evidências, peça aprovação do resultado integrado e devolva follow-ups. Merge, PR, publicação e deploy são ações separadas que só ocorrem quando o usuário as solicitar e aprovar.
 
