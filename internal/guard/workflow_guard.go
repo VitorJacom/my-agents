@@ -773,6 +773,16 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 	if err != nil {
 		return false
 	}
+	if values["contract"] != "" {
+		contractPath := values["contract"]
+		if !filepath.IsAbs(contractPath) {
+			contractPath = filepath.Join(workDir, contractPath)
+		}
+		resolvedContract, err := resolveCanonicalPath(contractPath)
+		if err != nil || !insidePath(resolvedContract, sandbox) {
+			return false
+		}
+	}
 	resolvedWorkDir, err := resolveCanonicalPath(workDir)
 	if err != nil {
 		return false
@@ -805,6 +815,7 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 func parseWorkflowGateFlags(args []string) (map[string]string, map[string]bool, bool) {
 	valueFlags := map[string]bool{
 		"workflow-id": true, "workflow-repo": true, "repo": true,
+		"contract":         true,
 		"go-test-packages": true, "go-cover-packages": true,
 		"test-cmd": true, "coverage": true, "test-exit-code": true,
 		"min-coverage": true, "test-timeout": true,

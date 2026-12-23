@@ -1,0 +1,5 @@
+{
+  "task_id": "B1",
+  "public_outputs": ["TrimFIFO"],
+  "doc_exempt": true
+}
