@@ -56,14 +56,12 @@ O roteamento de ownership em `internal/workflow/write_policy.go` atribui escrita
 
 Cada worker recebe contrato, sandbox e `(workflow_id, bolt_id, cwd, target)` próprios, com isolamento de escrita. Durante `implement`, `verify` e `review`, comandos dentro de um sandbox aprovado da wave ativa continuam permitidos mesmo após o reporte de implementação daquele Bolt enquanto irmãos finalizam. No Unix, gravações de estado usam `flock` exclusivo. Sequência obsoleta retorna `ErrConcurrentUpdate`; `Report` recarrega e tenta novamente até cinco vezes, com atrasos crescentes a partir de 10 ms.
 
-## Ownership, dependências e espera sem tokens
+## Ownership de sessão e DX de relatório
 
-Workflows podem vincular um proprietário de sessão (`owner_session`) e dependências entre workflows (`depends_on`):
+Workflows podem vincular um proprietário de sessão (`owner_session` / `MYA_SESSION_ID`):
 
-- `mya workflow start --owner <id> --depends-on <wf-id,...>` registra `owner_session` e valida `depends_on`, rejeitando auto-dependências, IDs desconhecidos e ciclos (`ErrCyclicDependency`).
+- `mya workflow start --owner <id>` registra `owner_session`.
 - Quando `owner_session` está definido, mutações via `report`, `cancel` e `amend-targets` retornam `ErrOwnerMismatch` se a sessão chamadora divergir (evitando que um terminal encerre o workflow de outro). Chamadas humanas de terminal sem sessão divergente continuam permitidas.
-- `mya workflow deps <id>` consulta em modo somente leitura o estado das dependências (`id`, `status`, `phase`, `stage`, `updated_at`).
-- `mya workflow wait [--timeout <dur>] [--json] <wf-id>...` bloqueia no nível do sistema operacional até todas as dependências atingirem estado terminal (`complete`, `canceled` ou `rejected`), sem consumir tokens de LLM.
 
 `mya workflow report --help` e erros de validação de entrada/outcome exibem os valores aceitos (`complete`, `needs-revision`, `failed`) e um exemplo mínimo de JSON.
 
@@ -80,9 +78,9 @@ mya sandbox integrate --repo . --base main --target int-release bolt-parser bolt
 mya sandbox clean --repo . bolt-parser
 ```
 
-`mya sandbox sync [--repo <dir>] [--base <ref>] [--keep-conflict] [--json] <sandbox>` faz merge de `--base` (padrão `main`) dentro de `sandbox/<name>` sem alterar `main`. Em caso de conflito, retorna `ErrSyncConflict` com `ConflictFiles`, `BaseCommit` e `SandboxCommitBefore`; por padrão aborta o merge para manter o sandbox limpo. Com `--keep-conflict`, preserva os marcadores de conflito apenas dentro do sandbox para resolução explícita. `RollbackSync` aborta merge em andamento e restaura `SandboxCommitBefore`.
+`mya sandbox sync [--repo <dir>] [--base <ref>] [--keep-conflict] [--json] <sandbox>` faz merge de `--base` (padrão `main`) dentro de `sandbox/<name>` sem alterar `main`. Em caso de conflito, retorna `ErrSyncConflict` com `ConflictFiles`, `BaseCommit` e `SandboxCommitBefore`; por padrão aborta o merge para manter o sandbox limpo. Com `--keep-conflict`, preserva os marcadores de conflito apenas dentro do sandbox para resolução explícita. `RollbackSync` aborta merge em andamento e restaura `SandboxCommitBefore`, recusando worktrees sujas fora de um merge ativo.
 
-`IntegrateSerial` rejeita nomes reservados (`main`, `master`) em `--target` com `ErrReservedTargetName` (pois `--target` cria `sandbox/<name>`). `ErrIntegrationStaleBase` ocorre quando uma worktree de integração reutilizada não contém o commit-base atual; `ErrIntegrationDirty` diagnostica `.mya/` ou `.mya.json` residuais. Um conflito retorna `ErrIntegrationConflict` com `ConflictFiles` ordenados; o merge corrente é abortado e merges anteriores e worktrees de origem ficam intactos. `RollbackIntegration` aborta merge em curso e reseta a worktree de integração ao commit informado, sem alterar checkout principal nem sandboxes de origem.
+`IntegrateSerial` rejeita nomes reservados (`main`, `master`) em `--target` com `ErrReservedTargetName` (pois `--target` cria `sandbox/<name>`). `ErrIntegrationStaleBase` ocorre quando uma worktree de integração reutilizada não contém o commit-base atual; `ErrIntegrationDirty` diagnostica `.mya/` ou `.mya.json` residuais. Um conflito retorna `ErrIntegrationConflict` com `ConflictFiles` ordenados; o merge corrente é abortado e merges anteriores e worktrees de origem ficam intactos. `RollbackIntegration` aborta merge em curso e reseta a worktree de integração ao commit informado, recusando worktrees sujas fora de um merge ativo e sem alterar checkout principal nem sandboxes de origem.
 
 ## Instalação, gate, E2E e superfície do plugin
 

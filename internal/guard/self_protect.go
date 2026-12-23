@@ -1,20 +1,10 @@
 package guard
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/VitorJacom/my-agents/internal/audit"
-)
-
-const (
-	circuitBreakerThreshold = 3
-	auditTailReadLimit      = 64 * 1024
 )
 
 var selfProtectMutatingCmds = map[string]bool{
@@ -264,72 +254,4 @@ func isAgentAuditClear(fields []string) bool {
 		return false
 	}
 	return strings.EqualFold(stripQuotes(fields[1]), "audit") && strings.EqualFold(stripQuotes(fields[2]), "clear")
-}
-
-// maybeAppendCircuitBreakerHint reads a bounded tail of .mya/audit.jsonl and
-// appends a deterministic circuit-breaker hint when the session accumulates
-// >= circuitBreakerThreshold consecutive blocks.
-func maybeAppendCircuitBreakerHint(repoDir, sessionID string, res Result) Result {
-	if res.Allowed || strings.TrimSpace(sessionID) == "" {
-		return res
-	}
-	consecutive := countRecentConsecutiveBlocks(repoDir, sessionID) + 1
-	if consecutive < circuitBreakerThreshold {
-		return res
-	}
-	cbHint := fmt.Sprintf("repeated deterministic block (attempt %d): stop retrying workarounds and report this block to the user", consecutive)
-	if res.Hint == "" {
-		res.Hint = cbHint
-	} else if !strings.Contains(res.Hint, "repeated deterministic block") {
-		res.Hint = res.Hint + "; " + cbHint
-	}
-	return res
-}
-
-func countRecentConsecutiveBlocks(repoDir, sessionID string) int {
-	logPath := filepath.Join(repoDir, ".mya", "audit.jsonl")
-	f, err := os.Open(logPath)
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil || info.Size() == 0 {
-		return 0
-	}
-
-	offset := info.Size() - auditTailReadLimit
-	if offset < 0 {
-		offset = 0
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return 0
-	}
-	data, err := io.ReadAll(io.LimitReader(f, auditTailReadLimit))
-	if err != nil || len(data) == 0 {
-		return 0
-	}
-
-	lines := bytes.Split(data, []byte("\n"))
-	count := 0
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := bytes.TrimSpace(lines[i])
-		if len(line) == 0 {
-			continue
-		}
-		var entry audit.Entry
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-		if entry.SessionID != sessionID {
-			continue
-		}
-		if entry.Decision == "block" {
-			count++
-		} else {
-			break
-		}
-	}
-	return count
 }

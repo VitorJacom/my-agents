@@ -46,7 +46,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|cancel|amend-targets|status|list|deps|wait> [flags] [id]")
+		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|cancel|amend-targets|status|list> [flags] [id]")
 		return 1
 	}
 
@@ -60,9 +60,6 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
 	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
-	var dependsOn stringSliceFlag
-	fs.Var(&dependsOn, "depends-on", "Workflow ID dependency (repeatable or comma-separated)")
-	waitTimeout := fs.Duration("timeout", 10*time.Minute, "Maximum time to wait for dependencies")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
 	approveRevise := fs.Bool("revise", false, "Request revision on the pending human gate without JSON input")
@@ -105,7 +102,6 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			Scope:        Scope(*scope),
 			RunIdeation:  *runIdeation,
 			OwnerSession: *owner,
-			DependsOn:    dependsOn,
 		}, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
@@ -232,61 +228,11 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			if state.OwnerSession != "" {
 				line += "\towner=" + state.OwnerSession
 			}
-			if len(state.DependsOn) > 0 {
-				line += "\tdeps=" + strings.Join(state.DependsOn, ",")
-			}
 			fmt.Fprintln(stdout, line)
 		}
 		return 0
-	case "deps":
-		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
-		}
-		statuses, err := engine.DependenciesStatus(strings.TrimSpace(positionals[0]))
-		if err != nil {
-			return workflowCLIError(stderr, action, err)
-		}
-		if *asJSON {
-			return encodeWorkflowJSON(stdout, stderr, statuses)
-		}
-		if len(statuses) == 0 {
-			fmt.Fprintln(stdout, "No dependencies.")
-			return 0
-		}
-		for _, dep := range statuses {
-			fmt.Fprintf(stdout, "%s\t%s\t%s/%s\tterminal=%t\n", dep.ID, dep.Status, dep.Phase, dep.Stage, dep.Terminal)
-		}
-		return 0
-	case "wait":
-		if len(positionals) == 0 {
-			return workflowCLIError(stderr, action, errors.New("expected at least one workflow id"))
-		}
-		waitCtx, cancel := context.WithTimeout(ctx, *waitTimeout)
-		defer cancel()
-		res, err := engine.WaitDependencies(waitCtx, positionals, 250*time.Millisecond)
-		if err != nil && !res.TimedOut {
-			return workflowCLIError(stderr, action, err)
-		}
-		if *asJSON {
-			if rc := encodeWorkflowJSON(stdout, stderr, res); rc != 0 {
-				return rc
-			}
-			if !res.Completed {
-				return 1
-			}
-			return 0
-		}
-		for _, dep := range res.Dependencies {
-			fmt.Fprintf(stdout, "%s\t%s\t%s/%s\tterminal=%t\n", dep.ID, dep.Status, dep.Phase, dep.Stage, dep.Terminal)
-		}
-		if res.TimedOut {
-			fmt.Fprintf(stderr, "FAIL [workflow/wait]: timed out waiting for dependencies: %v\n", err)
-			return 1
-		}
-		fmt.Fprintln(stdout, "PASS [workflow/wait]: all dependencies reached terminal status")
-		return 0
 	default:
-		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, amend-targets, status, list, deps, wait)\n", action)
+		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, amend-targets, status, list)\n", action)
 		return 1
 	}
 	return 1

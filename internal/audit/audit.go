@@ -76,7 +76,6 @@ type Entry struct {
 	TurnID      string `json:"turn_id,omitempty"`
 	DurationMS  int64  `json:"duration_ms"`
 	MYAVersion  string `json:"mya_version,omitempty"`
-	FixGen      int    `json:"fix_gen,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
@@ -88,7 +87,6 @@ type FilterOptions struct {
 	Runtime            string
 	BlockedOnly        bool
 	CurrentVersionOnly bool
-	IncludeResolved    bool
 	Now                time.Time
 }
 
@@ -129,9 +127,6 @@ type Summary struct {
 	ByTool             []CountItem          `json:"by_tool,omitempty"`
 	Hotspots           []FrictionHotspot    `json:"hotspots,omitempty"`
 	Confusion          *confusionMatrix     `json:"confusion,omitempty"`
-	KnownResolvedCount int                  `json:"known_resolved_count"`
-	Regressions        []RegressionAlert    `json:"regressions,omitempty"`
-	Probes             []CircumventionProbe `json:"probes,omitempty"`
 }
 
 func entryID(e Entry) string {
@@ -361,9 +356,6 @@ func Record(repoRoot string, repoAuditLog *bool, entry Entry) {
 	if strings.TrimSpace(entry.MYAVersion) == "" {
 		entry.MYAVersion = BuildVersion()
 	}
-	if entry.FixGen == 0 {
-		entry.FixGen = CurrentFixGen
-	}
 	if strings.TrimSpace(entry.Fingerprint) == "" {
 		entry.Fingerprint = EntryFingerprint(entry)
 	}
@@ -501,7 +493,7 @@ func filterBase(entries []Entry, opts FilterOptions) []Entry {
 
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		if opts.CurrentVersionOnly && e.MYAVersion != currentVer && e.FixGen != CurrentFixGen {
+		if opts.CurrentVersionOnly && e.MYAVersion != currentVer {
 			continue
 		}
 		if !cutoff.IsZero() {
@@ -532,35 +524,15 @@ func filterBase(entries []Entry, opts FilterOptions) []Entry {
 
 // FilterEntries returns entries matching opts.
 func FilterEntries(entries []Entry, opts FilterOptions) []Entry {
-	base := filterBase(entries, opts)
-	if opts.IncludeResolved {
-		return base
-	}
-	kedb := EmbeddedKEDB()
-	out := make([]Entry, 0, len(base))
-	for _, e := range base {
-		if state, _ := ClassifyEntry(e, kedb); state == kedbStatusResolved {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+	return filterBase(entries, opts)
 }
 
 // Summarize computes counts, block rate, latency percentiles, dimensional breakdowns,
 // and retry-loop friction hotspots over the filtered entries.
 func Summarize(entries []Entry, opts FilterOptions) Summary {
-	base := filterBase(entries, opts)
-	kedb := EmbeddedKEDB()
-	knownResolved, regressions, active := collectRegressions(base, kedb)
-	filtered := active
-	if opts.IncludeResolved {
-		filtered = base
-	}
+	filtered := filterBase(entries, opts)
 
 	var s Summary
-	s.KnownResolvedCount = knownResolved
-	s.Regressions = regressions
 	s.Total = len(filtered)
 	if s.Total == 0 {
 		return s
@@ -628,7 +600,6 @@ func Summarize(entries []Entry, opts FilterOptions) Summary {
 	s.ByRuntime = sortedCountItems(byRuntime)
 	s.ByTool = sortedCountItems(byTool)
 	s.Hotspots = detectHotspots(blockedEntries)
-	s.Probes = DetectCircumventionProbes(filtered)
 	return s
 }
 
@@ -766,26 +737,6 @@ func FormatSummaryText(s Summary) string {
 		}
 	}
 
-	if s.KnownResolvedCount > 0 {
-		fmt.Fprintf(&b, "\nKnown-Resolved Hidden: %d\n", s.KnownResolvedCount)
-	}
-
-	if len(s.Regressions) > 0 {
-		fmt.Fprintf(&b, "\nRegressions:\n")
-		for _, r := range s.Regressions {
-			fmt.Fprintf(&b, "  - %s (%dx, resolved in gen %d): %s\n",
-				r.KnownError.ID, r.Count, r.KnownError.ResolvedInGen, r.KnownError.Title)
-		}
-	}
-
-	if len(s.Probes) > 0 {
-		fmt.Fprintf(&b, "\nCircumvention Probes:\n")
-		for _, p := range s.Probes {
-			fmt.Fprintf(&b, "  - session=%s rule=%s (%dx) signals=%s target=%s\n",
-				p.SessionID, p.Rule, p.Count, strings.Join(p.Signals, ","), p.SampleTarget)
-		}
-	}
-
 	if s.Confusion != nil {
 		cm := s.Confusion
 		fmt.Fprintf(&b, "\nConfusion Matrix:\n")
@@ -842,19 +793,6 @@ func FormatMarkdownReport(s Summary, recentBlocked []Entry) string {
 		for _, e := range recentBlocked {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
 				escapeMD(e.Timestamp), escapeMD(e.Runtime), escapeMD(e.Rule), escapeMD(e.Target), escapeMD(e.Reason))
-		}
-	}
-
-	if s.KnownResolvedCount > 0 || len(s.Regressions) > 0 || len(s.Probes) > 0 {
-		b.WriteString("\n## KEDB Triage\n\n")
-		fmt.Fprintf(&b, "- Known-Resolved Hidden: %d\n", s.KnownResolvedCount)
-		for _, r := range s.Regressions {
-			fmt.Fprintf(&b, "- Regression **%s** (%dx, resolved in gen %d): %s\n",
-				escapeMD(r.KnownError.ID), r.Count, r.KnownError.ResolvedInGen, escapeMD(r.KnownError.Title))
-		}
-		for _, p := range s.Probes {
-			fmt.Fprintf(&b, "- Probe session=`%s` rule=`%s` (%dx) signals=`%s`\n",
-				escapeMD(p.SessionID), escapeMD(p.Rule), p.Count, escapeMD(strings.Join(p.Signals, ",")))
 		}
 	}
 
@@ -963,8 +901,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
 		runtimeName := fs.String("runtime", "", "Filter by runtime")
-		current := fs.Bool("current-version", false, "Filter to current build version or fix generation")
-		resolved := fs.Bool("include-resolved", false, "Include known-resolved KEDB entries")
+		current := fs.Bool("current-version", false, "Filter to current build version")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
 			return 1
@@ -989,7 +926,6 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			WorkflowID:         *workflowID,
 			Runtime:            *runtimeName,
 			CurrentVersionOnly: *current,
-			IncludeResolved:    *resolved,
 		}
 		sum := Summarize(entries, opts)
 		filtered := FilterEntries(entries, opts)
@@ -1013,8 +949,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
 		runtimeFilter := fs.String("runtime", "", "Filter by runtime (agy, codex, cli)")
-		current := fs.Bool("current-version", false, "Filter to current build version or fix generation")
-		resolved := fs.Bool("include-resolved", false, "Include known-resolved KEDB entries")
+		current := fs.Bool("current-version", false, "Filter to current build version")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
 			return 1
@@ -1033,7 +968,6 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			WorkflowID:         *workflowID,
 			Runtime:            *runtimeFilter,
 			CurrentVersionOnly: *current,
-			IncludeResolved:    *resolved,
 		})
 		if *blocked || *allowed || *passThrough {
 			decisionFiltered := make([]Entry, 0, len(filtered))

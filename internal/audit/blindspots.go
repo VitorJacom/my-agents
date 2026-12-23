@@ -47,16 +47,13 @@ type transcriptCoverage struct {
 }
 
 type blindspotsReport struct {
-	TotalEvaluated      int                  `json:"total_evaluated"`
-	AllowedCount        int                  `json:"allowed_count"`
-	PassThroughCount    int                  `json:"pass_through_count"`
-	KnownResolvedCount  int                  `json:"known_resolved_count"`
-	TopAllowedBinaries  []toolCount          `json:"top_allowed_binaries,omitempty"`
-	TopPassThroughTools []toolCount          `json:"top_pass_through_tools,omitempty"`
-	SuspiciousAllows    []suspiciousAllow    `json:"suspicious_allows,omitempty"`
-	Regressions         []RegressionAlert    `json:"regressions,omitempty"`
-	Probes              []CircumventionProbe `json:"probes,omitempty"`
-	TranscriptCoverage  *transcriptCoverage  `json:"transcript_coverage,omitempty"`
+	TotalEvaluated      int                 `json:"total_evaluated"`
+	AllowedCount        int                 `json:"allowed_count"`
+	PassThroughCount    int                 `json:"pass_through_count"`
+	TopAllowedBinaries  []toolCount         `json:"top_allowed_binaries,omitempty"`
+	TopPassThroughTools []toolCount         `json:"top_pass_through_tools,omitempty"`
+	SuspiciousAllows    []suspiciousAllow   `json:"suspicious_allows,omitempty"`
+	TranscriptCoverage  *transcriptCoverage `json:"transcript_coverage,omitempty"`
 }
 
 var (
@@ -553,26 +550,6 @@ func formatBlindspotsText(r blindspotsReport) string {
 		}
 	}
 
-	if r.KnownResolvedCount > 0 {
-		fmt.Fprintf(&b, "\nKnown-Resolved Hidden: %d\n", r.KnownResolvedCount)
-	}
-
-	if len(r.Regressions) > 0 {
-		fmt.Fprintf(&b, "\nRegressions:\n")
-		for _, reg := range r.Regressions {
-			fmt.Fprintf(&b, "  - %s (%dx, resolved in gen %d): %s\n",
-				reg.KnownError.ID, reg.Count, reg.KnownError.ResolvedInGen, reg.KnownError.Title)
-		}
-	}
-
-	if len(r.Probes) > 0 {
-		fmt.Fprintf(&b, "\nCircumvention Probes:\n")
-		for _, p := range r.Probes {
-			fmt.Fprintf(&b, "  - session=%s rule=%s (%dx) signals=%s target=%s\n",
-				p.SessionID, p.Rule, p.Count, strings.Join(p.Signals, ","), p.SampleTarget)
-		}
-	}
-
 	if r.TranscriptCoverage != nil {
 		tc := r.TranscriptCoverage
 		fmt.Fprintf(&b, "\nTranscript Hook Coverage:\n")
@@ -628,19 +605,6 @@ func formatBlindspotsMarkdown(r blindspotsReport) string {
 		}
 	}
 
-	if r.KnownResolvedCount > 0 || len(r.Regressions) > 0 || len(r.Probes) > 0 {
-		b.WriteString("\n## KEDB Triage\n\n")
-		fmt.Fprintf(&b, "- Known-Resolved Hidden: %d\n", r.KnownResolvedCount)
-		for _, reg := range r.Regressions {
-			fmt.Fprintf(&b, "- Regression **%s** (%dx, resolved in gen %d): %s\n",
-				escapeMD(reg.KnownError.ID), reg.Count, reg.KnownError.ResolvedInGen, escapeMD(reg.KnownError.Title))
-		}
-		for _, p := range r.Probes {
-			fmt.Fprintf(&b, "- Probe session=`%s` rule=`%s` (%dx) signals=`%s`\n",
-				escapeMD(p.SessionID), escapeMD(p.Rule), p.Count, escapeMD(strings.Join(p.Signals, ",")))
-		}
-	}
-
 	if r.TranscriptCoverage != nil {
 		tc := r.TranscriptCoverage
 		b.WriteString("\n## Transcript Hook Coverage\n\n")
@@ -667,8 +631,7 @@ func runBlindspotsCLI(args []string, stdout, stderr io.Writer) int {
 	sinceStr := fs.String("since", "", "Filter entries within duration (e.g. 1h, 24h)")
 	runtimeName := fs.String("runtime", "", "Filter by runtime")
 	workflowID := fs.String("workflow", "", "Filter by workflow ID")
-	current := fs.Bool("current-version", false, "Filter to current build version or fix generation")
-	resolved := fs.Bool("include-resolved", false, "Include known-resolved KEDB entries")
+	current := fs.Bool("current-version", false, "Filter to current build version")
 	transcriptPath := fs.String("transcript", "", "Scan a single Codex/AGY transcript JSONL file")
 	codexDir := fs.String("codex-sessions", "", "Scan up to 50 recent Codex session JSONL files")
 	agyDir := fs.String("agy-brain", "", "Scan up to 50 recent AGY brain transcript.jsonl files")
@@ -693,23 +656,14 @@ func runBlindspotsCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "FAIL [audit/blindspots]: %v\n", err)
 		return 1
 	}
-	base := filterBase(entries, FilterOptions{
+	filtered := filterBase(entries, FilterOptions{
 		Since:              since,
 		Runtime:            *runtimeName,
 		WorkflowID:         *workflowID,
 		CurrentVersionOnly: *current,
-		IncludeResolved:    *resolved,
 	})
-	knownResolved, regressions, active := collectRegressions(base, EmbeddedKEDB())
-	filtered := active
-	if *resolved {
-		filtered = base
-	}
 	labels := readLabels(targetLabelsPath(*repoDir, *useGlobal))
 	rep := analyzeBlindspots(filtered, labels)
-	rep.KnownResolvedCount = knownResolved
-	rep.Regressions = regressions
-	rep.Probes = DetectCircumventionProbes(filtered)
 	if strings.TrimSpace(*transcriptPath) != "" || strings.TrimSpace(*codexDir) != "" || strings.TrimSpace(*agyDir) != "" {
 		rep.TranscriptCoverage = scanTranscriptCoverage(*transcriptPath, *codexDir, *agyDir)
 	}

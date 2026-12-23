@@ -179,9 +179,9 @@ A workflow de release também valida os checksums gerados antes da publicação.
 | `mya verify` | Visível | Executa verificações e cenários locais do harness. |
 | `mya trace` / `mya metrics` | Visível | Consulta trace de desenvolvimento e métricas locais. |
 | `mya version` | Visível | Exibe a versão do binário. |
-| `mya workflow` | Operacional | Gerencia estado, ownership, dependências (`deps`/`wait`) e artefatos do workflow local. |
+| `mya workflow` | Operacional | Gerencia estado, ownership e artefatos do workflow local. |
 | `mya approve` | Operacional | Registra uma aprovação humana do workflow. |
-| `mya audit` | Operacional | Consulta auditoria FIFO versionada, KEDB embarcado e relatórios locais/globais. |
+| `mya audit` | Operacional | Consulta auditoria FIFO versionada e relatórios locais/globais. |
 | `mya allow-cmd` | Operacional | Adiciona um executável permitido em `.mya.json` na raiz do repo (com lock). |
 
 ## Escopo e limitações conhecidas

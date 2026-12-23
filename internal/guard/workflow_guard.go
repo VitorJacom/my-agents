@@ -1153,7 +1153,7 @@ func isMYAWorkflowCommand(args []string) bool {
 	// Approval is a human action and must be executed outside the agent
 	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
-	case "start", "next", "report", "status", "list", "cancel", "amend-targets", "wait", "deps":
+	case "start", "next", "report", "status", "list", "cancel", "amend-targets":
 		return true
 	default:
 		return false

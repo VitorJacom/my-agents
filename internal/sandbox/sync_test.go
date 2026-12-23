@@ -213,6 +213,32 @@ func TestRollbackSyncRestoresCommit(t *testing.T) {
 	}
 }
 
+func TestRollbackSyncRefusesDirtyWorktree(t *testing.T) {
+	ctx := context.Background()
+	_, mgr := initTestRepoForSync(t)
+
+	info, err := mgr.Create(ctx, "rollback-dirty", "main")
+	if err != nil {
+		t.Fatalf("create sandbox: %v", err)
+	}
+	initialHead := runGitTest(t, info.Path, "rev-parse", "HEAD")
+
+	dirtyFile := filepath.Join(info.Path, "shared.txt")
+	writeFileTest(t, dirtyFile, "uncommitted local edit\n")
+
+	err = mgr.RollbackSync(ctx, "rollback-dirty", initialHead)
+	if !errors.Is(err, ErrSyncDirty) {
+		t.Fatalf("expected ErrSyncDirty, got %v", err)
+	}
+	content, readErr := os.ReadFile(dirtyFile)
+	if readErr != nil {
+		t.Fatalf("read dirty file: %v", readErr)
+	}
+	if string(content) != "uncommitted local edit\n" {
+		t.Fatalf("expected uncommitted edit to be preserved, got %q", string(content))
+	}
+}
+
 func TestIntegrateSerialRejectsReservedTargets(t *testing.T) {
 	ctx := context.Background()
 	_, mgr := initTestRepoForSync(t)

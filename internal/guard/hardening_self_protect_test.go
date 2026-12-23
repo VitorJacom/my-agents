@@ -8,9 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
-	"github.com/VitorJacom/my-agents/internal/audit"
 	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
@@ -91,41 +92,56 @@ func TestHarnessSelfProtectionWriteAndSymlink(t *testing.T) {
 	}
 }
 
-func TestCircuitBreakerHint(t *testing.T) {
+func TestAllowCmdStaleLockRecoveryConcurrent(t *testing.T) {
 	repo := t.TempDir()
-	mustMkdirAll(t, filepath.Join(repo, ".mya"))
-	trueVal := true
-
-	// Record 2 prior blocks for session-A.
-	for i := 0; i < 2; i++ {
-		audit.Record(repo, &trueVal, audit.Entry{
-			Event:     "guard",
-			Runtime:   "codex",
-			SessionID: "session-A",
-			Decision:  "block",
-			Rule:      "workflow-command",
-			Reason:    "denied",
-		})
+	lockDir := filepath.Join(repo, ".mya")
+	mustMkdirAll(t, lockDir)
+	lockPath := filepath.Join(lockDir, ".config.lock")
+	if err := os.WriteFile(lockPath, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("write stale lock: %v", err)
+	}
+	oldTime := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lockPath, oldTime, oldTime); err != nil {
+		t.Fatalf("chtimes stale lock: %v", err)
 	}
 
-	// 3rd block should emit circuit-breaker hint.
-	res := maybeAppendCircuitBreakerHint(repo, "session-A", Result{
-		Allowed: false,
-		Rule:    "workflow-command",
-		Reason:  "denied again",
-	})
-	if !strings.Contains(res.Hint, "repeated deterministic block (attempt 3)") {
-		t.Fatalf("expected circuit-breaker hint for attempt 3, got %q", res.Hint)
+	origLookPath := lookPath
+	lookPath = func(file string) (string, error) {
+		return "/usr/bin/" + file, nil
+	}
+	t.Cleanup(func() { lookPath = origLookPath })
+
+	cmds := []string{"cargo", "make", "ninja", "cmake", "pytest", "ruff"}
+	var wg sync.WaitGroup
+	codes := make([]int, len(cmds))
+	for i, bin := range cmds {
+		wg.Add(1)
+		go func(idx int, b string) {
+			defer wg.Done()
+			var stdout, stderr bytes.Buffer
+			codes[idx] = RunAllowCmdCLI(context.Background(), []string{"--repo", repo, "--json", b}, nil, &stdout, &stderr)
+		}(i, bin)
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		if code != ExitCodeOK {
+			t.Fatalf("concurrent allow-cmd for %q failed with code %d", cmds[i], code)
+		}
 	}
 
-	// Different session should not trigger circuit breaker.
-	resOther := maybeAppendCircuitBreakerHint(repo, "session-B", Result{
-		Allowed: false,
-		Rule:    "workflow-command",
-		Reason:  "denied once",
-	})
-	if strings.Contains(resOther.Hint, "repeated deterministic block") {
-		t.Fatalf("unexpected circuit-breaker hint for session-B: %q", resOther.Hint)
+	cfg, _, err := LoadProjectConfig(repo)
+	if err != nil {
+		t.Fatalf("LoadProjectConfig: %v", err)
+	}
+	present := make(map[string]bool, len(cfg.AllowedCommands))
+	for _, c := range cfg.AllowedCommands {
+		present[c] = true
+	}
+	for _, bin := range cmds {
+		if !present[bin] {
+			t.Errorf("expected %q in allowed_commands after concurrent stale-lock recovery, got %v", bin, cfg.AllowedCommands)
+		}
 	}
 }
 
@@ -169,14 +185,7 @@ func TestAllowCmdNormalizesWorktreeToMainRoot(t *testing.T) {
 	}
 }
 
-func TestWorkflowAllowlistWaitDepsSyncAndOwner(t *testing.T) {
-	if !isMYAWorkflowCommand([]string{"mya", "workflow", "wait", "wf-1"}) {
-		t.Fatal("expected mya workflow wait to be allowed")
-	}
-	if !isMYAWorkflowCommand([]string{"mya", "workflow", "deps", "wf-1"}) {
-		t.Fatal("expected mya workflow deps to be allowed")
-	}
-
+func TestWorkflowAllowlistSyncAndOwner(t *testing.T) {
 	repo := t.TempDir()
 	wfDir := filepath.Join(repo, ".mya", "workflows", "wf-owner")
 	mustMkdirAll(t, wfDir)

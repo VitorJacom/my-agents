@@ -61,15 +61,10 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 	if err != nil {
 		return WorkflowState{}, Directive{}, err
 	}
-	deps, err := validateDependencies(e.store, id, req.DependsOn)
-	if err != nil {
-		return WorkflowState{}, Directive{}, err
-	}
 	state := WorkflowState{
 		SchemaVersion: CurrentSchemaVersion,
 		ID:            id,
 		OwnerSession:  req.OwnerSession,
-		DependsOn:     deps,
 		Intent:        req.Intent,
 		Scope:         req.Scope,
 		RunIdeation:   req.RunIdeation || req.Scope == ScopeDeep,

@@ -1361,7 +1361,6 @@ func runRuntimeGuard(
 		}
 		for _, target := range writeTargets {
 			if sp := checkHarnessSelfProtectionWrite(target, workDir); !sp.Allowed {
-				sp = maybeAppendCircuitBreakerHint(workDir, meta.SessionID, sp)
 				fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", sp.Rule, sp.Reason)
 				if sp.Hint != "" {
 					fmt.Fprintf(stderr, "Hint: %s\n", sp.Hint)
@@ -1384,7 +1383,6 @@ func runRuntimeGuard(
 		}
 		res := checkWorkflowPreToolUse(ctx, workflowInput, timeout)
 		if !res.Allowed {
-			res = maybeAppendCircuitBreakerHint(workDir, meta.SessionID, res)
 			fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", res.Rule, res.Reason)
 			if res.Hint != "" {
 				fmt.Fprintf(stderr, "Hint: %s\n", res.Hint)

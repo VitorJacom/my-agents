@@ -166,7 +166,10 @@ func acquireProjectConfigLock(repoRoot string) (func(), error) {
 			return nil, fmt.Errorf("failed acquiring config lock: %w", err)
 		}
 		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > 30*time.Second {
-			_ = os.Remove(lockPath)
+			stalePath := fmt.Sprintf("%s.stale.%d.%d", lockPath, os.Getpid(), time.Now().UnixNano())
+			if renameErr := os.Rename(lockPath, stalePath); renameErr == nil {
+				_ = os.Remove(stalePath)
+			}
 			continue
 		}
 		if time.Now().After(deadline) {

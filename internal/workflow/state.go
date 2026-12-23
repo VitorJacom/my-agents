@@ -96,16 +96,13 @@ var (
 	ErrCommittedSnapshot = errors.New("workflow: event is committed but snapshot update failed")
 	ErrConcurrentUpdate  = errors.New("workflow: state changed in another process; reload before retrying")
 	ErrOwnerMismatch     = errors.New("workflow: caller session does not own this workflow")
-	ErrDependencyBlocked = errors.New("workflow: waiting on incomplete dependency workflow")
-	ErrCyclicDependency  = errors.New("workflow: cyclic workflow dependency detected")
 )
 
 type StartRequest struct {
-	Intent       string   `json:"intent"`
-	Scope        Scope    `json:"scope"`
-	RunIdeation  bool     `json:"run_ideation,omitempty"`
-	OwnerSession string   `json:"owner_session,omitempty"`
-	DependsOn    []string `json:"depends_on,omitempty"`
+	Intent       string `json:"intent"`
+	Scope        Scope  `json:"scope"`
+	RunIdeation  bool   `json:"run_ideation,omitempty"`
+	OwnerSession string `json:"owner_session,omitempty"`
 }
 
 type Artifact struct {
@@ -193,7 +190,6 @@ type WorkflowState struct {
 	Sequence           uint64             `json:"sequence"`
 	ID                 string             `json:"id"`
 	OwnerSession       string             `json:"owner_session,omitempty"`
-	DependsOn          []string           `json:"depends_on,omitempty"`
 	Intent             string             `json:"intent"`
 	Scope              Scope              `json:"scope"`
 	RunIdeation        bool               `json:"run_ideation,omitempty"`

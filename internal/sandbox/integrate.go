@@ -182,7 +182,17 @@ func (m *Manager) RollbackIntegration(ctx context.Context, integrationName, targ
 	if _, err := m.runGit(ctx, wtPath, "rev-parse", "--verify", commit+"^{commit}"); err != nil {
 		return fmt.Errorf("sandbox: invalid rollback commit %q: %w", commit, err)
 	}
-	_, _ = m.runGit(ctx, wtPath, "merge", "--abort")
+	if _, mergeHeadErr := m.runGit(ctx, wtPath, "rev-parse", "--verify", "-q", "MERGE_HEAD"); mergeHeadErr == nil {
+		_, _ = m.runGit(ctx, wtPath, "merge", "--abort")
+	} else {
+		dirty, err := m.isWorktreeDirty(ctx, wtPath)
+		if err != nil {
+			return err
+		}
+		if dirty {
+			return m.dirtyWorktreeError(ctx, ErrIntegrationDirty, "integration target", wtPath)
+		}
+	}
 	if _, err := m.runGit(ctx, wtPath, "reset", "--hard", commit); err != nil {
 		return fmt.Errorf("sandbox: rollback integration %s to %s failed: %w", name, commit, err)
 	}
