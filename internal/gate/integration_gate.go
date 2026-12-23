@@ -72,6 +72,7 @@ type JoinPointResult struct {
 	MinCoverage   JSONFloat  `json:"min_coverage"`
 	Message       string     `json:"message"`
 	Log           string     `json:"log,omitempty"`
+	RawLogPath    string     `json:"raw_log_path,omitempty"`
 	WorkflowID    string     `json:"workflow_id,omitempty"`
 	BoltID        string     `json:"bolt_id,omitempty"`
 	Commit        string     `json:"commit,omitempty"`
@@ -716,7 +717,12 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 		}
 	}
 
-	// 4. Format output
+	// 4. Format output (spill verbose logs only on failing runs)
+	if result.Status != StatusApproved && outputLog != "" && (useGoTest || hasTestCmd) {
+		summary, rawPath := SpillOutput(repoDir, "gate", outputLog)
+		outputLog = summary
+		result.RawLogPath = rawPath
+	}
 	if jsonOutput {
 		if outputLog != "" {
 			result.Log = outputLog
@@ -730,11 +736,15 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 			fmt.Fprintf(stdout, "⚠️ [JOIN_POINT: RECONCILE_REQUIRED] %s\n", result.Message)
 			if exitCode == 124 || strings.Contains(outputLog, "TIMEOUT:") {
 				fmt.Fprintf(stderr, "🚨 [JOIN_POINT: TIMEOUT] %s\n", outputLog)
+			} else if result.RawLogPath != "" {
+				fmt.Fprintf(stderr, "%s\n", outputLog)
 			}
 		case StatusFailedContractIntegration:
 			fmt.Fprintf(stdout, "🚨 [JOIN_POINT: FAILED_CONTRACT_INTEGRATION] %s\n", result.Message)
 			if exitCode == 124 || strings.Contains(outputLog, "TIMEOUT:") {
 				fmt.Fprintf(stderr, "🚨 [JOIN_POINT: TIMEOUT] %s\n", outputLog)
+			} else if result.RawLogPath != "" {
+				fmt.Fprintf(stderr, "%s\n", outputLog)
 			}
 		}
 	}
