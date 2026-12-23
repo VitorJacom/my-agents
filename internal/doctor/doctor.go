@@ -62,12 +62,19 @@ func Run(ctx context.Context, opts Options) Report {
 		lookPath = exec.LookPath
 	}
 
+	configRoot := repoDir
+	if topOut, err := exec.CommandContext(ctx, "git", "-C", repoDir, "rev-parse", "--show-toplevel").Output(); err == nil {
+		if trimmed := strings.TrimSpace(string(topOut)); trimmed != "" {
+			configRoot = trimmed
+		}
+	}
+
 	checks := []CheckResult{
 		checkMyaBinary(lookPath),
 		checkGitRepo(ctx, repoDir),
-		checkProjectConfig(repoDir),
+		checkProjectConfig(configRoot),
 		checkRuntimeHooks(homeDir),
-		checkProjectContext(repoDir),
+		checkProjectContext(configRoot),
 	}
 
 	ok := true

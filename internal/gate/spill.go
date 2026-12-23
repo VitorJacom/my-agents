@@ -35,6 +35,9 @@ func SpillOutput(repoDir, prefix, raw string) (summary string, rawPath string) {
 	filename := fmt.Sprintf("%s-%s.raw", safePrefix, time.Now().UTC().Format("20060102T150405.000000000Z"))
 
 	rawPath = writeSpillFile(repoDir, filename, raw)
+	if rawPath == "" {
+		return raw, ""
+	}
 	summary = buildSpillSummary(raw, lines, rawPath)
 	return summary, rawPath
 }

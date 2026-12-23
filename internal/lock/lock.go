@@ -162,25 +162,18 @@ func (m *Manager) Run(ctx context.Context, name string, cmdArgs []string, opts R
 	}
 
 	path := m.lockPath(safeName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return 1, nil, fmt.Errorf("lock: open lock file: %w", err)
-	}
-
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultRunTimeout
 	}
 
-	acquired, err := m.acquire(ctx, f, opts.Wait, timeout)
+	f, acquired, err := m.acquireVerified(ctx, path, opts.Wait, timeout)
 	if err != nil {
 		holder := readHolder(path)
-		_ = f.Close()
 		return ExitCodeBusy, holder, fmt.Errorf("%w: %s", err, safeName)
 	}
 	if !acquired {
 		holder := readHolder(path)
-		_ = f.Close()
 		return ExitCodeBusy, holder, fmt.Errorf("%w: %s", ErrLockBusy, safeName)
 	}
 
@@ -225,6 +218,12 @@ func (m *Manager) Run(ctx context.Context, name string, cmdArgs []string, opts R
 	}
 
 	if err := cmd.Run(); err != nil {
+		if cmdErr := cmdCtx.Err(); cmdErr != nil {
+			if errors.Is(cmdErr, context.DeadlineExceeded) {
+				return 124, nil, fmt.Errorf("lock: command timed out: %w", cmdErr)
+			}
+			return 1, nil, fmt.Errorf("lock: command canceled: %w", cmdErr)
+		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			return exitErr.ExitCode(), nil, nil
@@ -245,18 +244,12 @@ func (m *Manager) Wait(ctx context.Context, name string, opts WaitOptions) error
 	}
 
 	path := m.lockPath(safeName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("lock: open lock file: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultWaitTimeout
 	}
 
-	acquired, err := m.acquire(ctx, f, true, timeout)
+	f, acquired, err := m.acquireVerified(ctx, path, true, timeout)
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, safeName)
 	}
@@ -264,7 +257,47 @@ func (m *Manager) Wait(ctx context.Context, name string, opts WaitOptions) error
 		return fmt.Errorf("%w: %s", ErrLockTimeout, safeName)
 	}
 	unlockFile(f)
+	_ = f.Close()
 	return nil
+}
+
+// acquireVerified opens path, acquires an exclusive OS lock, and verifies that the
+// locked file descriptor still refers to the same directory entry (inode) at path.
+// If another process unlinked the file concurrently (e.g., via Clean), it closes
+// the stale fd and retries against the live path.
+func (m *Manager) acquireVerified(ctx context.Context, path string, wait bool, timeout time.Duration) (*os.File, bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, false, fmt.Errorf("lock: open lock file: %w", err)
+		}
+		remaining := timeout
+		if wait {
+			remaining = time.Until(deadline)
+			if remaining < 0 {
+				remaining = 0
+			}
+		}
+		acquired, err := m.acquire(ctx, f, wait, remaining)
+		if err != nil || !acquired {
+			_ = f.Close()
+			return nil, acquired, err
+		}
+
+		fiFD, errFD := f.Stat()
+		fiPath, errPath := os.Stat(path)
+		if errFD == nil && errPath == nil && os.SameFile(fiFD, fiPath) {
+			return f, true, nil
+		}
+
+		// File was unlinked/replaced between OpenFile and flock; release and retry.
+		unlockFile(f)
+		_ = f.Close()
+		if wait && time.Now().After(deadline) {
+			return nil, false, ErrLockTimeout
+		}
+	}
 }
 
 func (m *Manager) acquire(ctx context.Context, f *os.File, wait bool, timeout time.Duration) (bool, error) {
