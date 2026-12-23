@@ -58,33 +58,38 @@ type Status struct {
 
 // Entry represents a single deterministic decision record in audit.jsonl.
 type Entry struct {
-	Timestamp  string `json:"timestamp"`
-	Event      string `json:"event"`             // guard | gate | workflow
-	Runtime    string `json:"runtime,omitempty"` // agy | codex | cli
-	Repo       string `json:"repo,omitempty"`
-	CWD        string `json:"cwd,omitempty"`
-	ToolName   string `json:"tool_name,omitempty"`
-	Target     string `json:"target,omitempty"` // redacted & capped at 2 KiB
-	Decision   string `json:"decision"`         // allow | block | pass-through | pass | fail
-	Category   string `json:"category,omitempty"`
-	Rule       string `json:"rule,omitempty"`
-	Reason     string `json:"reason,omitempty"` // redacted & capped at 2 KiB
-	WorkflowID string `json:"workflow_id,omitempty"`
-	Stage      string `json:"stage,omitempty"`
-	BoltID     string `json:"bolt_id,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	TurnID     string `json:"turn_id,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	Timestamp   string `json:"timestamp"`
+	Event       string `json:"event"`             // guard | gate | workflow
+	Runtime     string `json:"runtime,omitempty"` // agy | codex | cli
+	Repo        string `json:"repo,omitempty"`
+	CWD         string `json:"cwd,omitempty"`
+	ToolName    string `json:"tool_name,omitempty"`
+	Target      string `json:"target,omitempty"` // redacted & capped at 2 KiB
+	Decision    string `json:"decision"`         // allow | block | pass-through | pass | fail
+	Category    string `json:"category,omitempty"`
+	Rule        string `json:"rule,omitempty"`
+	Reason      string `json:"reason,omitempty"` // redacted & capped at 2 KiB
+	WorkflowID  string `json:"workflow_id,omitempty"`
+	Stage       string `json:"stage,omitempty"`
+	BoltID      string `json:"bolt_id,omitempty"`
+	SessionID   string `json:"session_id,omitempty"`
+	TurnID      string `json:"turn_id,omitempty"`
+	DurationMS  int64  `json:"duration_ms"`
+	MYAVersion  string `json:"mya_version,omitempty"`
+	FixGen      int    `json:"fix_gen,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // FilterOptions narrows entries included in summary, tail, and export queries.
 type FilterOptions struct {
-	Since       time.Duration
-	Rule        string
-	WorkflowID  string
-	Runtime     string
-	BlockedOnly bool
-	Now         time.Time
+	Since              time.Duration
+	Rule               string
+	WorkflowID         string
+	Runtime            string
+	BlockedOnly        bool
+	CurrentVersionOnly bool
+	IncludeResolved    bool
+	Now                time.Time
 }
 
 // CountItem aggregates total and blocked counts for a single dimension key.
@@ -108,22 +113,25 @@ type FrictionHotspot struct {
 
 // Summary contains aggregate metrics, latency percentiles, breakdowns, and friction hotspots.
 type Summary struct {
-	Total         int               `json:"total"`
-	Allowed       int               `json:"allowed"`
-	Blocked       int               `json:"blocked"`
-	PassThrough   int               `json:"pass_through"`
-	Passed        int               `json:"passed"`
-	Failed        int               `json:"failed"`
-	BlockRate     float64           `json:"block_rate"`
-	P50DurationMS int64             `json:"p50_duration_ms"`
-	P95DurationMS int64             `json:"p95_duration_ms"`
-	ByCategory    []CountItem       `json:"by_category,omitempty"`
-	ByRule        []CountItem       `json:"by_rule,omitempty"`
-	ByStage       []CountItem       `json:"by_stage,omitempty"`
-	ByRuntime     []CountItem       `json:"by_runtime,omitempty"`
-	ByTool        []CountItem       `json:"by_tool,omitempty"`
-	Hotspots      []FrictionHotspot `json:"hotspots,omitempty"`
-	Confusion     *confusionMatrix  `json:"confusion,omitempty"`
+	Total              int                  `json:"total"`
+	Allowed            int                  `json:"allowed"`
+	Blocked            int                  `json:"blocked"`
+	PassThrough        int                  `json:"pass_through"`
+	Passed             int                  `json:"passed"`
+	Failed             int                  `json:"failed"`
+	BlockRate          float64              `json:"block_rate"`
+	P50DurationMS      int64                `json:"p50_duration_ms"`
+	P95DurationMS      int64                `json:"p95_duration_ms"`
+	ByCategory         []CountItem          `json:"by_category,omitempty"`
+	ByRule             []CountItem          `json:"by_rule,omitempty"`
+	ByStage            []CountItem          `json:"by_stage,omitempty"`
+	ByRuntime          []CountItem          `json:"by_runtime,omitempty"`
+	ByTool             []CountItem          `json:"by_tool,omitempty"`
+	Hotspots           []FrictionHotspot    `json:"hotspots,omitempty"`
+	Confusion          *confusionMatrix     `json:"confusion,omitempty"`
+	KnownResolvedCount int                  `json:"known_resolved_count"`
+	Regressions        []RegressionAlert    `json:"regressions,omitempty"`
+	Probes             []CircumventionProbe `json:"probes,omitempty"`
 }
 
 func entryID(e Entry) string {
@@ -133,10 +141,10 @@ func entryID(e Entry) string {
 }
 
 var (
-	pemBlockPattern   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	bearerPattern     = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
-	awsKeyPattern     = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
-	providerKeyRe     = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b`)
+	pemBlockPattern       = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	bearerPattern         = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	awsKeyPattern         = regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)
+	providerKeyRe         = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})\b`)
 	jsonSecretPattern     = regexp.MustCompile(`(?i)("(?:token|api[_-]?key|password|passwd|secret)"\s*:\s*")([^"]*)(")`)
 	kvDoubleQuotedPattern = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_]*?(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*")([^"]*)(")`)
 	kvSingleQuotedPattern = regexp.MustCompile(`(?i)(\b[A-Za-z0-9_]*?(?:token|api[_-]?key|password|passwd|secret)\s*[=:]\s*')([^']*)(')`)
@@ -350,12 +358,30 @@ func Record(repoRoot string, repoAuditLog *bool, entry Entry) {
 	}
 	entry.Target = CapBytes(RedactSecrets(entry.Target), MaxFieldBytes)
 	entry.Reason = CapBytes(RedactSecrets(entry.Reason), MaxFieldBytes)
+	if strings.TrimSpace(entry.MYAVersion) == "" {
+		entry.MYAVersion = BuildVersion()
+	}
+	if entry.FixGen == 0 {
+		entry.FixGen = CurrentFixGen
+	}
+	if strings.TrimSpace(entry.Fingerprint) == "" {
+		entry.Fingerprint = EntryFingerprint(entry)
+	}
 
 	line, err := json.Marshal(entry)
 	if err != nil {
 		return
 	}
 	line = append(line, '\n')
+
+	maxEntries, maxBytes, fifoConfigured := loadRepoFIFOLimits(repoRoot)
+	var repoLogAbs string
+	if st.RepoLogPath != "" {
+		repoLogAbs = filepath.Clean(st.RepoLogPath)
+		if abs, err := filepath.Abs(repoLogAbs); err == nil {
+			repoLogAbs = abs
+		}
+	}
 
 	seen := map[string]struct{}{}
 	appendTarget := func(p string) {
@@ -370,9 +396,22 @@ func Record(repoRoot string, repoAuditLog *bool, entry Entry) {
 			return
 		}
 		seen[clean] = struct{}{}
-		appendJSONLine(clean, line)
+		_ = withFIFOLock(clean, func() error {
+			appendJSONLine(clean, line)
+			if maxLogBytes == DefaultMaxLogBytes {
+				if clean == repoLogAbs && fifoConfigured {
+					return trimFIFO(clean, maxEntries, maxBytes)
+				}
+				if fileSize(clean) > DefaultFIFOMaxBytes {
+					return trimFIFO(clean, DefaultMaxLogEntries, DefaultFIFOMaxBytes)
+				}
+			}
+			return nil
+		})
 	}
 
+	fifoMu.Lock()
+	defer fifoMu.Unlock()
 	if st.RepoLogPath != "" {
 		appendTarget(st.RepoLogPath)
 	}
@@ -446,8 +485,7 @@ func isBlockedDecision(decision string) bool {
 	}
 }
 
-// FilterEntries returns entries matching opts.
-func FilterEntries(entries []Entry, opts FilterOptions) []Entry {
+func filterBase(entries []Entry, opts FilterOptions) []Entry {
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -459,9 +497,13 @@ func FilterEntries(entries []Entry, opts FilterOptions) []Entry {
 	ruleFilter := strings.ToLower(strings.TrimSpace(opts.Rule))
 	wfFilter := strings.TrimSpace(opts.WorkflowID)
 	rtFilter := strings.ToLower(strings.TrimSpace(opts.Runtime))
+	currentVer := BuildVersion()
 
 	out := make([]Entry, 0, len(entries))
 	for _, e := range entries {
+		if opts.CurrentVersionOnly && e.MYAVersion != currentVer && e.FixGen != CurrentFixGen {
+			continue
+		}
 		if !cutoff.IsZero() {
 			ts, err := time.Parse(time.RFC3339Nano, e.Timestamp)
 			if err != nil {
@@ -488,11 +530,37 @@ func FilterEntries(entries []Entry, opts FilterOptions) []Entry {
 	return out
 }
 
+// FilterEntries returns entries matching opts.
+func FilterEntries(entries []Entry, opts FilterOptions) []Entry {
+	base := filterBase(entries, opts)
+	if opts.IncludeResolved {
+		return base
+	}
+	kedb := EmbeddedKEDB()
+	out := make([]Entry, 0, len(base))
+	for _, e := range base {
+		if state, _ := ClassifyEntry(e, kedb); state == kedbStatusResolved {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // Summarize computes counts, block rate, latency percentiles, dimensional breakdowns,
 // and retry-loop friction hotspots over the filtered entries.
 func Summarize(entries []Entry, opts FilterOptions) Summary {
-	filtered := FilterEntries(entries, opts)
+	base := filterBase(entries, opts)
+	kedb := EmbeddedKEDB()
+	knownResolved, regressions, active := collectRegressions(base, kedb)
+	filtered := active
+	if opts.IncludeResolved {
+		filtered = base
+	}
+
 	var s Summary
+	s.KnownResolvedCount = knownResolved
+	s.Regressions = regressions
 	s.Total = len(filtered)
 	if s.Total == 0 {
 		return s
@@ -560,6 +628,7 @@ func Summarize(entries []Entry, opts FilterOptions) Summary {
 	s.ByRuntime = sortedCountItems(byRuntime)
 	s.ByTool = sortedCountItems(byTool)
 	s.Hotspots = detectHotspots(blockedEntries)
+	s.Probes = DetectCircumventionProbes(filtered)
 	return s
 }
 
@@ -697,6 +766,26 @@ func FormatSummaryText(s Summary) string {
 		}
 	}
 
+	if s.KnownResolvedCount > 0 {
+		fmt.Fprintf(&b, "\nKnown-Resolved Hidden: %d\n", s.KnownResolvedCount)
+	}
+
+	if len(s.Regressions) > 0 {
+		fmt.Fprintf(&b, "\nRegressions:\n")
+		for _, r := range s.Regressions {
+			fmt.Fprintf(&b, "  - %s (%dx, resolved in gen %d): %s\n",
+				r.KnownError.ID, r.Count, r.KnownError.ResolvedInGen, r.KnownError.Title)
+		}
+	}
+
+	if len(s.Probes) > 0 {
+		fmt.Fprintf(&b, "\nCircumvention Probes:\n")
+		for _, p := range s.Probes {
+			fmt.Fprintf(&b, "  - session=%s rule=%s (%dx) signals=%s target=%s\n",
+				p.SessionID, p.Rule, p.Count, strings.Join(p.Signals, ","), p.SampleTarget)
+		}
+	}
+
 	if s.Confusion != nil {
 		cm := s.Confusion
 		fmt.Fprintf(&b, "\nConfusion Matrix:\n")
@@ -753,6 +842,19 @@ func FormatMarkdownReport(s Summary, recentBlocked []Entry) string {
 		for _, e := range recentBlocked {
 			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
 				escapeMD(e.Timestamp), escapeMD(e.Runtime), escapeMD(e.Rule), escapeMD(e.Target), escapeMD(e.Reason))
+		}
+	}
+
+	if s.KnownResolvedCount > 0 || len(s.Regressions) > 0 || len(s.Probes) > 0 {
+		b.WriteString("\n## KEDB Triage\n\n")
+		fmt.Fprintf(&b, "- Known-Resolved Hidden: %d\n", s.KnownResolvedCount)
+		for _, r := range s.Regressions {
+			fmt.Fprintf(&b, "- Regression **%s** (%dx, resolved in gen %d): %s\n",
+				escapeMD(r.KnownError.ID), r.Count, r.KnownError.ResolvedInGen, escapeMD(r.KnownError.Title))
+		}
+		for _, p := range s.Probes {
+			fmt.Fprintf(&b, "- Probe session=`%s` rule=`%s` (%dx) signals=`%s`\n",
+				escapeMD(p.SessionID), escapeMD(p.Rule), p.Count, escapeMD(strings.Join(p.Signals, ",")))
 		}
 	}
 
@@ -861,6 +963,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
 		runtimeName := fs.String("runtime", "", "Filter by runtime")
+		current := fs.Bool("current-version", false, "Filter to current build version or fix generation")
+		resolved := fs.Bool("include-resolved", false, "Include known-resolved KEDB entries")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
 			return 1
@@ -880,10 +984,12 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 		opts := FilterOptions{
-			Since:      since,
-			Rule:       *rule,
-			WorkflowID: *workflowID,
-			Runtime:    *runtimeName,
+			Since:              since,
+			Rule:               *rule,
+			WorkflowID:         *workflowID,
+			Runtime:            *runtimeName,
+			CurrentVersionOnly: *current,
+			IncludeResolved:    *resolved,
 		}
 		sum := Summarize(entries, opts)
 		filtered := FilterEntries(entries, opts)
@@ -907,6 +1013,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		rule := fs.String("rule", "", "Filter by rule name")
 		workflowID := fs.String("workflow", "", "Filter by workflow ID")
 		runtimeFilter := fs.String("runtime", "", "Filter by runtime (agy, codex, cli)")
+		current := fs.Bool("current-version", false, "Filter to current build version or fix generation")
+		resolved := fs.Bool("include-resolved", false, "Include known-resolved KEDB entries")
 		asJSON := fs.Bool("json", false, "Emit JSON output")
 		if err := fs.Parse(rest); err != nil {
 			return 1
@@ -921,9 +1029,11 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 		filtered := FilterEntries(entries, FilterOptions{
-			Rule:       *rule,
-			WorkflowID: *workflowID,
-			Runtime:    *runtimeFilter,
+			Rule:               *rule,
+			WorkflowID:         *workflowID,
+			Runtime:            *runtimeFilter,
+			CurrentVersionOnly: *current,
+			IncludeResolved:    *resolved,
 		})
 		if *blocked || *allowed || *passThrough {
 			decisionFiltered := make([]Entry, 0, len(filtered))

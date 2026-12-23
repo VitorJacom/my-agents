@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/VitorJacom/my-agents/internal/audit"
 	"github.com/VitorJacom/my-agents/internal/cli"
 )
 
@@ -15,6 +16,7 @@ var (
 )
 
 func init() {
+	audit.SetBuildVersion(Version, Commit)
 	cli.MustRegister(cli.Command{
 		Name:    "version",
 		Summary: "Print the mya CLI version and commit",

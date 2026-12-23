@@ -1,0 +1,41 @@
+[
+  {
+    "id": "KE-001",
+    "title": "allow-cmd worktree pollution",
+    "rule": "workflow-command",
+    "reason_contains": "uncommitted changes",
+    "target_contains": ".mya",
+    "resolved_in_gen": 2,
+    "root_cause": "Running allow-cmd modified .mya.json inside the active workspace without isolating the metadata update, triggering uncommitted-change guards.",
+    "resolution": "Handle .mya.json allowlist updates cleanly without blocking workflow commands on harness-managed metadata."
+  },
+  {
+    "id": "KE-002",
+    "title": "cross-workflow artifact write blocked during another workflow verification",
+    "rule": "workflow-write",
+    "reason_contains": "implementation writes are blocked during verification",
+    "resolved_in_gen": 1,
+    "resolved_in_commit": "00ad9ae",
+    "root_cause": "Verification stage lock checked global workflow state instead of routing write ownership per workflow and target.",
+    "resolution": "Route write ownership per (workflow_id, target) so an unrelated verifying workflow does not block writes owned by another workflow."
+  },
+  {
+    "id": "KE-003",
+    "title": "contract-integration-gate --test-cmd chain rejected with generic allowlist error",
+    "rule": "workflow-command",
+    "target_contains": "contract-integration-gate",
+    "reason_contains": "outside the active workflow",
+    "resolved_in_gen": 2,
+    "root_cause": "Chained contract-integration-gate --test-cmd invocations were classified under the generic allowlist rejection message.",
+    "resolution": "Recognize contract-integration-gate --test-cmd pipelines under workflow command validation."
+  },
+  {
+    "id": "KE-004",
+    "title": "activeSandboxCWD blocking commands on reported wave Bolt",
+    "rule": "workflow-command",
+    "reason_contains": "command requires the active Bolt sandbox",
+    "resolved_in_gen": 2,
+    "root_cause": "activeSandboxCWD rejected commands for a wave Bolt after it reported completion before final integration.",
+    "resolution": "Allow sandbox CWD resolution to recognize active and reported wave Bolts cleanly during verification and integration."
+  }
+]
