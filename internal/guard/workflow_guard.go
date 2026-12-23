@@ -2,6 +2,7 @@ package guard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +83,7 @@ func checkWorkflowPreToolUse(ctx context.Context, input adapter.PreToolUseInput,
 	}
 
 	if isWorkflowShellTool(input.ToolName) {
-		return authorizeWorkflowCommand(engine, input.Command, workDir, repoRoot, active)
+		return authorizeWorkflowCommandWithSession(engine, input.Command, workDir, repoRoot, active, input.SessionID)
 	}
 	if isNonShellNonWriteTool(input) {
 		return Result{
@@ -227,6 +228,10 @@ func isWorkflowShellTool(toolName string) bool {
 }
 
 func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState) Result {
+	return authorizeWorkflowCommandWithSession(engine, command, workDir, repoRoot, active, "")
+}
+
+func authorizeWorkflowCommandWithSession(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState, sessionID string) Result {
 	chain, hasSemicolon, err := tokenizeWorkflowChainInternal(command, true, true)
 	if err != nil || len(chain) == 0 {
 		return Result{
@@ -275,7 +280,7 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 				Hint:    "run mya workflow commands directly without chaining after cd",
 			}
 		}
-		res := authorizeWorkflowChainItem(engine, segments, virtualCWD, repoRoot, active, singleChainItem)
+		res := authorizeWorkflowChainItemWithSession(engine, segments, virtualCWD, repoRoot, active, singleChainItem, sessionID)
 		if !res.Allowed {
 			return res
 		}
@@ -284,10 +289,22 @@ func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoo
 }
 
 func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, virtualCWD, repoRoot string, active []workflow.WorkflowState, singleChainItem bool) Result {
+	return authorizeWorkflowChainItemWithSession(engine, segments, virtualCWD, repoRoot, active, singleChainItem, "")
+}
+
+func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][]string, virtualCWD, repoRoot string, active []workflow.WorkflowState, singleChainItem bool, sessionID string) Result {
 	if len(segments) == 1 {
 		seg := segments[0]
 		norm := normalizeMYACommand(seg, repoRoot)
 		if singleChainItem && isMYAWorkflowCommand(norm) {
+			if err := checkWorkflowOwnerMismatch(norm, repoRoot, sessionID); err != nil {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-owner",
+					Reason:  err.Error(),
+					Hint:    "only the owning session or a human terminal may mutate this workflow",
+				}
+			}
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isMYAApprovalCommand(norm) && !chatApprovalEnabled(repoRoot) {
@@ -314,6 +331,16 @@ func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, vi
 		}
 		if singleChainItem && isWorkflowIntegrationGateCommand(engine, norm, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
+		}
+		if singleChainItem {
+			if matched, reason, hint := diagnoseWorkflowIntegrationGateCommand(engine, norm, virtualCWD, repoRoot, active); matched && reason != "" {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-command",
+					Reason:  reason,
+					Hint:    hint,
+				}
+			}
 		}
 		if isSandboxVerificationCommand(engine, seg, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
@@ -717,12 +744,20 @@ func workflowDeniedHint(seg []string) string {
 }
 
 func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
+	matched, reason, _ := diagnoseWorkflowIntegrationGateCommand(engine, args, workDir, repoRoot, active)
+	return matched && reason == ""
+}
+
+func diagnoseWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) (matched bool, reason, hint string) {
 	if len(args) < 3 || filepath.Base(args[0]) != "mya" || (args[1] != "contract-integration-gate" && args[1] != "gate") || len(active) == 0 {
-		return false
+		return false, "", ""
 	}
 	values, bools, ok := parseWorkflowGateFlags(args[2:])
-	if !ok || values["workflow-id"] == "" || values["workflow-repo"] == "" {
-		return false
+	if !ok {
+		return true, "invalid or unsupported flags passed to contract-integration-gate", "use supported flags: --workflow-id, --workflow-repo, --repo, --go-test-packages/--go-cover-packages or --test-cmd"
+	}
+	if values["workflow-id"] == "" || values["workflow-repo"] == "" {
+		return true, "contract-integration-gate requires --workflow-id and --workflow-repo", "pass both --workflow-id <id> and --workflow-repo <repo-root>"
 	}
 	var state workflow.WorkflowState
 	found := false
@@ -734,31 +769,30 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 		}
 	}
 	if !found {
-		return false
+		return true, fmt.Sprintf("workflow %q is not active", values["workflow-id"]), "verify --workflow-id matches an active workflow"
 	}
 	if state.Status != workflow.StatusActive || state.Stage != workflow.StageReview || state.PendingApproval != nil || state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
-		return false
+		return true, fmt.Sprintf("contract-integration-gate requires workflow %q to be active in review stage", state.ID), "advance the workflow to the review stage before running the integration gate"
 	}
 	goMode := strings.TrimSpace(values["go-test-packages"]) != ""
 	if goMode {
 		if values["test-cmd"] != "" || values["coverage"] != "" || values["test-exit-code"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
-			return false
+			return true, "go test mode cannot be combined with --test-cmd, --coverage, --test-exit-code, --skip-hygiene, or --hygiene-only", "use --go-test-packages './...' --go-cover-packages './internal/...' alone"
 		}
 		if !safeWorkflowPackageList(values["go-test-packages"]) || (values["go-cover-packages"] != "" && !safeWorkflowPackageList(values["go-cover-packages"])) {
-			return false
+			return true, "unsafe or malformed package list in --go-test-packages/--go-cover-packages", "pass standard Go package patterns such as './...' or './internal/...'"
 		}
 	} else {
 		if values["test-cmd"] == "" || values["test-exit-code"] != "" || values["go-test-packages"] != "" || values["go-cover-packages"] != "" || bools["skip-hygiene"] || bools["hygiene-only"] {
-			return false
+			return true, "non-Go gate mode requires --test-cmd and forbids --test-exit-code, --skip-hygiene, and --hygiene-only", "pass --test-cmd '<safe verification command or && chain>'"
 		}
-		testCommand, err := tokenizeWorkflowCommand(values["test-cmd"])
-		if err != nil || len(testCommand) != 1 || (!isBuildOrVerificationCommand(testCommand[0]) && !isProjectAllowedCommand(repoRoot, testCommand[0])) {
-			return false
+		if okChain, chainReason := isSafeGateTestCmdChain(repoRoot, values["test-cmd"]); !okChain {
+			return true, chainReason, "use only allowlisted build/test/verification commands optionally chained with &&"
 		}
 	}
 	root, err := resolveCanonicalPath(repoRoot)
 	if err != nil {
-		return false
+		return true, fmt.Sprintf("cannot resolve repository root: %v", err), ""
 	}
 	providedRootPath := values["workflow-repo"]
 	if !filepath.IsAbs(providedRootPath) {
@@ -766,19 +800,19 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 	}
 	providedRoot, err := resolveCanonicalPath(providedRootPath)
 	if err != nil || providedRoot != root {
-		return false
+		return true, "--workflow-repo does not match the active repository root", "set --workflow-repo to the main repository root"
 	}
 	sandbox := filepath.Join(root, filepath.FromSlash(state.Bolts[state.BoltIndex].SandboxPath))
 	sandbox, err = resolveCanonicalPath(sandbox)
 	if err != nil {
-		return false
+		return true, fmt.Sprintf("cannot resolve Bolt sandbox path: %v", err), ""
 	}
 	resolvedWorkDir, err := resolveCanonicalPath(workDir)
 	if err != nil {
-		return false
+		return true, fmt.Sprintf("cannot resolve working directory: %v", err), ""
 	}
 	if resolvedWorkDir != sandbox && resolvedWorkDir != root {
-		return false
+		return true, "contract-integration-gate must run from the repository root or the active Bolt sandbox", "run the gate from the main repo root or the active Bolt sandbox"
 	}
 	if values["repo"] != "" {
 		repoPath := values["repo"]
@@ -787,16 +821,81 @@ func isWorkflowIntegrationGateCommand(engine *workflow.Engine, args []string, wo
 		}
 		repo, err := resolveCanonicalPath(repoPath)
 		if err != nil || repo != sandbox {
-			return false
+			return true, "--repo must point to the active Bolt sandbox", fmt.Sprintf("set --repo %s", sandbox)
 		}
 	} else if resolvedWorkDir != sandbox {
-		// At the repository root, the CLI default --repo would target the root.
-		return false
+		return true, "running contract-integration-gate from repository root requires --repo pointing to the active Bolt sandbox", fmt.Sprintf("add --repo %s", sandbox)
 	}
 	if _, _, err := engine.VerifyImplementationFingerprint(state.ID); err != nil {
-		return false
+		return true, fmt.Sprintf("implementation fingerprint verification failed: %v", err), "ensure the Bolt implementation report matches the current sandbox commit"
 	}
-	return true
+	return true, "", ""
+}
+
+func isSafeGateTestCmdChain(repoRoot, raw string) (bool, string) {
+	chain, hasSemicolon, err := tokenizeWorkflowChainInternal(raw, true, true)
+	if err != nil || len(chain) == 0 {
+		return false, "unsafe or unparseable --test-cmd expression"
+	}
+	if hasSemicolon {
+		return false, "--test-cmd forbids ';' chaining; use '&&' between verification commands"
+	}
+	for _, segments := range chain {
+		if len(segments) != 1 {
+			return false, "--test-cmd forbids shell pipelines ('|'); use simple commands or '&&' chains"
+		}
+		cmd := segments[0]
+		if !isBuildOrVerificationCommand(cmd) && !isProjectAllowedCommand(repoRoot, cmd) {
+			return false, fmt.Sprintf("--test-cmd command %q is not in the build/verification allowlist", cmd[0])
+		}
+	}
+	return true, ""
+}
+
+func checkWorkflowOwnerMismatch(normArgs []string, repoRoot, sessionID string) error {
+	caller := strings.TrimSpace(sessionID)
+	if caller == "" || strings.TrimSpace(repoRoot) == "" || len(normArgs) < 3 {
+		return nil
+	}
+	sub := normArgs[2]
+	if sub != "report" && sub != "cancel" && sub != "amend-targets" {
+		return nil
+	}
+	targetID := ""
+	for i := 3; i < len(normArgs); i++ {
+		arg := normArgs[i]
+		if strings.HasPrefix(arg, "--id=") {
+			targetID = strings.TrimPrefix(arg, "--id=")
+			break
+		}
+		if strings.HasPrefix(arg, "--workflow-id=") {
+			targetID = strings.TrimPrefix(arg, "--workflow-id=")
+			break
+		}
+		if (arg == "--id" || arg == "--workflow-id") && i+1 < len(normArgs) {
+			targetID = normArgs[i+1]
+			break
+		}
+	}
+	if targetID == "" {
+		return nil
+	}
+	statePath := filepath.Join(repoRoot, ".mya", "workflows", targetID, "state.json")
+	raw, err := os.ReadFile(statePath)
+	if err != nil {
+		return nil
+	}
+	var meta struct {
+		OwnerSession string `json:"owner_session"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return nil
+	}
+	owner := strings.TrimSpace(meta.OwnerSession)
+	if owner != "" && owner != caller {
+		return fmt.Errorf("workflow owner mismatch: workflow %s is owned by session %q", targetID, owner)
+	}
+	return nil
 }
 
 // parseWorkflowGateFlags accepts only the gate options that preserve measured
@@ -1043,7 +1142,7 @@ func isMYAWorkflowCommand(args []string) bool {
 	// Approval is a human action and must be executed outside the agent
 	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
-	case "start", "next", "report", "status", "list", "cancel", "amend-targets":
+	case "start", "next", "report", "status", "list", "cancel", "amend-targets", "wait", "deps":
 		return true
 	default:
 		return false
@@ -2394,7 +2493,7 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 		return false
 	}
 	sub := args[2]
-	if sub != "integrate" && sub != "clean" {
+	if sub != "integrate" && sub != "clean" && sub != "sync" {
 		return false
 	}
 	names := make([]string, 0, len(args)-3)
@@ -2432,7 +2531,7 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 					return false
 				}
 			case "--base":
-				if sub != "integrate" {
+				if sub != "integrate" && sub != "sync" {
 					return false
 				}
 				if !hasEq {
@@ -2444,6 +2543,15 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 				}
 				if !isSafeGitBaseRef(value) {
 					return false
+				}
+			case "--keep-conflict":
+				if sub != "sync" {
+					return false
+				}
+				if hasEq {
+					if _, err := strconv.ParseBool(value); err != nil {
+						return false
+					}
 				}
 			case "--delete-branch":
 				if sub != "clean" {
@@ -2510,11 +2618,7 @@ func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states 
 		return false
 	}
 	for _, state := range states {
-		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify) {
-			continue
-		}
-		directive, err := engine.Next(state.ID)
-		if err != nil || directive.Kind != workflow.DirectiveDispatch || directive.Role != workflowRoleForStage(state.Stage) {
+		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify && state.Stage != workflow.StageReview) {
 			continue
 		}
 		for _, idx := range workflow.ActiveWaveBoltIndices(state) {
@@ -2526,14 +2630,7 @@ func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states 
 			if !insidePath(workDir, sandbox) {
 				continue
 			}
-			if state.Stage != workflow.StageImplement {
-				return true
-			}
-			for _, target := range bolt.TargetFiles {
-				if engine.AuthorizeWriteForBolt(state.ID, bolt.ID, filepath.Join(sandbox, filepath.FromSlash(target)), workDir) == nil {
-					return true
-				}
-			}
+			return true
 		}
 	}
 	return false
