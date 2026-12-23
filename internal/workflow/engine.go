@@ -50,6 +50,7 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 	defer e.mu.Unlock()
 
 	req.Intent = strings.TrimSpace(req.Intent)
+	req.OwnerSession = strings.TrimSpace(req.OwnerSession)
 	if req.Intent == "" || !validScope(req.Scope) {
 		return WorkflowState{}, Directive{}, fmt.Errorf("%w: intent and scope (quick|feature|deep) are required", ErrInvalidRequest)
 	}
@@ -60,9 +61,15 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 	if err != nil {
 		return WorkflowState{}, Directive{}, err
 	}
+	deps, err := validateDependencies(e.store, id, req.DependsOn)
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
 	state := WorkflowState{
 		SchemaVersion: CurrentSchemaVersion,
 		ID:            id,
+		OwnerSession:  req.OwnerSession,
+		DependsOn:     deps,
 		Intent:        req.Intent,
 		Scope:         req.Scope,
 		RunIdeation:   req.RunIdeation || req.Scope == ScopeDeep,
@@ -108,15 +115,41 @@ func (e *Engine) Next(id string) (Directive, error) {
 	return directive, nil
 }
 
-const maxReportRetries = 5
+const (
+	maxReportRetries  = 5
+	reportJSONExample = `{"stage":"implement","outcome":"complete","bolt_id":"B1","context_id":"..."}`
+)
+
+// CheckOwner verifies that callerSession is allowed to mutate workflow id.
+// An empty owner on the workflow (legacy) or an empty callerSession (human terminal)
+// is permitted; a non-empty mismatch returns ErrOwnerMismatch.
+func (e *Engine) CheckOwner(id, callerSession string) error {
+	state, err := e.store.Load(id)
+	if err != nil {
+		return err
+	}
+	return checkStateOwner(state, callerSession)
+}
+
+func checkStateOwner(state WorkflowState, callerSession string) error {
+	caller := strings.TrimSpace(callerSession)
+	if state.OwnerSession != "" && caller != "" && state.OwnerSession != caller {
+		return fmt.Errorf("%w: workflow %s is owned by session %s", ErrOwnerMismatch, state.ID, state.OwnerSession)
+	}
+	return nil
+}
 
 func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive, error) {
+	return e.ReportAs(id, result, "", now)
+}
+
+func (e *Engine) ReportAs(id string, result StageResult, callerSession string, now time.Time) (Directive, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	var lastErr error
 	for attempt := 0; attempt < maxReportRetries; attempt++ {
-		directive, err := e.reportOnce(id, result, now)
+		directive, err := e.reportOnce(id, result, callerSession, now)
 		if err == nil || !errors.Is(err, ErrConcurrentUpdate) {
 			return directive, err
 		}
@@ -126,7 +159,7 @@ func (e *Engine) Report(id string, result StageResult, now time.Time) (Directive
 	return Directive{}, lastErr
 }
 
-func (e *Engine) reportOnce(id string, result StageResult, now time.Time) (Directive, error) {
+func (e *Engine) reportOnce(id string, result StageResult, callerSession string, now time.Time) (Directive, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.IsZero() {
@@ -134,6 +167,9 @@ func (e *Engine) reportOnce(id string, result StageResult, now time.Time) (Direc
 	}
 	state, err := e.store.Load(id)
 	if err != nil {
+		return Directive{}, err
+	}
+	if err := checkStateOwner(state, callerSession); err != nil {
 		return Directive{}, err
 	}
 	if state.Status != StatusActive || state.PendingApproval != nil || result.Stage != state.Stage {
@@ -186,7 +222,7 @@ func (e *Engine) reportOnce(id string, result StageResult, now time.Time) (Direc
 		return e.directiveFor(state)
 	}
 	if result.Outcome != ResultComplete && result.Outcome != ResultNeedsRevision {
-		return Directive{}, fmt.Errorf("%w: unsupported result outcome %q", ErrInvalidRequest, result.Outcome)
+		return Directive{}, fmt.Errorf("%w: unsupported result outcome %q (valid outcomes: complete, needs-revision, failed; example: %s)", ErrInvalidRequest, result.Outcome, reportJSONExample)
 	}
 
 	state, err = cloneState(state)
@@ -688,6 +724,12 @@ func ApprovedBoltSandboxes(state WorkflowState) map[string]bool {
 // Cancel transitions a non-terminal workflow to StatusCanceled without deleting
 // any worktrees or event logs.
 func (e *Engine) Cancel(id, comment string, now time.Time) (WorkflowState, error) {
+	return e.CancelAs(id, comment, "", now)
+}
+
+// CancelAs transitions a non-terminal workflow to StatusCanceled after verifying
+// callerSession ownership.
+func (e *Engine) CancelAs(id, comment, callerSession string, now time.Time) (WorkflowState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.IsZero() {
@@ -695,6 +737,9 @@ func (e *Engine) Cancel(id, comment string, now time.Time) (WorkflowState, error
 	}
 	state, err := e.store.Load(id)
 	if err != nil {
+		return WorkflowState{}, err
+	}
+	if err := checkStateOwner(state, callerSession); err != nil {
 		return WorkflowState{}, err
 	}
 	if state.Status == StatusComplete || state.Status == StatusRejected || state.Status == StatusCanceled {
@@ -722,6 +767,12 @@ func (e *Engine) Cancel(id, comment string, now time.Time) (WorkflowState, error
 // AmendBoltTargets adds validated target_files paths to an active Bolt and
 // requests a fresh human-gated GateBoltPlan approval before implementation resumes.
 func (e *Engine) AmendBoltTargets(id, boltID string, addTargets []string, comment string, now time.Time) (Directive, error) {
+	return e.AmendBoltTargetsAs(id, boltID, addTargets, comment, "", now)
+}
+
+// AmendBoltTargetsAs adds validated target_files paths to an active Bolt after
+// verifying callerSession ownership.
+func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comment, callerSession string, now time.Time) (Directive, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if now.IsZero() {
@@ -729,6 +780,9 @@ func (e *Engine) AmendBoltTargets(id, boltID string, addTargets []string, commen
 	}
 	state, err := e.store.Load(id)
 	if err != nil {
+		return Directive{}, err
+	}
+	if err := checkStateOwner(state, callerSession); err != nil {
 		return Directive{}, err
 	}
 	if state.Status != StatusActive || state.PendingApproval != nil || state.Phase != PhaseConstruction || (state.Stage != StageImplement && state.Stage != StageVerify && state.Stage != StageReview) {
