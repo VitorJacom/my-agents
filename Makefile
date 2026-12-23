@@ -3,11 +3,16 @@ VERSION := $(shell git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --dirty 2
 COMMIT  := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 LDFLAGS := -s -w -X main.Version=$(VERSION) -X main.Commit=$(COMMIT)
 
-.PHONY: build test vet demo e2e e2e-live install-e2e-hook remove-e2e-hook clean
+.PHONY: build install update test vet demo e2e e2e-live install-e2e-hook remove-e2e-hook clean
 
 build:
 	@mkdir -p bin
 	CGO_ENABLED=0 go build -buildvcs=false -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/mya
+
+install: build
+	./$(BINARY) install $(if $(RUNTIME),--runtime $(RUNTIME),)
+
+update: install
 
 vet:
 	go vet ./...

@@ -82,7 +82,7 @@ cd /caminho/do/seu/repositorio
 mya init
 ```
 
-A instalação registra hooks e assets do runtime; `mya init` cria a política local inicial. Continue usando seu CLI de agentes como antes, com verificações de contexto e chamadas de ferramenta integradas.
+A instalação registra hooks e assets do runtime e memoriza os runtimes configurados em `~/.config/mya/install.json`. Nas atualizações seguintes, basta executar `mya install` sem `--runtime` (se ainda não houver configuração salva, o comando detecta automaticamente `~/.gemini` e `~/.codex`). Em seguida, `mya init` cria a política local inicial. Continue usando seu CLI de agentes como antes, com verificações de contexto e chamadas de ferramenta integradas.
 
 ### Nível 2: metodologia completa para mudanças maiores
 
@@ -112,9 +112,10 @@ git clone https://github.com/VitorJacom/my-agents.git
 cd my-agents
 make demo
 make test
+make install   # compila bin/mya e atualiza ~/.local/bin/mya + runtimes configurados/detectados (alias: make update)
 ```
 
-`make demo` compila `mya` e executa cenários em um repositório Git temporário. `make test` roda `go test -race` em `./...` e aplica o gate de cobertura agregada de pelo menos 85% em `internal/`.
+`make demo` compila `mya` e executa cenários em um repositório Git temporário. `make test` roda `go test -race` em `./...` e aplica o gate de cobertura agregada de pelo menos 85% em `internal/`. Para instalar ou atualizar o binário global e os assets dos runtimes a partir de um checkout local sem repetir `--runtime`, use `make install` ou `make update` (ou `make install RUNTIME=codex` / `RUNTIME=agy` para fixar um runtime específico).
 
 Exemplo de entrada via stdin para o guard do Codex:
 

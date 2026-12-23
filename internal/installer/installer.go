@@ -550,9 +550,13 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 
 	sourceDir := strings.TrimSpace(*sourceFlag)
 	targetDir := strings.TrimSpace(*targetFlag)
+	runtimeValue := strings.TrimSpace(*runtimeFlag)
 	defaultGlobalInstall := targetDir == "" && sourceDir == "" && defaultSourceFS != nil
+	if defaultGlobalInstall && runtimeValue == "" {
+		return runGlobalAutoInstall(*binaryFlag, *cleanDuplicates, *dryRun, *asJSON, stdout, stderr)
+	}
 	if defaultGlobalInstall {
-		resolvedTarget, err := DefaultTargetDir(*runtimeFlag)
+		resolvedTarget, err := DefaultTargetDir(runtimeValue)
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
 			return 1
@@ -561,7 +565,7 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	}
 
 	report, err := Install(InstallOptions{
-		Runtime:    *runtimeFlag,
+		Runtime:    runtimeValue,
 		SourceDir:  sourceDir,
 		TargetDir:  targetDir,
 		BinaryPath: *binaryFlag,
@@ -615,6 +619,14 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		}
 	}
 
+	if defaultGlobalInstall && !*dryRun {
+		if cfgPath, cfgErr := InstallConfigPath(); cfgErr != nil {
+			fmt.Fprintf(stderr, "WARN [install]: unable to resolve install config path: %v\n", cfgErr)
+		} else if saveErr := SaveInstallConfig(cfgPath, []string{report.Runtime}); saveErr != nil {
+			fmt.Fprintf(stderr, "WARN [install]: failed to save install config: %v\n", saveErr)
+		}
+	}
+
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(report)
 		if len(report.FailedDuplicateRemovals) > 0 {
@@ -639,6 +651,177 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	}
 	if len(report.RemovedDuplicates) > 0 {
 		fmt.Fprintf(stdout, "PASS [install]: removed duplicate binaries: %s\n", strings.Join(report.RemovedDuplicates, ", "))
+	}
+	return 0
+}
+
+type multiInstallReport struct {
+	CanonicalBinary         string                    `json:"canonical_binary,omitempty"`
+	Reports                 []InstallReport           `json:"reports"`
+	DuplicateBinaries       []string                  `json:"duplicate_binaries,omitempty"`
+	RemovedDuplicates       []string                  `json:"removed_duplicates,omitempty"`
+	FailedDuplicateRemovals []DuplicateRemovalFailure `json:"failed_duplicate_removals,omitempty"`
+}
+
+func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON bool, stdout, stderr io.Writer) int {
+	var runtimes []string
+	if cfgPath, err := InstallConfigPath(); err == nil {
+		if cfg, ok := LoadInstallConfig(cfgPath); ok {
+			runtimes = cfg.Runtimes
+		}
+	}
+	if len(runtimes) == 0 {
+		if home, err := os.UserHomeDir(); err == nil {
+			runtimes = DetectInstalledRuntimes(home)
+		}
+	}
+
+	var (
+		canonicalPath    string
+		canonicalUpdated bool
+		dups             []string
+		removedDups      []string
+		failedRemovals   []DuplicateRemovalFailure
+	)
+	canonicalPath, canonicalErr := CanonicalBinaryPath()
+	if canonicalErr == nil {
+		srcBin := strings.TrimSpace(binaryFlag)
+		if srcBin == "" {
+			if exe, exeErr := os.Executable(); exeErr == nil {
+				srcBin = exe
+			}
+		}
+		if installed, instErr := InstallCanonicalBinary(srcBin, canonicalPath, dryRun); instErr != nil {
+			fmt.Fprintf(stderr, "WARN [install]: canonical binary update skipped: %v\n", instErr)
+		} else {
+			canonicalUpdated = installed
+		}
+
+		var extraDirs []string
+		if home, hErr := os.UserHomeDir(); hErr == nil {
+			extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
+		}
+		dups = FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
+		if cleanDuplicates && len(dups) > 0 {
+			if dryRun {
+				removedDups = CleanDuplicateBinaries(dups, true)
+			} else {
+				removedDups, failedRemovals = CleanDuplicateBinariesWithErrors(dups, false)
+			}
+		}
+	}
+
+	mode := ""
+	if dryRun {
+		mode = " (dry-run)"
+	}
+
+	if len(runtimes) == 0 {
+		if asJSON {
+			_ = json.NewEncoder(stdout).Encode(multiInstallReport{
+				CanonicalBinary:         canonicalPath,
+				Reports:                 []InstallReport{},
+				DuplicateBinaries:       dups,
+				RemovedDuplicates:       removedDups,
+				FailedDuplicateRemovals: failedRemovals,
+			})
+			if len(failedRemovals) > 0 {
+				return 1
+			}
+			return 0
+		}
+		if len(failedRemovals) > 0 {
+			for _, failure := range failedRemovals {
+				fmt.Fprintf(stderr, "FAIL [install]: failed removing duplicate %s: %s\n", failure.Path, failure.Err)
+			}
+			return 1
+		}
+		status := "up to date"
+		if canonicalUpdated {
+			status = "updated"
+		}
+		fmt.Fprintf(stdout, "PASS [install]%s: canonical binary %s at %s; no runtimes configured or detected (run 'mya install --runtime agy' or 'mya install --runtime codex' when ready)\n", mode, status, canonicalPath)
+		if len(dups) > 0 && len(removedDups) == 0 {
+			fmt.Fprintf(stderr, "WARN [install]: duplicate binaries detected outside %s: %s (re-run with --clean-duplicates to remove)\n", canonicalPath, strings.Join(dups, ", "))
+		}
+		if len(removedDups) > 0 {
+			fmt.Fprintf(stdout, "PASS [install]: removed duplicate binaries: %s\n", strings.Join(removedDups, ", "))
+		}
+		return 0
+	}
+
+	reports := make([]InstallReport, 0, len(runtimes))
+	for _, rt := range runtimes {
+		resolvedTarget, err := DefaultTargetDir(rt)
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
+			return 1
+		}
+		report, err := Install(InstallOptions{
+			Runtime:    rt,
+			TargetDir:  resolvedTarget,
+			BinaryPath: binaryFlag,
+			DryRun:     dryRun,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
+			return 1
+		}
+		if canonicalErr == nil {
+			report.CanonicalBinary = canonicalPath
+			if canonicalUpdated && len(runtimes) == 1 {
+				report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
+			}
+			if report.Runtime == "agy" {
+				_, canonicalStatErr := os.Stat(canonicalPath)
+				if dryRun || canonicalStatErr == nil {
+					runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
+					if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, dryRun); linkErr != nil {
+						fmt.Fprintf(stderr, "WARN [install]: runtime binary symlink skipped: %v\n", linkErr)
+					} else if linked {
+						report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
+					}
+				}
+			}
+			report.DuplicateBinaries = dups
+			report.RemovedDuplicates = removedDups
+			report.FailedDuplicateRemovals = failedRemovals
+		}
+		reports = append(reports, report)
+	}
+
+	if asJSON {
+		if len(reports) == 1 {
+			_ = json.NewEncoder(stdout).Encode(reports[0])
+		} else {
+			_ = json.NewEncoder(stdout).Encode(multiInstallReport{
+				CanonicalBinary:         canonicalPath,
+				Reports:                 reports,
+				DuplicateBinaries:       dups,
+				RemovedDuplicates:       removedDups,
+				FailedDuplicateRemovals: failedRemovals,
+			})
+		}
+		if len(failedRemovals) > 0 {
+			return 1
+		}
+		return 0
+	}
+	if len(failedRemovals) > 0 {
+		for _, failure := range failedRemovals {
+			fmt.Fprintf(stderr, "FAIL [install]: failed removing duplicate %s: %s\n", failure.Path, failure.Err)
+		}
+		return 1
+	}
+
+	for _, report := range reports {
+		fmt.Fprintf(stdout, "PASS [install/%s]%s: %d file(s) updated in %s\n", report.Runtime, mode, len(report.UpdatedFiles), report.TargetDir)
+	}
+	if len(dups) > 0 && len(removedDups) == 0 {
+		fmt.Fprintf(stderr, "WARN [install]: duplicate binaries detected outside %s: %s (re-run with --clean-duplicates to remove)\n", canonicalPath, strings.Join(dups, ", "))
+	}
+	if len(removedDups) > 0 {
+		fmt.Fprintf(stdout, "PASS [install]: removed duplicate binaries: %s\n", strings.Join(removedDups, ", "))
 	}
 	return 0
 }
