@@ -631,6 +631,7 @@ func runBlindspotsCLI(args []string, stdout, stderr io.Writer) int {
 	sinceStr := fs.String("since", "", "Filter entries within duration (e.g. 1h, 24h)")
 	runtimeName := fs.String("runtime", "", "Filter by runtime")
 	workflowID := fs.String("workflow", "", "Filter by workflow ID")
+	current := fs.Bool("current-version", false, "Filter to current build version")
 	transcriptPath := fs.String("transcript", "", "Scan a single Codex/AGY transcript JSONL file")
 	codexDir := fs.String("codex-sessions", "", "Scan up to 50 recent Codex session JSONL files")
 	agyDir := fs.String("agy-brain", "", "Scan up to 50 recent AGY brain transcript.jsonl files")
@@ -655,10 +656,11 @@ func runBlindspotsCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "FAIL [audit/blindspots]: %v\n", err)
 		return 1
 	}
-	filtered := FilterEntries(entries, FilterOptions{
-		Since:      since,
-		Runtime:    *runtimeName,
-		WorkflowID: *workflowID,
+	filtered := filterBase(entries, FilterOptions{
+		Since:              since,
+		Runtime:            *runtimeName,
+		WorkflowID:         *workflowID,
+		CurrentVersionOnly: *current,
 	})
 	labels := readLabels(targetLabelsPath(*repoDir, *useGlobal))
 	rep := analyzeBlindspots(filtered, labels)

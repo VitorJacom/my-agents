@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -50,6 +51,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 
 	action, rest := args[0], args[1:]
+	callerSession := os.Getenv("MYA_SESSION_ID")
 	fs := flag.NewFlagSet("workflow "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	repoDir := fs.String("repo", ".", "Repository root")
@@ -57,6 +59,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	intent := fs.String("intent", "", "Original task intent")
 	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
+	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
 	approveRevise := fs.Bool("revise", false, "Request revision on the pending human gate without JSON input")
@@ -65,7 +68,19 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	boltFlag := fs.String("bolt", "", "Target Bolt ID for amend-targets")
 	var addTargets stringSliceFlag
 	fs.Var(&addTargets, "add", "Target file path to add (repeatable or comma-separated) for amend-targets")
+	if action == "report" {
+		fs.Usage = func() {
+			fmt.Fprintln(stderr, "Usage: mya workflow report [--repo <dir>] [--json] <wf-id>")
+			fmt.Fprintln(stderr, "Reads a single StageResult JSON object from stdin.")
+			fmt.Fprintln(stderr, "Valid outcomes: complete, needs-revision, failed")
+			fmt.Fprintf(stderr, "Example: %s\n", reportJSONExample)
+			fs.PrintDefaults()
+		}
+	}
 	if err := fs.Parse(rest); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	positionals := fs.Args()
@@ -82,7 +97,12 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			recordWorkflowAudit(*repoDir, action, "", "", false, "start does not accept a workflow id", started)
 			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
 		}
-		state, directive, err := engine.Start(StartRequest{Intent: *intent, Scope: Scope(*scope), RunIdeation: *runIdeation}, time.Now().UTC())
+		state, directive, err := engine.Start(StartRequest{
+			Intent:       *intent,
+			Scope:        Scope(*scope),
+			RunIdeation:  *runIdeation,
+			OwnerSession: *owner,
+		}, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
 			return workflowCLIError(stderr, action, err)
@@ -136,7 +156,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
 				return workflowCLIError(stderr, action, err)
 			}
-			directive, err := engine.Report(id, result, time.Now().UTC())
+			directive, err := engine.ReportAs(id, result, callerSession, time.Now().UTC())
 			if err != nil {
 				recordWorkflowAudit(*repoDir, action, id, string(result.Stage), false, err.Error(), started)
 				return workflowCLIError(stderr, action, err)
@@ -162,7 +182,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
 		}
 		id := strings.TrimSpace(positionals[0])
-		state, err := engine.Cancel(id, *approveComment, time.Now().UTC())
+		state, err := engine.CancelAs(id, *approveComment, callerSession, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
 			return workflowCLIError(stderr, action, err)
@@ -176,7 +196,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
 		}
 		id := strings.TrimSpace(positionals[0])
-		directive, err := engine.AmendBoltTargets(id, *boltFlag, addTargets, *approveComment, time.Now().UTC())
+		directive, err := engine.AmendBoltTargetsAs(id, *boltFlag, addTargets, *approveComment, callerSession, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
 			return workflowCLIError(stderr, action, err)
@@ -204,7 +224,11 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 0
 		}
 		for _, state := range states {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s/%s\n", state.ID, state.Status, state.Scope, state.Phase, state.Stage)
+			line := fmt.Sprintf("%s\t%s\t%s\t%s/%s", state.ID, state.Status, state.Scope, state.Phase, state.Stage)
+			if state.OwnerSession != "" {
+				line += "\towner=" + state.OwnerSession
+			}
+			fmt.Fprintln(stdout, line)
 		}
 		return 0
 	default:
@@ -216,12 +240,12 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 
 func decodeWorkflowInput(r io.Reader, target any) error {
 	if r == nil {
-		return errors.New("JSON input is required on stdin")
+		return fmt.Errorf("JSON input is required on stdin (valid outcomes: complete, needs-revision, failed; example: %s)", reportJSONExample)
 	}
 	decoder := json.NewDecoder(io.LimitReader(r, maxWorkflowInputBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return fmt.Errorf("invalid JSON input: %w", err)
+		return fmt.Errorf("invalid JSON input: %w (valid outcomes: complete, needs-revision, failed; example: %s)", err, reportJSONExample)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {

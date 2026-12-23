@@ -17,6 +17,18 @@ Prompts Markdown orientam comportamento construtivo; o guard aplica invariantes 
 | `workflow-command` | `workflow` | Restringe comandos conforme etapa, contrato e workflow ativos. |
 | `mcp-passthrough` | `mcp` | Ferramentas não shell/não escrita passam com `decision: "pass-through"`. |
 
+## Autoproteção determinística do harness
+
+Dentro e fora de workflows ativos, o guard bloqueia mutações (shell ou ferramentas de escrita) contra:
+- o binário `mya` em execução (`os.Executable()`);
+- `~/.config/mya/*`, `~/.codex/hooks.json` e `~/.gemini/config/plugins/my-agents/*`;
+- `.mya/audit.jsonl`, `.mya/workflows/*/state.json` e `.mya/workflows/*/events.jsonl`;
+- `.mya.json` (exceto via CLI `mya allow-cmd`);
+- escapes por symlink para caminhos protegidos;
+- invocação de `mya audit clear` por hooks de agente.
+
+Em chamadas `mya allow-cmd --repo <dir>`, o CLI resolve o `--repo` pela raiz comum do Git (`git --git-common-dir`), evitando gravar `.mya.json` ou `.mya/audit.jsonl` dentro de `.worktrees/<sandbox>`, e serializa alterações de configuração com lock de arquivo e recuperação atômica de stale lock.
+
 ## Liberdade no sandbox vs. parede no host
 
 Exemplos ilustram a política; o resultado depende de cwd, workflow, alvos e configuração.
@@ -49,7 +61,7 @@ Com `auto_detect_commands` ausente ou `true`, o guard detecta presença de manif
 | .NET | `*.csproj`, `*.sln` na raiz | `dotnet` |
 | Go | `go.mod` | `go`, `gofmt` |
 
-`mya allow-cmd <binary>` administra `allowed_commands` em `.mya.json`; `auto_detect_commands: false` desliga detecção. O `contract-integration-gate` usa `--go-test-packages` (e `--go-cover-packages` para cobertura Go) ou `--test-cmd '<cmd>'` para executar o comando real de outras stacks com higiene e `coverage: null`.
+`mya allow-cmd <binary>` administra `allowed_commands` em `.mya.json`; `auto_detect_commands: false` desliga detecção. O `contract-integration-gate` usa `--go-test-packages` (e `--go-cover-packages` para cobertura Go) ou `--test-cmd '<cmd>'` para executar o comando real de outras stacks com higiene e `coverage: null` (aceitando cadeias seguras com `&&`, como `npm run typecheck && npm run build`, e retornando motivo específico em falhas de flag/estágio/fingerprint).
 
 ## Hygiene Gate, Interface Contract e invariantes
 
@@ -69,13 +81,14 @@ O validador de Interface Contract verifica cinco pilares: Signatures, Types & In
 
 ## Auditoria e observabilidade
 
-`mya audit` mantém registros locais em `.mya/audit.jsonl` e globais em `<configDir>/audit.jsonl`. A ativação segue `MYA_AUDIT` → `.mya.json` (`audit_log`) → `config.json` (`audit_enabled`) → padrão `true`. A gravação é fail-safe, redige padrões comuns de credenciais e gira cada log a 5 MiB.
+`mya audit` mantém registros locais em `.mya/audit.jsonl` e globais em `<configDir>/audit.jsonl`. A ativação segue `MYA_AUDIT` → `.mya.json` (`audit_log`) → `config.json` (`audit_enabled`) → padrão `true`. A gravação é fail-safe, redige padrões comuns de credenciais, carimba `mya_version` e `fingerprint` estável em cada entrada, e aplica retenção **FIFO** limitada (`audit_max_entries` padrão `5000`, `audit_max_bytes` padrão `2 MiB`) com lock entre processos (`fifo.go`, `fifo_lock_*.go`).
 
 ```sh
 mya audit status
 mya audit on
 mya audit off
 mya audit summary --repo . --since 24h
+mya audit summary --repo . --current-version
 mya audit tail --repo . --blocked --n 30
 mya audit blindspots --repo . --codex-sessions ~/.codex/sessions
 mya audit blindspots --repo . --agy-brain ~/.gemini/antigravity/brain
@@ -89,4 +102,4 @@ mya trace
 mya metrics
 ```
 
-`summary` agrega contagens, taxa de bloqueio, p50/p95 e hotspots de repetição; `tail` filtra por decisão, regra, workflow e runtime. `blindspots` compara transcrições locais Codex/AGY com eventos auditados. `label` registra TP/FP/TN/FN; summary/export podem apresentar matriz de confusão. `trace` lê a trilha habilitada por `MYA_DEV_MODE=1`; `metrics` coleta métricas de agentes a partir de transcrições.
+`summary` agrega contagens, taxa de bloqueio, p50/p95 e hotspots de repetição; `tail` filtra por decisão, regra, workflow, runtime e versão (`--current-version`). `blindspots` compara transcrições locais Codex/AGY com eventos auditados. `label` registra TP/FP/TN/FN; summary/export podem apresentar matriz de confusão. `trace` lê a trilha habilitada por `MYA_DEV_MODE=1`; `metrics` coleta métricas de agentes a partir de transcrições.

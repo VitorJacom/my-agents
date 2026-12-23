@@ -95,12 +95,14 @@ var (
 	ErrWorkflowLocked    = errors.New("workflow: another process is updating this workflow")
 	ErrCommittedSnapshot = errors.New("workflow: event is committed but snapshot update failed")
 	ErrConcurrentUpdate  = errors.New("workflow: state changed in another process; reload before retrying")
+	ErrOwnerMismatch     = errors.New("workflow: caller session does not own this workflow")
 )
 
 type StartRequest struct {
-	Intent      string `json:"intent"`
-	Scope       Scope  `json:"scope"`
-	RunIdeation bool   `json:"run_ideation,omitempty"`
+	Intent       string `json:"intent"`
+	Scope        Scope  `json:"scope"`
+	RunIdeation  bool   `json:"run_ideation,omitempty"`
+	OwnerSession string `json:"owner_session,omitempty"`
 }
 
 type Artifact struct {
@@ -187,6 +189,7 @@ type WorkflowState struct {
 	SchemaVersion      int                `json:"schema_version"`
 	Sequence           uint64             `json:"sequence"`
 	ID                 string             `json:"id"`
+	OwnerSession       string             `json:"owner_session,omitempty"`
 	Intent             string             `json:"intent"`
 	Scope              Scope              `json:"scope"`
 	RunIdeation        bool               `json:"run_ideation,omitempty"`

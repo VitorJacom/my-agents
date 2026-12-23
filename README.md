@@ -172,17 +172,17 @@ A workflow de release também valida os checksums gerados antes da publicação.
 | :--- | :--- | :--- |
 | `mya guard` | Visível | Avalia chamadas de ferramentas, políticas e Golden Rule. |
 | `mya gate` | Visível | Executa verificações de integração, testes e higiene. |
-| `mya sandbox create` / `list` / `clean` / `integrate` | Visível | Cria, lista, limpa e integra worktrees de Bolts. |
+| `mya sandbox create` / `list` / `clean` / `sync` / `integrate` | Visível | Cria, lista, limpa, sincroniza com a base e integra worktrees de Bolts. |
 | `mya context` | Visível | Carrega contexto local para o início de sessão. |
 | `mya validate-interface-contract` | Visível | Valida o contrato de interface do projeto. |
 | `mya install` / `mya init` | Visível | Instala assets no runtime e inicializa política do repositório. |
 | `mya verify` | Visível | Executa verificações e cenários locais do harness. |
 | `mya trace` / `mya metrics` | Visível | Consulta trace de desenvolvimento e métricas locais. |
 | `mya version` | Visível | Exibe a versão do binário. |
-| `mya workflow` | Operacional | Gerencia o estado e os artefatos do workflow local. |
+| `mya workflow` | Operacional | Gerencia estado, ownership e artefatos do workflow local. |
 | `mya approve` | Operacional | Registra uma aprovação humana do workflow. |
-| `mya audit` | Operacional | Consulta auditoria local/global e seus relatórios. |
-| `mya allow-cmd` | Operacional | Adiciona um executável permitido à configuração do projeto. |
+| `mya audit` | Operacional | Consulta auditoria FIFO versionada e relatórios locais/globais. |
+| `mya allow-cmd` | Operacional | Adiciona um executável permitido em `.mya.json` na raiz do repo (com lock). |
 
 ## Escopo e limitações conhecidas
 

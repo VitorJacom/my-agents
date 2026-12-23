@@ -349,10 +349,10 @@ func (m *Manager) runGit(ctx context.Context, dir string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// RunCLI executes the `mya sandbox` subcommand (`create`, `list`, `clean`, `integrate`).
+// RunCLI executes the `mya sandbox` subcommand (`create`, `list`, `clean`, `integrate`, `sync`).
 func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: mya sandbox <create|list|clean|integrate> [flags] [name]")
+		fmt.Fprintln(stderr, "Usage: mya sandbox <create|list|clean|integrate|sync> [flags] [name]")
 		return 1
 	}
 
@@ -368,8 +368,10 @@ func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.W
 		return runCleanCLI(ctx, rest, stdout, stderr)
 	case "integrate":
 		return runIntegrateCLI(ctx, rest, stdout, stderr)
+	case "sync":
+		return runSyncCLI(ctx, rest, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "FAIL [sandbox]: unknown action %q (expected: create, list, clean, integrate)\n", action)
+		fmt.Fprintf(stderr, "FAIL [sandbox]: unknown action %q (expected: create, list, clean, integrate, sync)\n", action)
 		return 1
 	}
 }

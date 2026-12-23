@@ -156,6 +156,9 @@ func CheckCommand(command string) Result {
 // CheckCommandInDir evaluates a shell command string with working-directory context.
 // When workDir is inside a linked git worktree, `git reset --hard` is permitted.
 func CheckCommandInDir(command, workDir string) Result {
+	if sp := checkHarnessSelfProtection(command, workDir); !sp.Allowed {
+		return sp
+	}
 	res := CheckCommand(command)
 	if !res.Allowed && res.Rule == "git-reset-hard" && isGitWorktree(workDir) {
 		return Result{Allowed: true, Rule: "command-safety"}
@@ -1349,6 +1352,28 @@ func runRuntimeGuard(
 			return ExitCodeBlocked
 		}
 		return exitCode
+	}
+
+	if isWorkflowWriteTool(input.ToolName) {
+		writeTargets := uniquePaths(targetPaths(input.TargetPaths), input.TargetPath)
+		if len(writeTargets) == 0 && strings.EqualFold(strings.TrimSpace(input.ToolName), "apply_patch") {
+			writeTargets = extractPatchPaths(input.Command)
+		}
+		for _, target := range writeTargets {
+			if sp := checkHarnessSelfProtectionWrite(target, workDir); !sp.Allowed {
+				fmt.Fprintf(stderr, "FAIL [guard/%s]: %s\n", sp.Rule, sp.Reason)
+				if sp.Hint != "" {
+					fmt.Fprintf(stderr, "Hint: %s\n", sp.Hint)
+				}
+				recordGuardAudit(ctx, workDir, runtimeName, input.ToolName, auditTarget, sp, meta, started, timeout)
+				exitCode, encErr := adp.EncodePreToolUse(stdout, adapter.HookDecision{Allowed: false, Rule: sp.Rule, Reason: FormatCategorizedReason(sp), Hint: sp.Hint})
+				if encErr != nil {
+					fmt.Fprintf(stderr, "FAIL [guard/runtime]: %v\n", encErr)
+					return ExitCodeBlocked
+				}
+				return exitCode
+			}
+		}
 	}
 
 	if workflowPolicy {

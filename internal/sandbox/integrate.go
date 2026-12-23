@@ -22,6 +22,9 @@ var ErrIntegrationDirty = errors.New("sandbox: worktree has uncommitted changes;
 // that does not contain the current base ref.
 var ErrIntegrationStaleBase = errors.New("sandbox: integration branch is behind base ref; clean or use a fresh --target")
 
+// ErrReservedTargetName is returned when an integration target uses a reserved branch name.
+var ErrReservedTargetName = errors.New("sandbox: reserved integration target name")
+
 // IntegrateStep records the deterministic result of integrating one source sandbox.
 type IntegrateStep struct {
 	Sandbox       string   `json:"sandbox"`
@@ -50,6 +53,10 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 	targetName, err := SanitizeName(integrationName)
 	if err != nil {
 		return IntegrateReport{}, err
+	}
+	switch strings.ToLower(targetName) {
+	case "main", "master":
+		return IntegrateReport{}, fmt.Errorf("%w: %q cannot be used as integration target", ErrReservedTargetName, targetName)
 	}
 	if len(sourceSandboxes) == 0 {
 		return IntegrateReport{}, fmt.Errorf("%w: at least one source sandbox is required", ErrInvalidName)
@@ -81,7 +88,7 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 				return IntegrateReport{}, dirtyErr
 			}
 			if dirty {
-				return IntegrateReport{}, fmt.Errorf("%w: source %s", ErrIntegrationDirty, wtPath)
+				return IntegrateReport{}, m.dirtyWorktreeError(ctx, ErrIntegrationDirty, "source", wtPath)
 			}
 		}
 		sources = append(sources, name)
@@ -96,7 +103,7 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 		return IntegrateReport{}, err
 	}
 	if targetDirty {
-		return IntegrateReport{}, fmt.Errorf("%w: integration target %s", ErrIntegrationDirty, targetInfo.Path)
+		return IntegrateReport{}, m.dirtyWorktreeError(ctx, ErrIntegrationDirty, "integration target", targetInfo.Path)
 	}
 	baseCommitOut, baseErr := m.runGit(ctx, m.RepoDir, "rev-parse", "--verify", targetInfo.BaseRef+"^{commit}")
 	if baseErr != nil {
@@ -175,7 +182,17 @@ func (m *Manager) RollbackIntegration(ctx context.Context, integrationName, targ
 	if _, err := m.runGit(ctx, wtPath, "rev-parse", "--verify", commit+"^{commit}"); err != nil {
 		return fmt.Errorf("sandbox: invalid rollback commit %q: %w", commit, err)
 	}
-	_, _ = m.runGit(ctx, wtPath, "merge", "--abort")
+	if _, mergeHeadErr := m.runGit(ctx, wtPath, "rev-parse", "--verify", "-q", "MERGE_HEAD"); mergeHeadErr == nil {
+		_, _ = m.runGit(ctx, wtPath, "merge", "--abort")
+	} else {
+		dirty, err := m.isWorktreeDirty(ctx, wtPath)
+		if err != nil {
+			return err
+		}
+		if dirty {
+			return m.dirtyWorktreeError(ctx, ErrIntegrationDirty, "integration target", wtPath)
+		}
+	}
 	if _, err := m.runGit(ctx, wtPath, "reset", "--hard", commit); err != nil {
 		return fmt.Errorf("sandbox: rollback integration %s to %s failed: %w", name, commit, err)
 	}
@@ -188,6 +205,36 @@ func (m *Manager) headCommit(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("sandbox: resolve HEAD in %s: %w", dir, err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+func (m *Manager) dirtyWorktreeError(ctx context.Context, sentinel error, label, wtPath string) error {
+	stray := m.strayMyaFiles(ctx, wtPath)
+	if len(stray) > 0 {
+		return fmt.Errorf("%w: %s %s (stray .mya files: %s)", sentinel, label, wtPath, strings.Join(stray, ", "))
+	}
+	return fmt.Errorf("%w: %s %s", sentinel, label, wtPath)
+}
+
+func (m *Manager) strayMyaFiles(ctx context.Context, wtPath string) []string {
+	out, err := m.runGit(ctx, wtPath, "status", "--porcelain", "--untracked-files=all")
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, line := range strings.Split(out, "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		path := strings.TrimSpace(line[3:])
+		if idx := strings.Index(path, " -> "); idx >= 0 {
+			path = strings.TrimSpace(path[idx+4:])
+		}
+		if path == ".mya" || strings.HasPrefix(path, ".mya/") || path == ".mya.json" {
+			files = append(files, path)
+		}
+	}
+	sort.Strings(files)
+	return files
 }
 
 func (m *Manager) conflictFiles(ctx context.Context, dir string) []string {
