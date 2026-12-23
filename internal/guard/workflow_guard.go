@@ -814,7 +814,7 @@ func diagnoseWorkflowIntegrationGateCommand(engine *workflow.Engine, args []stri
 		}
 		resolvedContract, err := resolveCanonicalPath(contractPath)
 		if err != nil || !insidePath(resolvedContract, sandbox) {
-			return false
+			return true, "--contract must point inside the active Bolt sandbox", fmt.Sprintf("place the contract file inside %s", sandbox)
 		}
 	}
 	resolvedWorkDir, err := resolveCanonicalPath(workDir)
