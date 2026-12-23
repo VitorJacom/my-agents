@@ -3,6 +3,7 @@ package lock
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -57,6 +58,9 @@ func runSubcommand(ctx context.Context, args []string, stdin io.Reader, stdout, 
 	asJSON := fs.Bool("json", false, "Emit JSON output on error")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	pos := fs.Args()
@@ -119,6 +123,9 @@ func waitSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	pos := fs.Args()
@@ -137,19 +144,23 @@ func waitSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	start := time.Now()
 	err = mgr.Wait(ctx, name, WaitOptions{Timeout: *timeout})
 	if err != nil {
+		isTimeout := errors.Is(err, ErrLockTimeout) || errors.Is(err, ErrLockBusy)
+		status := "error"
+		exitCode := 1
+		if isTimeout {
+			status = "timeout"
+			exitCode = ExitCodeBusy
+		}
 		if *asJSON {
 			_ = json.NewEncoder(stdout).Encode(map[string]any{
 				"name":   name,
-				"status": "timeout",
+				"status": status,
 				"error":  err.Error(),
 			})
 		} else {
 			fmt.Fprintf(stderr, "%v\n", err)
 		}
-		if _, isInvalid := isInvalidName(err); isInvalid {
-			return 1
-		}
-		return ExitCodeBusy
+		return exitCode
 	}
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(map[string]any{
@@ -168,6 +179,9 @@ func listSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	mgr, err := NewManager(*repo)
@@ -207,6 +221,9 @@ func cleanSubcommand(ctx context.Context, args []string, stdout, stderr io.Write
 	asJSON := fs.Bool("json", false, "Emit JSON output")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 	mgr, err := NewManager(*repo)

@@ -3,6 +3,7 @@ package doctor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -20,6 +21,9 @@ func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.W
 	quiet := fs.Bool("quiet", false, "Suppress passing checks in human-readable output")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 1
 	}
 
