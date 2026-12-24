@@ -1,0 +1,355 @@
+package workflow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTwoDecisionsStartRestrictions(t *testing.T) {
+	for _, request := range []StartRequest{
+		{Scope: ScopeFeature},
+		{Scope: ScopeDeep},
+		{Scope: ScopeQuick, RunIdeation: true},
+	} {
+		_, engine := newWorkflowTestEngine(t)
+		request.Intent = "change README"
+		request.TwoDecisions = true
+		if _, _, err := engine.Start(request, time.Now()); err == nil {
+			t.Errorf("accepted %+v", request)
+		}
+	}
+
+	_, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{Intent: "change README", Scope: ScopeQuick, TwoDecisions: true}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageInitialize})
+	_, err = engine.Report(state.ID, StageResult{
+		Stage: StageSpecify, Outcome: ResultComplete,
+		Artifacts: requiredTestArtifacts(t, engine, state.ID),
+		Bolts:     []Bolt{validTestBolt(), validTestBoltWithID("bolt-2")},
+	}, time.Now())
+	if err == nil {
+		t.Fatal("accepted multiple Bolts")
+	}
+}
+
+func reportTwoDecisionsStage(t *testing.T, engine *Engine, id string, result StageResult) {
+	t.Helper()
+	result.Outcome = ResultComplete
+	if _, err := engine.Report(id, result, time.Now()); err != nil {
+		t.Fatalf("report %s: %v", result.Stage, err)
+	}
+}
+
+func approveTwoDecisionsCLI(t *testing.T, root, channel string, pending *ApprovalRequest) {
+	t.Helper()
+	args := []string{"approve", "--repo", root}
+	var input bytes.Buffer
+	switch channel {
+	case "json":
+		args = append(args, "--json")
+		decision := HumanDecision{Kind: DecisionApprove, Gate: pending.Gate, EventID: pending.EventID, Fingerprint: pending.Fingerprint}
+		if err := json.NewEncoder(&input).Encode(decision); err != nil {
+			t.Fatal(err)
+		}
+	case "prompt":
+		input.WriteString("a\n")
+	case "yes":
+		args = append(args, "--yes")
+	default:
+		t.Fatalf("unknown approval channel %q", channel)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunCLI(context.Background(), args, &input, &stdout, &stderr); code != 0 {
+		t.Fatalf("approve %s: %s", channel, stderr.String())
+	}
+	if channel == "prompt" && !strings.Contains(stdout.String(), string(pending.Gate)) {
+		t.Fatalf("missing gate in prompt: %s", stdout.String())
+	}
+}
+
+func startTwoDecisionsImplementation(t *testing.T, channel string) (string, *Engine, WorkflowState) {
+	t.Helper()
+	root, engine := newWorkflowTestEngine(t)
+	var stdout, stderr bytes.Buffer
+	args := []string{"start", "--repo", root, "--scope", "quick", "--two-decisions", "--intent", "change README", "--json"}
+	if code := RunCLI(context.Background(), args, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("start: %s", stderr.String())
+	}
+	var output cliOutput
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil || output.State == nil || !output.State.TwoDecisions {
+		t.Fatalf("start JSON: %s, err=%v", stdout.String(), err)
+	}
+	id := output.State.ID
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageInitialize})
+	bolt := validTestBolt()
+	bolt.TargetFiles = []string{"README.md"}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage: StageSpecify, Artifacts: requiredTestArtifacts(t, engine, id), Bolts: []Bolt{bolt},
+	})
+	plan := loadTestState(t, engine, id).PendingApproval
+	if plan == nil || plan.Gate != GateInception {
+		t.Fatalf("plan request: %+v", plan)
+	}
+	approveTwoDecisionsCLI(t, root, channel, plan)
+	state := loadTestState(t, engine, id)
+	if !state.TwoDecisions || state.Stage != StagePrepareSandbox || state.PendingApproval != nil ||
+		len(state.Decisions) != 1 || state.Decisions[0].EventID != plan.EventID {
+		t.Fatalf("expected one plan approval: %+v", state)
+	}
+	sandbox := createWaveTestWorktree(t, root, ".worktrees/bolt", "sandbox/bolt")
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StagePrepareSandbox, SandboxPath: ".worktrees/bolt"})
+	if err := engine.AuthorizeWriteForBolt(id, bolt.ID, filepath.Join(sandbox, "README.md"), sandbox); err != nil {
+		t.Fatalf("approved write: %v", err)
+	}
+	return root, engine, loadTestState(t, engine, id)
+}
+
+func twoDecisionsAwaitingResult(t *testing.T, channel string) (string, *Engine, WorkflowState) {
+	t.Helper()
+	root, engine, state := startTwoDecisionsImplementation(t, channel)
+	id := state.ID
+	sandbox := filepath.Join(root, state.Bolts[0].SandboxPath)
+	if err := os.WriteFile(filepath.Join(sandbox, "README.md"), []byte("implemented\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	implementation := StageResult{Stage: StageImplement, Outcome: ResultComplete, ContextID: "implementer"}
+	if _, err := engine.Report(id, implementation, time.Now()); !errors.Is(err, ErrStaleEvidence) {
+		t.Fatalf("uncommitted implementation: %v", err)
+	}
+	runGitTest(t, sandbox, "add", "--", "README.md")
+	runGitTest(t, sandbox, "commit", "-m", "docs: update README", "--", "README.md")
+	reportTwoDecisionsStage(t, engine, id, implementation)
+	checks := []EvidenceCheck{{Command: "go test ./...", ExitCode: 0}}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage: StageVerify, ContextID: "qa",
+		Evidence: []Evidence{{Gate: "unit-tests", Verdict: "PASS", Checks: checks}},
+	})
+	review := StageResult{Stage: StageReview, Outcome: ResultComplete, ContextID: "reviewer"}
+	if _, err := engine.Report(id, review, time.Now()); err == nil {
+		t.Fatal("review accepted without verified integration evidence")
+	}
+	state = loadTestState(t, engine, id)
+	commit, err := runGit(context.Background(), sandbox, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RecordGateEvidence(id, state.Bolts[0].ImplementationFingerprint, strings.TrimSpace(commit), "PASS", checks, floatPointer(90), floatPointer(85), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	untracked := filepath.Join(sandbox, "untracked.txt")
+	if err := os.WriteFile(untracked, []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Report(id, review, time.Now()); !errors.Is(err, ErrStaleEvidence) {
+		t.Fatalf("dirty review: %v", err)
+	}
+	if err := os.Remove(untracked); err != nil {
+		t.Fatal(err)
+	}
+	reportTwoDecisionsStage(t, engine, id, review)
+	state = loadTestState(t, engine, id)
+	if state.Stage != StageOperationSummary || state.PendingApproval != nil || len(state.Decisions) != 1 || len(ApprovedBoltSandboxes(state)) != 0 {
+		t.Fatalf("expected summary before final approval: %+v", state)
+	}
+	summary := writeTestArtifact(t, engine, id, "operation_summary", "operation.md", "verified delivery\n")
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageOperationSummary, Artifacts: []Artifact{summary}})
+	state = loadTestState(t, engine, id)
+	if state.PendingApproval == nil || state.PendingApproval.Gate != GateOperation || len(state.Decisions) != 1 ||
+		state.PendingApproval.EventID == state.Decisions[0].EventID || len(ApprovedBoltSandboxes(state)) != 0 {
+		t.Fatalf("expected one pending result decision: %+v", state)
+	}
+	return root, engine, state
+}
+
+func TestTwoDecisionsApprovalChannels(t *testing.T) {
+	for _, channel := range []string{"json", "prompt", "yes"} {
+		t.Run(channel, func(t *testing.T) {
+			root, engine, state := twoDecisionsAwaitingResult(t, channel)
+			reopened, err := Open(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reopened.Approve(state.ID, state.Decisions[0], time.Now()); err == nil {
+				t.Fatal("replayed plan approval at result gate")
+			}
+			approveTwoDecisionsCLI(t, root, channel, state.PendingApproval)
+			final := loadTestState(t, engine, state.ID)
+			if final.Status != StatusComplete || final.PendingApproval != nil || len(final.Decisions) != 2 ||
+				final.Decisions[1].EventID != state.PendingApproval.EventID || final.Decisions[1].Gate != GateOperation {
+				t.Fatalf("expected exactly two approvals: %+v", final)
+			}
+			if _, err := reopened.Approve(state.ID, final.Decisions[1], time.Now()); err == nil {
+				t.Fatal("replayed final approval")
+			}
+		})
+	}
+}
+
+func TestTwoDecisionsRejectsDriftAtFinalApproval(t *testing.T) {
+	for _, change := range []string{"diff", "untracked", "HEAD", "operation.md", "bolt-plan.md"} {
+		t.Run(change, func(t *testing.T) {
+			root, engine, state := twoDecisionsAwaitingResult(t, "yes")
+			sandbox := filepath.Join(root, state.Bolts[0].SandboxPath)
+			var path string
+			switch change {
+			case "HEAD":
+				runGitTest(t, sandbox, "commit", "--allow-empty", "-m", "changed HEAD")
+			case "diff":
+				path = filepath.Join(sandbox, "README.md")
+			case "untracked":
+				path = filepath.Join(sandbox, "untracked.txt")
+			default:
+				path = filepath.Join(root, workflowDirectory, state.ID, "artifacts", change)
+			}
+			if path != "" {
+				if err := os.WriteFile(path, []byte("changed\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pending := state.PendingApproval
+			decision := HumanDecision{Kind: DecisionApprove, Gate: pending.Gate, EventID: pending.EventID, Fingerprint: pending.Fingerprint}
+			if _, err := engine.Approve(state.ID, decision, time.Now()); err == nil {
+				t.Fatalf("approved stale %s", change)
+			}
+			after := loadTestState(t, engine, state.ID)
+			if after.Status != StatusAwaitingApproval || len(after.Decisions) != 1 {
+				t.Fatalf("failed approval mutated state: %+v", after)
+			}
+		})
+	}
+}
+
+func TestTwoDecisionsBindsEvidenceAndTargets(t *testing.T) {
+	_, _, state := twoDecisionsAwaitingResult(t, "yes")
+	for _, change := range []string{"evidence", "targets"} {
+		t.Run(change, func(t *testing.T) {
+			changed, err := cloneState(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change == "evidence" {
+				changed.Evidence = changed.Evidence[:1]
+			} else {
+				changed.Bolts[0].TargetFiles = append(changed.Bolts[0].TargetFiles, "extra.go")
+			}
+			if err := validateState(changed); err == nil {
+				t.Fatalf("accepted pending result with changed %s", change)
+			}
+		})
+	}
+}
+
+func TestTwoDecisionsAmendRequiresNewApproval(t *testing.T) {
+	root, engine, state := startTwoDecisionsImplementation(t, "yes")
+	bolt := state.Bolts[0]
+	sandbox := filepath.Join(root, bolt.SandboxPath)
+	target := filepath.Join(sandbox, "extra.go")
+	if _, err := engine.AmendBoltTargets(state.ID, bolt.ID, []string{"extra.go"}, "additional target", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox); err == nil {
+		t.Fatal("allowed amended target before approval")
+	}
+	approveTestGate(t, engine, state.ID)
+	updated := loadTestState(t, engine, state.ID)
+	if len(updated.Decisions) != 2 || updated.Decisions[1].Gate != GateBoltPlan || updated.Stage != StageImplement {
+		t.Fatalf("amendment decisions: %+v", updated)
+	}
+	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox); err != nil {
+		t.Fatalf("approved amended target: %v", err)
+	}
+}
+
+func TestTwoDecisionsFinalReviseAndReject(t *testing.T) {
+	for _, kind := range []DecisionKind{DecisionRevise, DecisionReject} {
+		t.Run(string(kind), func(t *testing.T) {
+			root, engine, state := twoDecisionsAwaitingResult(t, "yes")
+			summary := filepath.Join(root, workflowDirectory, state.ID, "artifacts", "operation.md")
+			if err := os.WriteFile(summary, []byte("changed summary\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			pending := state.PendingApproval
+			decision := HumanDecision{Kind: kind, Gate: pending.Gate, EventID: pending.EventID, Fingerprint: pending.Fingerprint}
+			wrongEvent, wrongFingerprint := decision, decision
+			wrongEvent.EventID = state.Decisions[0].EventID
+			wrongFingerprint.Fingerprint = state.Decisions[0].Fingerprint
+			for _, stale := range []HumanDecision{wrongEvent, wrongFingerprint} {
+				if _, err := engine.Approve(state.ID, stale, time.Now()); !errors.Is(err, ErrApprovalMismatch) {
+					t.Fatalf("mismatched %s decision: %v", kind, err)
+				}
+			}
+			var stdout, stderr bytes.Buffer
+			args := []string{"approve", "--repo", root, "--yes"}
+			if code := RunCLI(context.Background(), args, nil, &stdout, &stderr); code == 0 {
+				t.Fatal("approved changed summary")
+			}
+			args[len(args)-1] = "--" + string(kind)
+			stderr.Reset()
+			if code := RunCLI(context.Background(), args, nil, &stdout, &stderr); code != 0 {
+				t.Fatalf("%s changed summary: %s", kind, stderr.String())
+			}
+			after := loadTestState(t, engine, state.ID)
+			if after.PendingApproval != nil || len(ApprovedBoltSandboxes(after)) != 0 {
+				t.Fatalf("unexpected result after %s: %+v", kind, after)
+			}
+			if kind == DecisionReject && after.Status != StatusRejected {
+				t.Fatalf("rejection status: %s", after.Status)
+			}
+			if kind == DecisionRevise && (after.Stage != StageImplement || after.Bolts[0].ImplementationFingerprint != "") {
+				t.Fatalf("revision did not reset implementation: %+v", after)
+			}
+		})
+	}
+}
+
+func TestTwoDecisionsLegacyQuickKeepsSeparateGates(t *testing.T) {
+	_, engine, state := startQuickWorkflowAwaitingInception(t)
+	encoded, err := json.Marshal(state)
+	if err != nil || bytes.Contains(encoded, []byte("two_decisions")) {
+		t.Fatalf("legacy state JSON: %s, err=%v", encoded, err)
+	}
+	approveTestGate(t, engine, state.ID)
+	after := loadTestState(t, engine, state.ID)
+	if after.TwoDecisions || after.PendingApproval == nil || after.PendingApproval.Gate != GateBoltPlan {
+		t.Fatalf("legacy plan approval: %+v", after)
+	}
+}
+
+func TestTwoDecisionsLegacyWaveSecondBoltRevision(t *testing.T) {
+	_, engine, state, _, sandbox := startTwoBoltWaveAtSandboxStage(t)
+	id := state.ID
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage: StagePrepareSandbox, SandboxPaths: map[string]string{"bolt-a": ".worktrees/bolt-a", "bolt-b": ".worktrees/bolt-b"},
+	})
+	for _, bolt := range state.Bolts {
+		reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageImplement, BoltID: bolt.ID, ContextID: "impl-" + bolt.ID})
+	}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage: StageVerify, ContextID: "qa-a", Evidence: []Evidence{{Gate: "unit", Verdict: "PASS", Checks: []EvidenceCheck{{Command: "go test ./..."}}}},
+	})
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageReview, ContextID: "review-a"})
+	approveTestGate(t, engine, id)
+	if _, err := engine.Report(id, StageResult{Stage: StageVerify, Outcome: ResultNeedsRevision, ContextID: "qa-b", Findings: []string{"fix B"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AuthorizeWriteForBolt(id, "bolt-b", filepath.Join(sandbox, "internal", "b.go"), sandbox); err != nil {
+		t.Fatalf("second Bolt revision write: %v", err)
+	}
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageImplement, BoltID: "bolt-b", ContextID: "retry-b"})
+	after := loadTestState(t, engine, id)
+	first, ok := workerRecordFor(after, "bolt-a")
+	if after.Stage != StageVerify || after.BoltIndex != 1 || !ok || first.Status != WorkerReported ||
+		len(after.Decisions) != 3 || after.Decisions[2].Gate != GateBoltResult {
+		t.Fatalf("revision lost first Bolt approval: %+v", after)
+	}
+}

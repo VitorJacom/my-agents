@@ -521,6 +521,11 @@ func validateState(state WorkflowState) error {
 	if !validPhase(state.Phase) || !validStage(state.Stage) || !validStatus(state.Status) {
 		return fmt.Errorf("%w: unknown lifecycle value", ErrCorruptState)
 	}
+	if state.TwoDecisions {
+		if err := validateTwoDecisions(state); err != nil {
+			return err
+		}
+	}
 	if state.PendingApproval != nil {
 		current, err := gateFingerprint(state, state.PendingApproval.Gate)
 		if err != nil || current != state.PendingApproval.Fingerprint {
@@ -540,7 +545,7 @@ func validateState(state WorkflowState) error {
 			return fmt.Errorf("%w: execution wave plan is invalid", ErrCorruptState)
 		}
 	}
-	if state.Stage == StageImplement && (!hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state)) {
+	if state.Stage == StageImplement && (!hasApprovedPlan(state) || !validSandbox(state)) {
 		return fmt.Errorf("%w: implementation stage lacks valid approvals or sandbox", ErrCorruptState)
 	}
 	if state.Stage == StageVerify || state.Stage == StageReview {

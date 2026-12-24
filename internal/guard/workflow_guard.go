@@ -8,11 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/adapter"
+	"github.com/VitorJacom/my-agents/internal/sandbox"
 	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
@@ -360,7 +362,8 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 		if singleChainItem && isApprovedSandboxLifecycleCommand(norm, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
-		if isApprovedSandboxGitCommitCommand(seg, virtualCWD, repoRoot, active) {
+		if isQuickImplementationGitCommand(engine, seg, virtualCWD, repoRoot, active) ||
+			isApprovedSandboxGitCommitCommand(seg, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isSandboxConfinedRM(seg, virtualCWD, repoRoot, active) {
@@ -384,6 +387,9 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 				return Result{Allowed: true, Rule: "workflow-command"}
 			}
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
+		}
+		if hint := sandboxFastForwardHint(seg, active); hint != "" {
+			return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox fast-forward blocked by active workflows", Hint: hint}
 		}
 		return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: workflowDeniedHint(seg)}
 	}
@@ -726,6 +732,38 @@ func isProjectAllowedCommand(repoRoot string, args []string) bool {
 		}
 	}
 	return false
+}
+
+func sandboxFastForwardHint(args []string, active []workflow.WorkflowState) string {
+	if len(args) != 4 || filepath.Base(args[0]) != "git" || args[1] != "merge" || args[2] != "--ff-only" {
+		return ""
+	}
+	name, ok := strings.CutPrefix(args[3], sandbox.BranchPrefix)
+	if !ok {
+		return ""
+	}
+	if valid, err := sandbox.SanitizeName(name); err != nil || valid != name {
+		return ""
+	}
+
+	var hint strings.Builder
+	for _, state := range active {
+		fmt.Fprintf(&hint, "%s (%s). ", state.ID, state.Stage)
+		if state.PendingApproval != nil {
+			fmt.Fprintf(&hint, "Present %s for human approval. ", state.PendingApproval.Gate)
+		} else {
+			fmt.Fprintf(&hint, "Run mya workflow next %s. ", state.ID)
+		}
+	}
+	if strings.EqualFold(name, "main") || strings.EqualFold(name, "master") {
+		fmt.Fprintf(&hint, "%s is a legacy sandbox branch. ", args[3])
+	}
+	hint.WriteString("Use --base main and --target integration for new integrations. ")
+	hint.WriteString("Finish Operation for each workflow with its own reviewed integration SHA while main stays at its base. ")
+	hint.WriteString("After all workflows close and the user explicitly approves the merge, verify the destination branch, check git status --short and preserve local edits. ")
+	fmt.Fprintf(&hint, "For the requested merge, compare git rev-parse %s with the approved SHA. ", args[3])
+	hint.WriteString("Confirm git merge-base --is-ancestor HEAD <approved-SHA> succeeds before git merge --ff-only <approved-SHA>.")
+	return hint.String()
 }
 
 func workflowDeniedHint(seg []string) string {
@@ -1975,6 +2013,49 @@ func isPlainHelpToken(s string) bool {
 	return true
 }
 
+func isQuickImplementationGitCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
+	if len(args) < 4 || args[0] != "git" {
+		return false
+	}
+	var files []string
+	switch {
+	case args[1] == "add" && args[2] == "--":
+		files = args[3:]
+	case len(args) >= 6 && args[1] == "commit" && args[2] == "-m" && args[4] == "--":
+		if strings.TrimSpace(args[3]) == "" || strings.ContainsAny(args[3], "$`\r\n") {
+			return false
+		}
+		files = args[5:]
+	default:
+		return false
+	}
+	state, bolt, sandboxPath, found, ambiguous := owningActiveBolt(repoRoot, workDir, active)
+	if !found || ambiguous || !state.TwoDecisions || state.Stage != workflow.StageImplement ||
+		!sameCanonicalPath(workDir, sandboxPath) || sameCanonicalPath(repoRoot, sandboxPath) {
+		return false
+	}
+	for _, file := range files {
+		if !slices.Contains(bolt.TargetFiles, file) || !isSafeRelativeGitPath(file) ||
+			strings.HasPrefix(file, "-") || file == "." || filepath.Clean(file) != file ||
+			strings.ContainsAny(file, "*?[]{}:~$\x60\\\r\n") {
+			return false
+		}
+		target := filepath.Join(sandboxPath, file)
+		info, err := os.Lstat(target)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		if err == nil && !info.Mode().IsRegular() {
+			return false
+		}
+		resolved, err := resolveCanonicalPath(target)
+		if err != nil || resolved != target || engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandboxPath) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func isApprovedSandboxGitCommitCommand(args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
 	if len(args) < 2 || filepath.Base(args[0]) != "git" || len(active) == 0 {
 		return false
@@ -2538,8 +2619,14 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 					i++
 					value = args[i]
 				}
-				if strings.TrimSpace(value) == "" {
+				target, err := sandbox.SanitizeName(value)
+				if err != nil {
 					return false
+				}
+				for _, state := range active {
+					if state.TwoDecisions && len(state.Bolts) == 1 && filepath.Base(state.Bolts[0].SandboxPath) == target {
+						return false
+					}
 				}
 			case "--base":
 				if sub != "integrate" && sub != "sync" {

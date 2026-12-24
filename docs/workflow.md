@@ -24,7 +24,15 @@ flowchart TD
 | `feature` | Exige ao menos um Bolt, sem limite de quantidade definido pelo engine. |
 | `deep` | Exige ao menos um Bolt e ativa Ideation automaticamente. |
 
-Qualquer escopo pode solicitar Ideation. Gates humanos cobrem direção da Ideation (se usada), especificação, plano de Bolts, resultado revisado de cada Bolt e resultado da operação. A revisão retorna ao stage correspondente; rejeição é terminal. `workflow approve` aceita `--yes`, `--revise`, `--reject`, prompt interativo ou objeto JSON. Na aprovação ergonômica de `quick`, aprovar Inception também aprova o plano; a entrada JSON não usa esse atalho.
+Sem `--two-decisions`, qualquer escopo pode solicitar Ideation. Gates humanos cobrem direção da Ideation (se usada), especificação, plano de Bolts, resultado revisado de cada Bolt e resultado da operação. A revisão retorna ao stage correspondente; rejeição é terminal. `workflow approve` aceita `--yes`, `--revise`, `--reject`, prompt interativo ou objeto JSON. Na aprovação ergonômica de `quick`, aprovar Inception também aprova o plano; a entrada JSON não usa esse atalho.
+
+Para optar por duas decisões, inicie `mya workflow start --scope quick --two-decisions --intent "resultado desejado"`. O modo persiste na retomada, exige um único Bolt e exclui Ideation. Sem a flag, inclusive em estados antigos, seguem os gates habituais.
+
+1. Em Inception, aprove a especificação e o plano completo do Bolt em uma decisão explícita, inclusive por JSON. A aprovação libera a preparação do sandbox.
+2. Antes de QA, registre a implementação no sandbox do Bolt com `git add -- <alvos>` e `git commit -m "mensagem" -- <alvos>`. Liste explicitamente os arquivos alterados entre os alvos aprovados em ambos os comandos.
+3. Após QA, gate de integração e revisão, registre o `operation_summary` do sandbox do Bolt. A aprovação final em Operation exige o snapshot verificado e a worktree limpa. O engine revalida plano, diff, evidências e resumo.
+
+Se o resumo mudar após o pedido de aprovação, `--yes` falha e o usuário ainda pode escolher `--revise` ou `--reject`. Uma revisão do resultado devolve o Bolt à implementação. Alterações de plano ou alvos exigem nova aprovação do plano. Repita as verificações e solicite nova aprovação do resultado atualizado.
 
 Artefatos são verificados por fingerprints SHA-256. Os fingerprints de especificação/gate e Bolt derivam de entradas normalizadas serializadas em JSON; o fingerprint de implementação representa snapshot Git, diff binário e arquivos-alvo/não rastreados, incluindo conteúdo ou link simbólico. Mudança de snapshot invalida evidência stale. `approval_mode` padrão é `terminal`; o guard bloqueia aprovação iniciada por agente. Com `chat`, libera comando de aprovação isolado após confirmação explícita do usuário.
 
@@ -78,9 +86,19 @@ mya sandbox integrate --repo . --base main --target int-release bolt-parser bolt
 mya sandbox clean --repo . bolt-parser
 ```
 
+`--base main` define a base da integração. `--target int-release` seleciona a branch `sandbox/int-release` na worktree de integração. Para novas integrações, use um nome como `integration`. Em projetos com `sandbox/main` ou `sandbox/master` legados, confira a branch efetivamente revisada.
+
+### Aprovação e fast-forward
+
+1. Em Operation, registre no `operation_summary` de cada workflow a branch e o SHA completo do sandbox revisado (Bolt em `--two-decisions` ou integração), o diff e as evidências. Apresente esse resultado para aprovação humana com `main` ainda na base.
+2. Se o guard bloquear `git merge --ff-only sandbox/int-release`, consulte os IDs e as etapas indicados. Para cada aprovação pendente, apresente o gate ao usuário. Para os demais workflows, siga `mya workflow next <workflow-id>`.
+3. Confirme com `mya workflow list` que todos os workflows terminaram. Obtenha autorização explícita para o merge da branch local com o SHA aprovado.
+4. No checkout de destino, confira a branch atual e preserve as edições locais identificadas por `git status --short`. Compare `git rev-parse <sandbox>` com o SHA aprovado e confirme que `git merge-base --is-ancestor HEAD <SHA-aprovado>` retorna zero. Se houver divergência, pause. Com as verificações concluídas, use `git merge --ff-only <SHA-aprovado>`.
+
 `mya sandbox sync [--repo <dir>] [--base <ref>] [--keep-conflict] [--json] <sandbox>` faz merge de `--base` (padrão `main`) dentro de `sandbox/<name>` sem alterar `main`. Em caso de conflito, retorna `ErrSyncConflict` com `ConflictFiles`, `BaseCommit` e `SandboxCommitBefore`; por padrão aborta o merge para manter o sandbox limpo. Com `--keep-conflict`, preserva os marcadores de conflito apenas dentro do sandbox para resolução explícita. `RollbackSync` aborta merge em andamento e restaura `SandboxCommitBefore`, recusando worktrees sujas fora de um merge ativo.
 
 `IntegrateSerial` rejeita nomes reservados (`main`, `master`) em `--target` com `ErrReservedTargetName` (pois `--target` cria `sandbox/<name>`). `ErrIntegrationStaleBase` ocorre quando uma worktree de integração reutilizada não contém o commit-base atual; `ErrIntegrationDirty` diagnostica `.mya/` ou `.mya.json` residuais. Um conflito retorna `ErrIntegrationConflict` com `ConflictFiles` ordenados; o merge corrente é abortado e merges anteriores e worktrees de origem ficam intactos. `RollbackIntegration` aborta merge em curso e reseta a worktree de integração ao commit informado, recusando worktrees sujas fora de um merge ativo e sem alterar checkout principal nem sandboxes de origem.
+
 
 ## Instalação, gate, E2E e superfície do plugin
 

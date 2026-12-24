@@ -102,6 +102,7 @@ type StartRequest struct {
 	Intent       string `json:"intent"`
 	Scope        Scope  `json:"scope"`
 	RunIdeation  bool   `json:"run_ideation,omitempty"`
+	TwoDecisions bool   `json:"two_decisions,omitempty"`
 	OwnerSession string `json:"owner_session,omitempty"`
 }
 
@@ -193,6 +194,7 @@ type WorkflowState struct {
 	Intent             string             `json:"intent"`
 	Scope              Scope              `json:"scope"`
 	RunIdeation        bool               `json:"run_ideation,omitempty"`
+	TwoDecisions       bool               `json:"two_decisions,omitempty"`
 	Phase              Phase              `json:"phase"`
 	Stage              Stage              `json:"stage"`
 	Status             WorkflowStatus     `json:"status"`
@@ -309,14 +311,18 @@ type boltFingerprintInput struct {
 }
 
 type specFingerprintInput struct {
-	Intent    string     `json:"intent"`
-	Scope     Scope      `json:"scope"`
-	Artifacts []Artifact `json:"artifacts"`
-	Bolts     []Bolt     `json:"bolts"`
+	TwoDecisions bool       `json:"two_decisions,omitempty"`
+	Intent       string     `json:"intent"`
+	Scope        Scope      `json:"scope"`
+	Artifacts    []Artifact `json:"artifacts"`
+	Bolts        []Bolt     `json:"bolts"`
 }
 
 func specFingerprint(state WorkflowState) (string, error) {
 	artifacts := append([]Artifact(nil), state.Artifacts...)
+	if state.TwoDecisions {
+		artifacts = removeArtifacts(artifacts, "operation_summary")
+	}
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].Key < artifacts[j].Key })
 	bolts := make([]Bolt, len(state.Bolts))
 	for i, bolt := range state.Bolts {
@@ -327,7 +333,7 @@ func specFingerprint(state WorkflowState) (string, error) {
 			TestEvidence: cleanStrings(bolt.TestEvidence), DefinitionOfDone: cleanStrings(bolt.DefinitionOfDone),
 		}
 	}
-	return fingerprint(specFingerprintInput{Intent: strings.TrimSpace(state.Intent), Scope: state.Scope, Artifacts: artifacts, Bolts: bolts})
+	return fingerprint(specFingerprintInput{TwoDecisions: state.TwoDecisions, Intent: strings.TrimSpace(state.Intent), Scope: state.Scope, Artifacts: artifacts, Bolts: bolts})
 }
 
 func boltFingerprint(state WorkflowState, index int) (string, error) {
