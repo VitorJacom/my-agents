@@ -35,7 +35,7 @@ func findCheck(t *testing.T, r Report, name string) CheckResult {
 
 func TestRunHealthyRepo(t *testing.T) {
 	repo := initTempGitRepo(t)
-	home := t.TempDir()
+	home := runtimeHome(t)
 
 	if err := os.WriteFile(filepath.Join(repo, ".mya.json"), []byte(`{"allowed_commands":["git"]}`), 0o644); err != nil {
 		t.Fatal(err)
@@ -43,13 +43,7 @@ func TestRunHealthyRepo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "PROJECT_CONTEXT.md"), []byte("# Context\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	hookDir := filepath.Join(home, ".gemini", "config", "plugins", "my-agents")
-	if err := os.MkdirAll(hookDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(hookDir, "hooks.json"), []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	installRuntime(t, "agy", "")
 
 	report := Run(context.Background(), Options{
 		RepoDir: repo,
@@ -122,6 +116,7 @@ func TestRunNonGitRepo(t *testing.T) {
 }
 
 func TestRunCLIMissingConfigJSONAndQuiet(t *testing.T) {
+	runtimeHome(t)
 	repo := initTempGitRepo(t)
 
 	var out, errBuf bytes.Buffer
@@ -150,6 +145,7 @@ func TestRunCLIMissingConfigJSONAndQuiet(t *testing.T) {
 }
 
 func TestRunCLIFailExitCodeAndJSON(t *testing.T) {
+	runtimeHome(t)
 	dir := t.TempDir()
 
 	var out, errBuf bytes.Buffer

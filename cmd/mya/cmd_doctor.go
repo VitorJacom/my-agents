@@ -8,7 +8,7 @@ import (
 func init() {
 	cli.MustRegister(cli.Command{
 		Name:    "doctor",
-		Summary: "Run read-only environment and harness health checks",
+		Summary: "Inspect project health and AGY and Codex configuration without running hooks",
 		Usage:   "mya doctor [--repo <dir>] [--json] [--quiet]",
 		Run:     doctor.RunCLI,
 	})
