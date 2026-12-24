@@ -106,6 +106,60 @@ func (s *Store) Commit(state WorkflowState, eventType string, at time.Time) erro
 	return nil
 }
 
+// Events reads the validated log without creating a lock file or repairing a snapshot.
+func (s *Store) Events(id string) ([]Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !workflowIDPattern.MatchString(id) {
+		return nil, fmt.Errorf("%w: invalid workflow identifier", ErrInvalidRequest)
+	}
+	dir := filepath.Join(s.root, id)
+	repo := filepath.Dir(filepath.Dir(s.root))
+	for _, path := range []string{repo, filepath.Dir(s.root), s.root, dir} {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrWorkflowNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, ErrCorruptState
+		}
+	}
+	for _, name := range []string{eventsFileName, stateFileName} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if name == stateFileName && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ErrCorruptState
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, ErrCorruptState
+		}
+	}
+	events, err := readEvents(filepath.Join(dir, eventsFileName))
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(events) == 0) {
+		return nil, ErrCorruptState
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A snapshot ahead of the log identifies a missing suffix of whole records.
+	snapshot, err := s.loadSnapshotFast(id)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if snapshot.Sequence > events[len(events)-1].Sequence {
+		return nil, ErrCorruptState
+	}
+	return events, nil
+}
+
 func (s *Store) Load(id string) (WorkflowState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

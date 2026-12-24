@@ -623,6 +623,11 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 	return e.directiveFor(state)
 }
 
+// Events returns the workflow history without snapshot recovery.
+func (e *Engine) Events(id string) ([]Event, error) {
+	return e.store.Events(id)
+}
+
 func (e *Engine) State(id string) (WorkflowState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

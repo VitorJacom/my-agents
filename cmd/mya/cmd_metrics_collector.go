@@ -17,8 +17,8 @@ func init() {
 	})
 	cli.MustRegister(cli.Command{
 		Name:    "metrics",
-		Summary: "Alias for metrics-collector",
-		Usage:   "mya metrics --agents '<json>' --brain-dir <path> [--task <id>] [--markdown] (or set MYA_BRAIN_DIR)",
+		Summary: "Report local workflow efficiency or collect agent transcript metrics",
+		Usage:   "mya metrics --workflow ID [--repo DIR] [--json] [--audit FILE --labels FILE] [--token-map FILE] | mya metrics --agents '<json>' --brain-dir <path> [--task <id>] [--markdown] (or set MYA_BRAIN_DIR)",
 		Run:     runMetricsCollector,
 	})
 }

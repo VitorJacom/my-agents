@@ -118,8 +118,13 @@ func readLabels(path string) map[string]labelRecord {
 	}
 	defer func() { _ = f.Close() }()
 
+	labels, _ := decodeLabels(f)
+	return labels
+}
+
+func decodeLabels(input io.Reader) (map[string]labelRecord, error) {
 	labels := map[string]labelRecord{}
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReader(input)
 	for {
 		line, err := reader.ReadBytes('\n')
 		trimmed := bytes.TrimSpace(line)
@@ -133,14 +138,57 @@ func readLabels(path string) map[string]labelRecord {
 				}
 			}
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
+			return labels, err
+		}
+		if errors.Is(err, io.EOF) {
 			break
 		}
 	}
 	if len(labels) == 0 {
-		return nil
+		return nil, nil
 	}
-	return labels
+	return labels, nil
+}
+
+// WorkflowLabels counts only labels whose entry ID uniquely identifies this
+// workflow. The historical entry ID does not include the workflow identifier.
+func WorkflowLabels(log, labels io.Reader, workflowID string) (labeled, falsePositives int, err error) {
+	records, err := decodeLabels(labels)
+	if err != nil || len(records) == 0 {
+		return 0, 0, err
+	}
+	owners := make(map[string]string)
+	scanner := bufio.NewScanner(log)
+	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		var entry Entry
+		if json.Unmarshal(scanner.Bytes(), &entry) != nil {
+			continue
+		}
+		id := entryID(entry)
+		if _, ok := records[id]; !ok {
+			continue
+		}
+		if owner, seen := owners[id]; seen && owner != entry.WorkflowID {
+			owners[id] = ""
+		} else {
+			owners[id] = entry.WorkflowID
+		}
+	}
+	if scanner.Err() != nil {
+		return 0, 0, scanner.Err()
+	}
+	for id, owner := range owners {
+		if owner == "" || owner != workflowID {
+			continue
+		}
+		labeled++
+		if records[id].Label == "fp" {
+			falsePositives++
+		}
+	}
+	return labeled, falsePositives, nil
 }
 
 func pctRate(num, den int) *float64 {

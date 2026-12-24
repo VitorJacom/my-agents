@@ -181,7 +181,9 @@ O workflow mantém o estado, as decisões e as evidências necessárias para ret
 
 Use `mya audit status --repo .` para consultar a configuração efetiva. Ative a auditoria com `mya audit on` e desative com `mya audit off`. A opção `audit_log` do projeto prevalece sobre a global e `MYA_AUDIT=1` ou `0` tem prioridade sobre ambas. Para trace, use `--dev-mode` ou `MYA_DEV_MODE=1`. Para métricas de agentes, informe `--agents` e `--brain-dir` ou defina `MYA_BRAIN_DIR`. O comando `mya verify --metrics` usa uma transcrição sintética.
 
-As métricas opcionais ajudam quem desenvolve o mya a reproduzir erros, identificar bloqueios indevidos e entender onde o fluxo gera retrabalho. Elas ficam desligadas por padrão. Quando você as ativa, os dados permanecem no seu computador. Você decide se quer compartilhar um relatório e pode revisar o conteúdo antes de enviá-lo.
+Use `mya metrics --workflow ID --repo .` para consultar tempos, decisões, devoluções e achados a partir dos eventos locais. Acrescente `--json` para obter dados estruturados. Para incluir rótulos, indique `--audit` e `--labels` juntos. Para incluir tokens de AGY ou Codex, passe `--token-map` com os vínculos entre contextos do workflow e transcrições.
+
+As métricas opcionais ajudam quem desenvolve o mya a reproduzir erros, identificar bloqueios indevidos e entender onde o fluxo gera retrabalho. A consulta ocorre sob demanda e os dados permanecem no seu computador. Você decide se quer compartilhar um relatório e pode revisar o conteúdo antes de enviá-lo.
 
 Consulte os locais, a retenção e os comandos de limpeza no [guia de guardrails e auditoria](docs/guardrails-and-audit.md).
 
