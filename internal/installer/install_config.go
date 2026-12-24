@@ -111,11 +111,18 @@ func DetectInstalledRuntimes(homeDir string) []string {
 	if info, err := os.Stat(filepath.Join(homeDir, ".gemini")); err == nil && info.IsDir() {
 		detected = append(detected, "agy")
 	}
-	if info, err := os.Stat(filepath.Join(homeDir, ".codex")); err == nil && info.IsDir() {
+	if info, err := os.Stat(codexHome(homeDir)); err == nil && info.IsDir() {
 		detected = append(detected, "codex")
 	}
 	sort.Strings(detected)
 	return detected
+}
+
+func codexHome(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("CODEX_HOME")); dir != "" {
+		return filepath.Clean(dir)
+	}
+	return filepath.Join(home, ".codex")
 }
 
 func normalizeSupportedRuntimes(runtimes []string) []string {

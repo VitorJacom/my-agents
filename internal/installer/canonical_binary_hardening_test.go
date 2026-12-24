@@ -103,7 +103,12 @@ func TestCleanDuplicateBinariesWithErrors(t *testing.T) {
 func TestInstallResolvesRelativeBinaryPath(t *testing.T) {
 	source := createFixtureSource(t)
 	target := t.TempDir()
-	expected, err := filepath.Abs("./bin/mya")
+	expected := fixtureBinary(t)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(wd, expected)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +116,7 @@ func TestInstallResolvesRelativeBinaryPath(t *testing.T) {
 		Runtime:    "agy",
 		SourceDir:  source,
 		TargetDir:  target,
-		BinaryPath: "./bin/mya",
+		BinaryPath: relative,
 	}); err != nil {
 		t.Fatalf("Install() failed: %v", err)
 	}

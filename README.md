@@ -82,7 +82,13 @@ cd /caminho/do/seu/repositorio
 mya init
 ```
 
-A instalação registra hooks e assets do runtime e memoriza os runtimes configurados em `~/.config/mya/install.json`. Nas atualizações seguintes, basta executar `mya install` sem `--runtime` (se ainda não houver configuração salva, o comando detecta automaticamente `~/.gemini` e `~/.codex`). Em seguida, `mya init` cria a política local inicial. Continue usando seu CLI de agentes como antes, com verificações de contexto e chamadas de ferramenta integradas.
+A instalação registra hooks e assets do runtime e memoriza os runtimes configurados em `~/.config/mya/install.json`. Nas atualizações seguintes, execute `mya install` sem `--runtime`. Sem configuração salva, o comando detecta `~/.gemini` e o diretório do Codex. Em seguida, `mya init` cria a política local inicial.
+
+No Codex, o destino segue a ordem `--target`, `CODEX_HOME` e `~/.codex`. A instalação mantém a cópia em `rules/AGENTS.md` e atualiza apenas o bloco entre `<!-- mya:begin -->` e `<!-- mya:end -->` no `AGENTS.md` da raiz. Um `AGENTS.override.md`, marcadores ambíguos ou links simbólicos nas regras interrompem a instalação.
+
+No AGY, o plugin global recebe `rules/AGENTS.md`. Para um workspace, use `mya install --runtime agy --target .agents` para projetar as regras em `.agents/rules/my-agents.md` com `trigger: always_on`. A reinstalação preserva hooks de terceiros nos dois runtimes.
+
+Use `--binary CAMINHO` para indicar um arquivo executável. O instalador valida esse caminho antes de alterar arquivos ou remover duplicatas, inclusive com `--dry-run`. Erros de instalação retornam código diferente de zero, também com `--json`.
 
 ### Nível 2: metodologia completa para mudanças maiores
 

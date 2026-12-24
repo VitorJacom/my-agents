@@ -88,7 +88,7 @@ func TestInstallAGYPreservesLeastPrivilegeFrontmatter(t *testing.T) {
 		Runtime:    "agy",
 		SourceDir:  repoDir,
 		TargetDir:  targetDir,
-		BinaryPath: filepath.Join(t.TempDir(), "mya"),
+		BinaryPath: fixtureBinary(t),
 	}); err != nil {
 		t.Fatalf("Install(agy) error = %v", err)
 	}
