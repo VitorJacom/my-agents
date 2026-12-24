@@ -90,6 +90,8 @@ No AGY, o plugin global recebe `rules/AGENTS.md`. Para um workspace, use `mya in
 
 Use `--binary CAMINHO` para indicar um arquivo executável. O instalador valida esse caminho antes de alterar arquivos ou remover duplicatas, inclusive com `--dry-run`. Erros de instalação retornam código diferente de zero, também com `--json`.
 
+`mya doctor` verifica os eventos, handlers, executáveis e regras de AGY e Codex separadamente. Use `--json` para consultar os resultados em `checks`. Um cliente ausente é opcional. Uma instalação parcial ou inválida retorna código 1. A inspeção lê a configuração local sem executar hooks. A confirmação de uso pelo cliente exige evidência de uma sessão real.
+
 ### Nível 2: metodologia completa para mudanças maiores
 
 Use `orchestrate-development` para coordenar o ciclo e `specify-change`, `implement-change` e `review-change` nas fases apropriadas. O workflow persiste estado e artefatos localmente; Bolts podem ser implementados e verificados em worktrees isoladas, com QA e revisão em contextos próprios.

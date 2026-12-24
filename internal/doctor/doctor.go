@@ -73,9 +73,11 @@ func Run(ctx context.Context, opts Options) Report {
 		checkMyaBinary(lookPath),
 		checkGitRepo(ctx, repoDir),
 		checkProjectConfig(configRoot),
-		checkRuntimeHooks(homeDir),
-		checkProjectContext(configRoot),
 	}
+	checks = append(checks, checkRuntimeHooks(homeDir, configRoot)...)
+	checks = append(checks,
+		checkProjectContext(configRoot),
+	)
 
 	ok := true
 	for _, c := range checks {
@@ -186,42 +188,6 @@ func checkProjectConfig(repoDir string) CheckResult {
 		Name:    "project-config",
 		Status:  StatusPass,
 		Message: ".mya.json is valid JSON",
-	}
-}
-
-func checkRuntimeHooks(homeDir string) CheckResult {
-	if homeDir == "" {
-		return CheckResult{
-			Name:    "runtime-hooks",
-			Status:  StatusWarn,
-			Message: "unable to determine home directory to inspect runtime hooks",
-			FixCmd:  "mya install",
-		}
-	}
-
-	var found []string
-	agyPath := filepath.Join(homeDir, ".gemini", "config", "plugins", "my-agents", "hooks.json")
-	if info, err := os.Stat(agyPath); err == nil && !info.IsDir() {
-		found = append(found, "AGY")
-	}
-	codexPath := filepath.Join(homeDir, ".codex", "hooks.json")
-	if info, err := os.Stat(codexPath); err == nil && !info.IsDir() {
-		found = append(found, "Codex")
-	}
-
-	if len(found) == 0 {
-		return CheckResult{
-			Name:    "runtime-hooks",
-			Status:  StatusWarn,
-			Message: "no AGY or Codex hooks.json found",
-			FixCmd:  "mya install",
-		}
-	}
-
-	return CheckResult{
-		Name:    "runtime-hooks",
-		Status:  StatusPass,
-		Message: fmt.Sprintf("runtime hooks installed for: %s", strings.Join(found, ", ")),
 	}
 }
 
