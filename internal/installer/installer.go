@@ -712,10 +712,7 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	}
 	report, err := Install(opts)
 	if err != nil {
-		if defaultGlobalInstall {
-			return fail(err)
-		}
-		return installFailure(err, false, stdout, stderr)
+		return fail(err)
 	}
 
 	if canonicalPath, err := CanonicalBinaryPath(); err == nil {

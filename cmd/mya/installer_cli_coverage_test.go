@@ -72,7 +72,10 @@ func TestInstallerCLIIncompleteAssets(t *testing.T) {
 			}
 		}
 		out, stderr := dispatchCoverageCLI(t, 1, "install", "--runtime", tc.runtime, "--source", source, "--target", target, "--json")
-		if out != "" || !strings.Contains(stderr, "FAIL [install]") || !strings.Contains(stderr, tc.want) {
+		var payload struct {
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil || !strings.Contains(payload.Error, tc.want) || !strings.Contains(stderr, "FAIL [install]") || !strings.Contains(stderr, tc.want) {
 			t.Errorf("%s %s: %s %s", tc.runtime, tc.file, out, stderr)
 		}
 	}

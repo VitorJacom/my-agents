@@ -670,4 +670,21 @@ func TestRunCLI(t *testing.T) {
 			t.Errorf("expected FAIL [install] on stderr, got %q", stderr.String())
 		}
 	})
+
+	t.Run("install_error_json_output", func(t *testing.T) {
+		dst := t.TempDir()
+		writeFixtureFile(t, filepath.Join(dst, "AGENTS.override.md"), "conflicting override\n")
+		var stdout, stderr bytes.Buffer
+		rc := RunCLI(ctx, []string{"--runtime", "codex", "--source", src, "--target", dst, "--binary", fixtureBinary(t), "--json"}, strings.NewReader(""), &stdout, &stderr)
+		if rc == 0 {
+			t.Fatalf("expected non-zero exit code, got 0; stdout=%s stderr=%s", stdout.String(), stderr.String())
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+			t.Fatalf("expected valid JSON error output on stdout, got error %v (stdout=%q stderr=%q)", err, stdout.String(), stderr.String())
+		}
+		if _, ok := payload["error"]; !ok {
+			t.Errorf("expected JSON payload to contain 'error' key, got %v", payload)
+		}
+	})
 }

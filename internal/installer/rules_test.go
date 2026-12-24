@@ -260,3 +260,20 @@ func TestInstallAGYRulesDestinations(t *testing.T) {
 		t.Fatalf("unexpected plugin rule in workspace: %v", err)
 	}
 }
+
+func TestInstallAGYWorkspaceRulesCRLF(t *testing.T) {
+	home, _, _ := setupIsolatedInstallEnv(t)
+	workspace := filepath.Join(home, "project", ".agents")
+	dst := filepath.Join(workspace, "rules", "my-agents.md")
+	const existing = "---\r\ntrigger: always_on\r\n---\r\n" + testRulesBegin + "\r\nold rules\r\n" + testRulesEnd + "\r\n"
+	writeFixtureFile(t, dst, existing)
+
+	opts := InstallOptions{Runtime: "agy", SourceFS: createFixtureMapFS(), TargetDir: workspace}
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("expected CRLF managed workspace rules to be accepted, got: %v", err)
+	}
+	const want = "---\r\ntrigger: always_on\r\n---\r\n" + testRulesBegin + "\r\n# Harness Rules\r\n" + testRulesEnd + "\r\n"
+	if got := readFileString(t, dst); got != want {
+		t.Fatalf("workspace rules = %q, want %q", got, want)
+	}
+}

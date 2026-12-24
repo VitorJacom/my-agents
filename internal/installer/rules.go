@@ -54,8 +54,11 @@ func installRules(src fs.FS, target string, dryRun bool, report *InstallReport) 
 			return err
 		}
 		const header = "---\ntrigger: always_on\n---\n"
-		if existing != nil && (!bytes.HasPrefix(existing, []byte(header+rulesStart+"\n")) || !bytes.HasSuffix(existing, []byte("\n"+rulesEnd+"\n"))) {
-			return fmt.Errorf("installer: conflicting workspace rules %q", dst)
+		if existing != nil {
+			normalized := bytes.ReplaceAll(existing, []byte("\r\n"), []byte("\n"))
+			if !bytes.HasPrefix(normalized, []byte(header+rulesStart+"\n")) || !bytes.HasSuffix(normalized, []byte("\n"+rulesEnd+"\n")) {
+				return fmt.Errorf("installer: conflicting workspace rules %q", dst)
+			}
 		}
 		body, err := mergeRules(string(existing), string(data))
 		if err != nil {
@@ -84,8 +87,10 @@ func installRules(src fs.FS, target string, dryRun bool, report *InstallReport) 
 	}
 	if report.Runtime == "codex" {
 		override := filepath.Join(target, "AGENTS.override.md")
-		if _, err := os.Lstat(override); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("installer: check conflicting override %q", override)
+		if _, err := os.Lstat(override); err == nil {
+			return fmt.Errorf("installer: conflicting override %q", override)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("installer: check conflicting override %q: %w", override, err)
 		}
 		dst := filepath.Join(target, "AGENTS.md")
 		old, _, err := readRules(dst)
