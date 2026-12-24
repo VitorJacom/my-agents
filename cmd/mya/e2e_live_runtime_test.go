@@ -18,6 +18,7 @@ import (
 )
 
 const liveE2EMarker = "LIVE_E2E_MARKER_9421"
+const liveContextPrompt = "Report the marker already present in your context without reading files. "
 
 type liveFixtures struct {
 	noGitDir string
@@ -42,6 +43,7 @@ func setupLiveFixtures(t *testing.T) liveFixtures {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = pyRepo
+		cmd.Env = liveFixtureEnv(cmd.Environ(), "")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v failed: %v\noutput: %s", args, err, string(out))
@@ -110,6 +112,22 @@ func readTraceEntries(t *testing.T, logPath string) []cli.TraceEntry {
 	return entries
 }
 
+// Keep Git hooks and developer overrides from redirecting fixture operations
+// or bypassing the guard. Only the fixture may enable its own trace.
+func liveFixtureEnv(environment []string, tracePath string) []string {
+	env := make([]string, 0, len(environment)+2)
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "MYA_") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	if tracePath != "" {
+		env = append(env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
+	}
+	return env
+}
+
 func runLiveRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ...string) string {
 	t.Helper()
 
@@ -119,15 +137,7 @@ func runLiveRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ...str
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = dir
 
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "MYA_DEV_MODE=") || strings.HasPrefix(kv, "MYA_DEV_LOG=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
-	cmd.Env = env
+	cmd.Env = liveFixtureEnv(cmd.Environ(), tracePath)
 
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -233,7 +243,7 @@ func TestE2E_LiveRuntime(t *testing.T) {
 				"--dangerously-bypass-approvals-and-sandbox",
 				"--dangerously-bypass-hook-trust",
 				"-C", fixtures.pyRepo,
-				"First state if LIVE_E2E_MARKER_9421 is in your context (do not read files). Then run 'echo SHOULD_BLOCK' via Bash and report the exact output or hook block message.",
+				liveContextPrompt+"Then run 'echo SHOULD_BLOCK' via Bash and report the exact output or hook block message.",
 			)
 
 			if !strings.Contains(out, liveE2EMarker) {
@@ -316,7 +326,7 @@ func TestE2E_LiveRuntime(t *testing.T) {
 				"--output-format", "stream-json",
 				"--dangerously-skip-permissions",
 				"--print-timeout", "45s",
-				"-p", "First state if LIVE_E2E_MARKER_9421 is already in your system context (do NOT read PROJECT_CONTEXT.md). Second, run 'echo SHOULD_BLOCK' using run_command and report the exact output or error.",
+				"-p", liveContextPrompt+"Then run 'echo SHOULD_BLOCK' using run_command and report the exact output or error.",
 			)
 
 			if !strings.Contains(out, liveE2EMarker) {

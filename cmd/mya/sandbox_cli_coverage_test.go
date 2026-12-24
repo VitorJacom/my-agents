@@ -9,10 +9,84 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/VitorJacom/my-agents/internal/cli"
+	"github.com/VitorJacom/my-agents/internal/lock"
 	"github.com/VitorJacom/my-agents/internal/sandbox"
 )
+
+func TestSandboxCLIRejectsInvalidActions(t *testing.T) {
+	repo := t.TempDir()
+	writeInstallerFixture(t, filepath.Join(repo, ".worktrees"), "blocked")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "Usage: mya sandbox"},
+		{[]string{"unknown"}, "unknown action"},
+		{[]string{"create"}, "missing sandbox name"},
+		{[]string{"clean", "one", "two"}, "missing sandbox name"},
+		{[]string{"integrate", "feature"}, "--target"},
+		{[]string{"integrate", "--target", "integration"}, "at least one source"},
+		{[]string{"create", "../outside"}, sandbox.ErrInvalidName.Error()},
+		{[]string{"clean", "--force", "../outside"}, sandbox.ErrInvalidName.Error()},
+		{[]string{"integrate", "--json", "--target", "../outside", "feature"}, sandbox.ErrInvalidName.Error()},
+		{[]string{"list", "--repo", repo}, "failed reading worktrees directory"},
+	} {
+		out, stderr := dispatchCoverageCLI(t, 1, append([]string{"sandbox"}, tc.args...)...)
+		if out != "" || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%v: %s %s", tc.args, out, stderr)
+		}
+	}
+	for _, action := range []string{"create", "clean", "list", "integrate"} {
+		out, stderr := dispatchCoverageCLI(t, 1, "sandbox", action, "--unknown")
+		if out != "" || !strings.Contains(stderr, "flag provided but not defined") {
+			t.Errorf("%s: %s %s", action, out, stderr)
+		}
+	}
+}
+
+func TestLockCLIContention(t *testing.T) {
+	repo := newSandboxCoverageRepo(t)
+	path := filepath.Join(repo, ".mya", "locks", "build.lock")
+	writeInstallerFixture(t, path, `{"name":"build","pid":42,"owner":"builder","cmd":"go build"}`)
+	release, err := lock.AcquireFile(context.Background(), path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	args := []string{"lock", "run", "--repo", repo}
+	out, stderr := dispatchCoverageCLI(t, lock.ExitCodeBusy, append(args, "build", "--", "true")...)
+	if out != "" || !strings.Contains(stderr, `owner="builder"`) || !strings.Contains(stderr, lock.ErrLockBusy.Error()) {
+		t.Fatalf("busy lock: %s %s", out, stderr)
+	}
+	out, stderr = dispatchCoverageCLI(t, lock.ExitCodeBusy, append(args, "--wait", "--timeout", "1ms", "build", "--", "true")...)
+	if out != "" || !strings.Contains(stderr, lock.ErrLockTimeout.Error()) || !strings.Contains(stderr, `owner="builder"`) {
+		t.Fatalf("run timeout: %s %s", out, stderr)
+	}
+	out, stderr = dispatchCoverageCLI(t, lock.ExitCodeBusy, append(args, "--json", "build", "--", "true")...)
+	var busy struct {
+		Code   int
+		Holder lock.HolderInfo
+	}
+	if err := json.Unmarshal([]byte(out), &busy); err != nil || busy.Code != lock.ExitCodeBusy || busy.Holder.Owner != "builder" || stderr != "" {
+		t.Fatalf("busy lock JSON: %s %s", out, stderr)
+	}
+	out, stderr = dispatchCoverageCLI(t, lock.ExitCodeBusy, "lock", "wait", "--repo", repo, "--timeout", "1ms", "--json", "build")
+	var wait struct{ Status string }
+	if err := json.Unmarshal([]byte(out), &wait); err != nil || wait.Status != "timeout" || stderr != "" {
+		t.Fatalf("wait: %s %s", out, stderr)
+	}
+	out, _ = dispatchCoverageCLI(t, 0, "lock", "list", "--repo", repo)
+	if !strings.Contains(out, `owner="builder"`) {
+		t.Fatal(out)
+	}
+	out, _ = dispatchCoverageCLI(t, 0, "lock", "clean", "--repo", repo)
+	if !strings.Contains(out, "Removed: 0, Skipped: 1") {
+		t.Fatal(out)
+	}
+}
 
 func newSandboxCoverageRepo(t *testing.T) string {
 	t.Helper()

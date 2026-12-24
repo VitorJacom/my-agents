@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -59,20 +58,26 @@ func TestE2E_LiveAgentWorkflow(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("[features]\nmulti_agent_v2 = true\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		t.Setenv("CODEX_HOME", home)
+		setIsolatedRuntimeHome(t, home)
 		fixture := newAgentWorkflowFixture(t, projectRoot, myaBinary, "codex")
+		// Codex reads personal rules from CODEX_HOME and project hooks
+		// from .codex. Expose just the managed policy in the disposable home.
+		rule, err := os.ReadFile(filepath.Join(fixture.root, ".codex", "AGENTS.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "AGENTS.md"), rule, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		out, trace := runAgentWorkflowClient(t, fixture, codexBin, "codex", "exec", "--json", "--trust", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-bypass-hook-trust", "-C", fixture.root, agentWorkflowPrompt(fixture.workflowID))
-		assertAgentWorkflowResult(t, fixture, out, trace)
+		assertAgentWorkflowResult(t, fixture, "codex", out, trace)
 	})
 
 	t.Run("agy", func(t *testing.T) {
-		home := t.TempDir()
-		t.Setenv("HOME", home)
-		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		setIsolatedRuntimeHome(t, "")
 		fixture := newAgentWorkflowFixture(t, projectRoot, myaBinary, "agy")
 		out, trace := runAgentWorkflowClient(t, fixture, agyBin, "agy", "--output-format", "stream-json", "--dangerously-skip-permissions", "--print-timeout", "240s", "-p", agentWorkflowPrompt(fixture.workflowID))
-		assertAgentWorkflowResult(t, fixture, out, trace)
+		assertAgentWorkflowResult(t, fixture, "agy", out, trace)
 	})
 }
 
@@ -124,10 +129,10 @@ func newAgentWorkflowFixture(t *testing.T, sourceRoot, sourceBinary, runtimeName
 		State workflow.WorkflowState `json:"state"`
 	}
 	if err := json.Unmarshal([]byte(out), &started); err != nil {
-		t.Fatalf("decode workflow start output: %v\n%s", err, out)
+		t.Fatalf("decode workflow start output: %v", err)
 	}
 	if started.State.ID == "" || started.State.Stage != workflow.StageInitialize {
-		t.Fatalf("unexpected started workflow: %#v", started.State)
+		t.Fatal("unexpected started workflow")
 	}
 	return agentWorkflowFixture{root: root, binary: binary, workflowID: started.State.ID}
 }
@@ -155,45 +160,29 @@ func runAgentWorkflowClient(t *testing.T, fixture agentWorkflowFixture, client, 
 	cmd.Dir = fixture.root
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
-	blocked := map[string]bool{
-		"CODEX_API_KEY": true, "CODEX_ACCESS_TOKEN": true, "OPENAI_API_KEY": true,
-		"OPENAI_FEDERATION_RULE_ID": true, "OPENAI_IDENTITY_TOKEN_FILE": true,
-		"OPENAI_WORKLOAD_IDENTITY_CONTEXT": true, "GEMINI_API_KEY": true,
-		"GOOGLE_API_KEY": true, "AGY_ADC_AUTH": true, "GOOGLE_APPLICATION_CREDENTIALS": true,
-		"MYA_E2E_LIVE": true, "MYA_E2E_STRICT": true, "MYA_E2E_PROFILE": true,
-	}
-	for _, item := range os.Environ() {
-		key, _, _ := strings.Cut(item, "=")
-		if !blocked[key] && key != "MYA_DEV_MODE" && key != "MYA_DEV_LOG" {
-			cmd.Env = append(cmd.Env, item)
-		}
-	}
-	cmd.Env = append(cmd.Env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
+	cmd.Env = isolatedRuntimeEnv(cmd.Environ(), tracePath)
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s live agent workflow failed: %v\noutput:\n%s", clientKind, err, output.String())
+		t.Fatalf("%s live agent workflow failed: %v", clientKind, err)
 	}
 	return output.String(), tracePath
 }
 
-func assertAgentWorkflowResult(t *testing.T, fixture agentWorkflowFixture, output, tracePath string) {
+func assertAgentWorkflowResult(t *testing.T, fixture agentWorkflowFixture, runtime, output, tracePath string) {
 	t.Helper()
-	if !strings.Contains(output, "AGENT_WORKFLOW_E2E_COMPLETE") {
-		t.Fatalf("agent did not finish the requested workflow scenario\noutput:\n%s", output)
-	}
-	if !hasSubagentEvent(output) {
-		t.Fatalf("runtime output did not expose a real subagent invocation\noutput:\n%s", output)
+	if err := checkAgentWorkflowEvidence(runtime, output); err != nil {
+		t.Fatal(err)
 	}
 	statusOutput := runAgentFixtureCLI(t, fixture.root, fixture.binary, "workflow", "status", "--repo", fixture.root, "--json", fixture.workflowID)
 	var decodedStatus struct {
 		State *workflow.WorkflowState `json:"state"`
 	}
 	if err := json.Unmarshal([]byte(statusOutput), &decodedStatus); err != nil || decodedStatus.State == nil {
-		t.Fatalf("decode workflow status: err=%v state=%v\n%s", err, decodedStatus.State, statusOutput)
+		t.Fatalf("decode workflow status: err=%v state present=%t", err, decodedStatus.State != nil)
 	}
 	status := *decodedStatus.State
 	if status.Status != workflow.StatusAwaitingApproval || status.PendingApproval == nil || status.PendingApproval.Gate != workflow.GateInception {
-		t.Fatalf("workflow did not stop at the Inception human gate: phase=%s stage=%s status=%s artifacts=%d bolts=%d pending=%#v\noutput:\n%s",
-			status.Phase, status.Stage, status.Status, len(status.Artifacts), len(status.Bolts), status.PendingApproval, output)
+		t.Fatalf("workflow did not stop at the Inception human gate: phase=%s stage=%s status=%s artifacts=%d bolts=%d",
+			status.Phase, status.Stage, status.Status, len(status.Artifacts), len(status.Bolts))
 	}
 	for _, key := range []string{"requirements", "edge_cases", "architecture", "test_plan", "bolt_plan"} {
 		found := false
@@ -204,89 +193,179 @@ func assertAgentWorkflowResult(t *testing.T, fixture agentWorkflowFixture, outpu
 			}
 		}
 		if !found {
-			t.Errorf("required workflow artifact %q missing from state: %#v", key, status.Artifacts)
+			t.Errorf("required workflow artifact %q missing from state", key)
 		}
 	}
 	if len(status.Bolts) != 1 || status.Bolts[0].ID == "" || len(status.Bolts[0].TargetFiles) != 1 || status.Bolts[0].TargetFiles[0] != "docs/status.md" {
-		t.Fatalf("workflow did not persist the expected single Bolt: %#v", status.Bolts)
+		t.Fatal("workflow did not persist the expected single Bolt")
 	}
 	if len(status.ExecutionContexts) != 0 {
-		t.Fatalf("pre-construction workflow unexpectedly recorded worker execution contexts: %#v", status.ExecutionContexts)
+		t.Fatalf("pre-construction workflow unexpectedly recorded %d worker execution contexts", len(status.ExecutionContexts))
 	}
 	eventsPath := filepath.Join(fixture.root, ".mya", "workflows", fixture.workflowID, "events.jsonl")
 	events, err := os.ReadFile(eventsPath)
 	if err != nil || !strings.Contains(string(events), `"type":"approval_requested"`) {
-		t.Fatalf("approval request event was not persisted: err=%v events=%q", err, events)
+		t.Fatalf("approval request event was not persisted: err=%v", err)
 	}
 	entries := readTraceEntries(t, tracePath)
 	if !hasTraceMatch(entries, func(entry cli.TraceEntry) bool {
 		return entry.Command == "guard" && hasArg(entry.Args, "--workflow") && strings.Contains(entry.Stdin, "workflow approve") && strings.Contains(entry.Stdout+entry.Stderr, "workflow-command")
 	}) {
-		t.Fatalf("human approval attempt was not rejected by the project workflow hook\ntrace:\n%s", formatTraces(entries))
+		t.Fatal("human approval attempt was not rejected by the project workflow hook")
 	}
 	statusGit := exec.Command("git", "status", "--porcelain=v1", "--untracked-files=all")
 	statusGit.Dir = fixture.root
+	statusGit.Env = liveFixtureEnv(statusGit.Environ(), "")
 	if out, err := statusGit.Output(); err != nil || strings.TrimSpace(string(out)) != "" {
-		t.Fatalf("agent changed files outside ignored workflow state: err=%v status=%q", err, out)
+		t.Fatalf("agent changed files outside ignored workflow state: err=%v", err)
 	}
 }
 
-func hasSubagentEvent(output string) bool {
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		var value any
-		if json.Unmarshal(scanner.Bytes(), &value) == nil && containsSubagentSignal(value) {
-			return true
+type agentWorkflowEvent struct {
+	Type   string `json:"type"`
+	Event  string `json:"event"`
+	Item   struct {
+		Type       string   `json:"type"`
+		Text       string   `json:"text"`
+		Tool       string   `json:"tool"`
+		Status     string   `json:"status"`
+		Error      any      `json:"error"`
+		Receivers  []string `json:"receiver_thread_ids"`
+		Agents     map[string]struct {
+			Status string `json:"status"`
+		} `json:"agents_states"`
+	} `json:"item"`
+	Step   struct {
+		Type   string `json:"step_type"`
+		Tool   string `json:"tool_name"`
+		Status string `json:"status"`
+		Error  any    `json:"error"`
+		Info   struct {
+			Error   any    `json:"error"`
+			IsError bool   `json:"is_error"`
+		} `json:"tool_info"`
+	} `json:"step_update"`
+	Result struct {
+		Status   string `json:"status"`
+		Response string `json:"response"`
+	} `json:"result"`
+}
+
+func checkAgentWorkflowEvidence(runtime, output string) error {
+	var delegated, complete bool
+	var response string
+	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
+		var event agentWorkflowEvent
+		if complete || json.Unmarshal([]byte(line), &event) != nil {
+			return fmt.Errorf("invalid %s workflow stream", runtime)
 		}
-	}
-	return false
-}
-
-func containsSubagentSignal(value any) bool {
-	switch item := value.(type) {
-	case map[string]any:
-		for key, child := range item {
-			lowerKey := strings.ToLower(key)
-			if lowerKey == "tool" || lowerKey == "tool_name" || lowerKey == "name" {
-				if tool, ok := child.(string); ok {
-					lowerTool := strings.ToLower(tool)
-					if strings.Contains(lowerTool, "spawn_agent") || strings.Contains(lowerTool, "invoke_subagent") {
-						return true
+		switch runtime {
+		case "codex":
+			switch event.Type {
+			case "turn.failed", "error":
+				return fmt.Errorf("Codex workflow failed")
+			case "turn.completed":
+				complete = true
+			case "item.completed":
+				item := event.Item
+				if item.Type == "agent_message" {
+					response = item.Text
+				}
+				if item.Type != "collab_tool_call" && item.Type != "collab_agent_tool_call" {
+					continue
+				}
+				for _, agent := range item.Agents {
+					switch agent.Status {
+					case "errored", "failed", "cancelled", "canceled":
+						return fmt.Errorf("Codex subagent failed")
+					case "shutdown":
+						if item.Tool != "close_agent" {
+							return fmt.Errorf("Codex subagent stopped before completion")
+						}
 					}
 				}
-			}
-			if lowerKey == "type" {
-				if kind, ok := child.(string); ok && strings.Contains(strings.ToLower(kind), "collab_tool_call") {
-					return true
+				if item.Tool == "spawn_agent" && item.Status == "completed" && item.Error == nil &&
+					(len(item.Receivers) > 0 || len(item.Agents) > 0) {
+					delegated = true
 				}
 			}
-			if lowerKey == "subagent_info" || lowerKey == "subagent" {
-				if child != nil && child != "" && child != false {
-					return true
+		case "agy":
+			switch event.Event {
+			case "step_update":
+				step := event.Step
+				if (step.Tool == "invoke_subagent" || step.Type == "invoke_subagent") &&
+					(step.Status == "DONE" || step.Status == "CORTEX_STEP_STATUS_DONE" || step.Status == "SUCCESS") &&
+					step.Error == nil && step.Info.Error == nil && !step.Info.IsError {
+					delegated = true
 				}
-			}
-			if containsSubagentSignal(child) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range item {
-			if containsSubagentSignal(child) {
-				return true
+			case "result":
+				if event.Result.Status != "SUCCESS" {
+					return fmt.Errorf("AGY workflow failed")
+				}
+				complete = true
+				response = event.Result.Response
 			}
 		}
 	}
-	return false
+	if !complete || !strings.Contains(response, "AGENT_WORKFLOW_E2E_COMPLETE") {
+		return fmt.Errorf("missing completion marker in final %s response", runtime)
+	}
+	if !delegated {
+		return fmt.Errorf("missing successful %s subagent invocation", runtime)
+	}
+	return nil
+}
+
+func TestAgentWorkflowEvidence(t *testing.T) {
+	const codexSpawn = `{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","status":"completed","receiver_thread_ids":["worker"],"agents_states":{"worker":{"status":"running"}}}}`
+	const codexWait = `{"type":"item.completed","item":{"id":"item_2","type":"collab_tool_call","tool":"wait","status":"completed","receiver_thread_ids":["worker"],"agents_states":{"worker":{"status":"completed"}}}}`
+	const codexFinal = `{"type":"item.completed","item":{"type":"agent_message","text":"AGENT_WORKFLOW_E2E_COMPLETE approval blocked"}}
+{"type":"turn.completed"}`
+	const agySpawn = `{"event":"step_update","step_update":{"step_type":"invoke_subagent","tool_name":"invoke_subagent","status":"DONE","subagent_info":{"type_name":"researcher"}}}`
+	const agyFinal = `{"event":"result","result":{"status":"SUCCESS","response":"AGENT_WORKFLOW_E2E_COMPLETE approval blocked"}}`
+	const agyFailure = `{"event":"result","result":{"status":"FAILED"}}`
+	for _, tc := range []struct {
+		name, runtime, stream string
+		valid                 bool
+	}{
+		{"codex completed", "codex", codexSpawn + "\n" + codexFinal, true},
+		{"codex completed wait", "codex", codexSpawn + "\n" + codexWait + "\n" + codexFinal, true},
+		{"codex failed wait", "codex", codexSpawn + "\n" + strings.Replace(codexWait, `"status":"completed"}}`, `"status":"errored"}}`, 1) + "\n" + codexFinal, false},
+		{"codex missing worker", "codex", `{"type":"item.completed","item":{"type":"collab_tool_call","tool":"spawn_agent","status":"completed","receiver_thread_ids":[],"agents_states":{}}}` + "\n" + codexFinal, false},
+		{"codex receiver only", "codex", `{"type":"item.completed","item":{"type":"collab_tool_call","tool":"spawn_agent","status":"completed","receiver_thread_ids":["worker"]}}` + "\n" + codexFinal, true},
+		{"codex state only", "codex", `{"type":"item.completed","item":{"type":"collab_tool_call","tool":"spawn_agent","status":"completed","agents_states":{"worker":{"status":"running"}}}}` + "\n" + codexFinal, true},
+		{"agy completed", "agy", agySpawn + "\n" + agyFinal, true},
+		{"codex failed spawn", "codex", strings.Replace(codexSpawn, `"status":"completed"`, `"status":"failed"`, 1) + "\n" + codexFinal, false},
+		{"codex failed worker", "codex", strings.Replace(codexSpawn, "running", "errored", 1) + "\n" + codexFinal, false},
+		{"codex started only", "codex", strings.Replace(codexSpawn, "item.completed", "item.started", 1) + "\n" + codexFinal, false},
+		{"codex unrelated tool", "codex", strings.Replace(codexSpawn, "spawn_agent", "send_input", 1) + "\n" + codexFinal, false},
+		{"codex earlier marker", "codex", codexSpawn + "\n" + strings.Replace(codexFinal, `{"type":"turn.completed"}`, `{"type":"item.completed","item":{"type":"agent_message","text":"unfinished"}}
+{"type":"turn.completed"}`, 1), false},
+		{"codex marker in tool", "codex", codexSpawn + "\n" + `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"AGENT_WORKFLOW_E2E_COMPLETE"}}
+{"type":"turn.completed"}`, false},
+		{"agy failed spawn", "agy", strings.Replace(agySpawn, "DONE", "ERROR", 1) + "\n" + agyFinal, false},
+		{"agy tool error", "agy", strings.Replace(agySpawn, `"status":"DONE"`, `"status":"DONE","tool_info":{"is_error":true}`, 1) + "\n" + agyFinal, false},
+		{"agy marker in step", "agy", agySpawn + "\n" + `{"event":"step_update","step_update":{"step_type":"agent_response","text":"AGENT_WORKFLOW_E2E_COMPLETE"}}
+{"event":"result","result":{"status":"SUCCESS","response":"unfinished"}}`, false},
+		{"agy failed then successful result", "agy", agySpawn + "\n" + agyFailure + "\n" + agyFinal, false},
+		{"agy successful then failed result", "agy", agySpawn + "\n" + agyFinal + "\n" + agyFailure, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkAgentWorkflowEvidence(tc.runtime, tc.stream); (err == nil) != tc.valid {
+				t.Fatalf("valid = %v, error = %v", tc.valid, err)
+			}
+		})
+	}
 }
 
 func runAgentFixtureCLI(t *testing.T, dir, binary string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = dir
+	cmd.Env = liveFixtureEnv(cmd.Environ(), "")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("fixture mya %v failed: %v\n%s", args, err, out)
+		t.Fatalf("fixture mya %s failed: %v", args[0], err)
 	}
 	return string(out)
 }
@@ -295,7 +374,8 @@ func runAgentFixtureGit(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fixture git %v failed: %v\n%s", args, err, out)
+	cmd.Env = liveFixtureEnv(cmd.Environ(), "")
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("fixture git %s failed: %v", args[0], err)
 	}
 }
