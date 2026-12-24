@@ -226,8 +226,13 @@ func (e *Engine) verifySandboxAvailable(workflowID, boltID, sandboxPath string) 
 	return nil
 }
 
-func isTerminalStatus(status WorkflowStatus) bool {
+// IsTerminal reports whether a workflow has finished and cannot be resumed.
+func (status WorkflowStatus) IsTerminal() bool {
 	return status == StatusComplete || status == StatusRejected || status == StatusCanceled
+}
+
+func isTerminalStatus(status WorkflowStatus) bool {
+	return status.IsTerminal()
 }
 
 func isWorkflowArtifactTarget(repoRoot, target string, state WorkflowState) bool {
