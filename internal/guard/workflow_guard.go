@@ -388,7 +388,7 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			}
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
 		}
-		if singleChainItem && chatApprovalEnabled(repoRoot) && isSafeChatApprovalGitIntegrationCommand(seg) {
+		if singleChainItem && chatApprovalEnabled(repoRoot) && sameCanonicalPath(virtualCWD, repoRoot) && isSafeChatApprovalGitIntegrationCommand(seg) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if hint := sandboxFastForwardHint(seg, active); hint != "" {
@@ -753,7 +753,7 @@ func isSafeChatApprovalGitIntegrationCommand(args []string) bool {
 		}
 		ref := strings.TrimSpace(args[3])
 		return ref != "" && !strings.HasPrefix(ref, "-")
-	case "switch", "checkout":
+	case "switch":
 		if len(args) != 3 {
 			return false
 		}
