@@ -81,7 +81,17 @@ O validador de Interface Contract verifica cinco pilares: Signatures, Types & In
 
 ## Auditoria e observabilidade
 
-`mya audit` mantém registros locais em `.mya/audit.jsonl` e globais em `<configDir>/audit.jsonl`. A ativação segue `MYA_AUDIT` → `.mya.json` (`audit_log`) → `config.json` (`audit_enabled`) → padrão `true`. A gravação é fail-safe, redige padrões comuns de credenciais, carimba `mya_version` e `fingerprint` estável em cada entrada, e aplica retenção **FIFO** limitada (`audit_max_entries` padrão `5000`, `audit_max_bytes` padrão `2 MiB`) com lock entre processos (`fifo.go`, `fifo_lock_*.go`).
+Em AGY e Codex, o guard valida decisões e o workflow salva estado, eventos e evidências em `.mya/workflows/` para retomar o trabalho. Os diagnósticos abaixo são locais e independentes. O padrão desligado limita a exposição de comandos, caminhos e conteúdo de sessões.
+
+**Auditoria.** Registra decisões, regras, alvos, motivos, tempos e identificadores em `.mya/audit.jsonl` e `<configDir>/audit.jsonl`. A primeira preferência definida prevalece na ordem `MYA_AUDIT` (`1` ou `0`), `.mya.json` (`audit_log`), `config.json` global (`audit_enabled`) e padrão `false`. Use `mya audit status --repo .` para verificar a origem e `mya audit on` ou `off` para alterar a preferência global. A gravação redige padrões comuns de credenciais, inclui `mya_version` e `fingerprint` e aplica retenção FIFO com lock entre processos (`audit_max_entries` 5000 e `audit_max_bytes` 2 MiB por padrão). Desligar preserva o histórico. Para remover registros e rótulos, use `mya audit clear --repo .` e `mya audit clear --global`.
+
+**Trace.** Para depurar uma execução, use `--dev-mode` ou `MYA_DEV_MODE=1`. O trace pode incluir argumentos, entrada e saída dos comandos. `MYA_DEV_LOG` escolhe o destino. O padrão é `.mya/dev-trace.jsonl` no repositório ou `mya-dev-trace.jsonl` no diretório temporário. Para interromper a gravação, remova a flag e desative a variável. O arquivo persiste até a limpeza com `mya trace --clear` no destino correspondente.
+
+**Métricas.** `mya metrics-collector` e `mya metrics` leem as transcrições dos agentes indicados em `--agents` sob o diretório informado em `--brain-dir` ou `MYA_BRAIN_DIR`. O relatório de duração, chamadas e tokens vai para a saída padrão. A coleta termina com o comando. Remova eventuais cópias salvas do relatório quando dispensáveis. `mya verify` executa os quatro cenários. A opção `--metrics` acrescenta uma simulação com transcrição sintética removida junto com o diretório temporário.
+
+As métricas opcionais ajudam quem desenvolve o mya a reproduzir erros, identificar bloqueios indevidos e entender onde o fluxo gera retrabalho. Elas ficam desligadas por padrão. Quando você as ativa, os dados permanecem no seu computador. Você decide se quer compartilhar um relatório e pode revisar o conteúdo antes de enviá-lo.
+
+Se decidir compartilhar logs ou relatórios, remova dados sensíveis, nomes de projetos, caminhos e identificadores de sessões.
 
 ```sh
 mya audit status
@@ -99,7 +109,8 @@ mya audit label <entry-id> fn
 mya audit export --repo . --format md
 mya audit export --repo . --format json
 mya trace
-mya metrics
+mya metrics --agents '{"Planner":"id-da-conversa"}' --brain-dir /caminho/brain
+mya verify --metrics
 ```
 
-`summary` agrega contagens, taxa de bloqueio, p50/p95 e hotspots de repetição; `tail` filtra por decisão, regra, workflow, runtime e versão (`--current-version`). `blindspots` compara transcrições locais Codex/AGY com eventos auditados. `label` registra TP/FP/TN/FN; summary/export podem apresentar matriz de confusão. `trace` lê a trilha habilitada por `MYA_DEV_MODE=1`; `metrics` coleta métricas de agentes a partir de transcrições.
+`summary` agrega contagens, taxa de bloqueio, p50/p95 e repetições. `tail` filtra por decisão, regra, workflow, runtime e versão (`--current-version`). `blindspots` compara transcrições locais Codex/AGY dos diretórios indicados com eventos auditados. `label` registra TP/FP/TN/FN e os relatórios podem apresentar a matriz de confusão.

@@ -56,10 +56,10 @@ func TestResolveStatusPrecedence(t *testing.T) {
 		return ""
 	}
 
-	// 4. Default true
+	// 4. Default false
 	st := ResolveStatus(repoDir, nil, envBase)
-	if !st.Enabled || st.Source != "default" {
-		t.Fatalf("default: got enabled=%t source=%q, want true/default", st.Enabled, st.Source)
+	if st.Enabled || st.Source != "default" {
+		t.Fatalf("default: got enabled=%t source=%q, want false/default", st.Enabled, st.Source)
 	}
 
 	// 3. Global config.json overrides default

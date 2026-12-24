@@ -15,7 +15,7 @@ func TestRunEndToEnd(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	report, err := Run(ctx)
+	report, err := run(ctx, true)
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestRunEndToEnd(t *testing.T) {
 		}
 	}
 	if report.Metrics == nil {
-		t.Fatal("expected real metrics telemetry in report, got nil")
+		t.Fatal("expected synthetic metrics in report, got nil")
 	}
 	if len(report.Metrics.Agents) != 1 || report.Metrics.Totals.TotalTokens == 0 {
 		t.Fatalf("unexpected metrics report: %+v", report.Metrics)
@@ -237,7 +237,7 @@ func TestRunCLI(t *testing.T) {
 
 	t.Run("json output passes", func(t *testing.T) {
 		var out, errBuf bytes.Buffer
-		code := RunCLI(ctx, []string{"--json"}, nil, &out, &errBuf)
+		code := RunCLI(ctx, []string{"--json", "--metrics"}, nil, &out, &errBuf)
 		if code != 0 {
 			t.Fatalf("expected exit 0, got %d (stderr=%s)", code, errBuf.String())
 		}

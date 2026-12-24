@@ -58,6 +58,10 @@ const validContractSample = `# Plan
 
 // Run executes the 4-scenario closed-loop harness verification inside an isolated temporary git repository.
 func Run(ctx context.Context) (Report, error) {
+	return run(ctx, false)
+}
+
+func run(ctx context.Context, withMetrics bool) (Report, error) {
 	started := time.Now()
 	report := Report{Passed: true}
 
@@ -135,7 +139,7 @@ func Run(ctx context.Context) (Report, error) {
 				badContract.Valid, goldenErr, hygieneFail.Passed, hygieneErr),
 		))
 
-	// Scenario 4: Compliance, Integration Gate, Real Telemetry & Cleanup (mya contract + guard + gate + metrics + sandbox)
+	// Scenario 4: Compliance, Integration Gate & Cleanup
 	s4Start := time.Now()
 	// Revert tampered protected test, remove orphan _v2 file, and apply valid production edit.
 	_ = os.RemoveAll(orphanDir)
@@ -158,26 +162,37 @@ func Run(ctx context.Context) (Report, error) {
 		Coverage:      &cov,
 		MinCoverage:   85.0,
 	})
-	metricsReport, metricsMD, metricsErr := collectVerifyTelemetry(tmpRepo, started)
-	if metricsErr == nil {
-		report.Metrics = &metricsReport
+	telemetryOK := true
+	var telemetryDetail string
+	if withMetrics {
+		metricsReport, metricsMD, metricsErr := collectVerifyTelemetry(tmpRepo, started)
+		telemetryOK = metricsErr == nil && len(metricsReport.Agents) == 1 &&
+			metricsReport.Totals.TotalTokens > 0 && strings.Contains(metricsMD, "TOTAL")
+		switch {
+		case metricsErr != nil:
+			telemetryDetail = fmt.Sprintf(", telemetry failed: %v", metricsErr)
+		case !telemetryOK:
+			telemetryDetail = ", invalid synthetic metrics"
+		default:
+			report.Metrics = &metricsReport
+			telemetryDetail = fmt.Sprintf(", telemetry=%d tokens", metricsReport.Totals.TotalTokens)
+		}
 	}
 	cleanA := mgr.CleanWithOptions(ctx, "task-a", sandbox.CleanOptions{DeleteBranch: true, Force: true})
 	cleanB := mgr.Clean(ctx, "task-b", true)
 	remaining, _ := mgr.List(ctx)
 
-	telemetryOK := metricsErr == nil && len(metricsReport.Agents) == 1 && metricsReport.Totals.TotalTokens > 0 && strings.Contains(metricsMD, "TOTAL")
 	s4Passed := goodContract.Valid && goldenPassErr == nil && goldenPass.Allowed &&
 		hygienePassErr == nil && hygienePass.Passed &&
 		testErr == nil && gateErr == nil && gateVerdict.Status == gate.StatusApproved &&
 		telemetryOK &&
 		cleanA == nil && cleanB == nil && len(remaining) == 0
-	appendScenario(&report, 4, "Compliance, Integration Gate, Telemetry & Sandbox Cleanup (PASS)", s4Start, s4Passed,
+	appendScenario(&report, 4, "Compliance, Integration Gate & Sandbox Cleanup", s4Start, s4Passed,
 		scenarioDetail(s4Passed,
-			fmt.Sprintf("contract valid, golden-rule clean, hygiene clean, gate=%s (real cov=%.1f%%), telemetry=%d tokens, 2 worktrees cleaned",
-				gateVerdict.Status, cov, metricsReport.Totals.TotalTokens),
-			fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, hygiene=%v/%v, test=%d/%v, gate=%s/%v, telemetry=%v/%v, clean=%v/%v, rem=%d)",
-				goodContract.Valid, goldenPass.Allowed, goldenPassErr, hygienePass.Passed, hygienePassErr, testExitCode, testErr, gateVerdict.Status, gateErr, telemetryOK, metricsErr, cleanA, cleanB, len(remaining)),
+			fmt.Sprintf("contract valid, golden-rule clean, hygiene clean, gate=%s (real cov=%.1f%%)%s, 2 worktrees cleaned",
+				gateVerdict.Status, cov, telemetryDetail),
+			fmt.Sprintf("compliance check failed (contract=%v, golden=%v/%v, hygiene=%v/%v, test=%d/%v, gate=%s/%v%s, clean=%v/%v, rem=%d)",
+				goodContract.Valid, goldenPass.Allowed, goldenPassErr, hygienePass.Passed, hygienePassErr, testExitCode, testErr, gateVerdict.Status, gateErr, telemetryDetail, cleanA, cleanB, len(remaining)),
 		))
 
 	report.TotalDurationMs = time.Since(started).Milliseconds()
@@ -326,11 +341,12 @@ func RunCLI(ctx context.Context, args []string, _ io.Reader, stdout, stderr io.W
 	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "Emit structured JSON report")
+	withMetrics := fs.Bool("metrics", false, "Collect metrics from a synthetic transcript in the temporary workspace")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
 
-	report, err := Run(ctx)
+	report, err := run(ctx, *withMetrics)
 	if err != nil {
 		fmt.Fprintf(stderr, "FAIL [verify]: %v\n", err)
 		return 1

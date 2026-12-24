@@ -229,7 +229,7 @@ func fileSize(path string) int64 {
 // 1. MYA_AUDIT env ("1"/"true" or "0"/"false")
 // 2. repoAuditLog from .mya.json "audit_log"
 // 3. global <configDir>/config.json "audit_enabled"
-// 4. default true
+// 4. default false
 func ResolveStatus(repoRoot string, repoAuditLog *bool, envLookup func(string) string) Status {
 	if envLookup == nil {
 		envLookup = os.Getenv
@@ -239,7 +239,7 @@ func ResolveStatus(repoRoot string, repoAuditLog *bool, envLookup func(string) s
 	globalLogPath := filepath.Join(cfgDir, DefaultLogFilename)
 
 	st := Status{
-		Enabled:        true,
+		Enabled:        false,
 		Source:         "default",
 		ConfigDir:      cfgDir,
 		ConfigPath:     cfgPath,

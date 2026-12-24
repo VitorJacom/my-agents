@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/VitorJacom/my-agents/internal/audit"
+	"github.com/VitorJacom/my-agents/internal/lock"
 )
 
 // lookPath is injectable for deterministic unit tests.
@@ -145,38 +147,21 @@ func RunAllowCmdCLI(ctx context.Context, args []string, _ io.Reader, stdout, std
 	return ExitCodeOK
 }
 
-// acquireProjectConfigLock acquires an exclusive advisory lock file at
-// <repoRoot>/.mya/.config.lock using O_CREATE|O_EXCL (portable stdlib-only).
+// The OS releases the lock on process exit, regardless of the file's age.
 func acquireProjectConfigLock(repoRoot string) (func(), error) {
 	lockDir := filepath.Join(repoRoot, ".mya")
 	if err := os.MkdirAll(lockDir, 0o755); err != nil {
 		return nil, fmt.Errorf("failed creating lock directory: %w", err)
 	}
 	lockPath := filepath.Join(lockDir, ".config.lock")
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_ = f.Close()
-			return func() {
-				_ = os.Remove(lockPath)
-			}, nil
-		}
-		if !os.IsExist(err) {
-			return nil, fmt.Errorf("failed acquiring config lock: %w", err)
-		}
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > 30*time.Second {
-			stalePath := fmt.Sprintf("%s.stale.%d.%d", lockPath, os.Getpid(), time.Now().UnixNano())
-			if renameErr := os.Rename(lockPath, stalePath); renameErr == nil {
-				_ = os.Remove(stalePath)
-			}
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("timed out waiting for config lock %s", lockPath)
-		}
-		time.Sleep(15 * time.Millisecond)
+	unlock, err := lock.AcquireFile(context.Background(), lockPath, 5*time.Second)
+	if errors.Is(err, lock.ErrLockTimeout) {
+		return nil, fmt.Errorf("timed out waiting for config lock %s", lockPath)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("failed acquiring config lock: %w", err)
+	}
+	return unlock, nil
 }
 
 func emitAllowCmdError(repoDir, binary, msg string, asJSON bool, stdout, stderr io.Writer, started time.Time) int {
