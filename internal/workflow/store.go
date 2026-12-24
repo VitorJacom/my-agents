@@ -266,7 +266,7 @@ func (s *Store) ListActive() ([]WorkflowState, error) {
 				return nil, err
 			}
 		}
-		if state.Status == StatusComplete || state.Status == StatusRejected || state.Status == StatusCanceled {
+		if state.Status.IsTerminal() {
 			continue
 		}
 		states = append(states, state)

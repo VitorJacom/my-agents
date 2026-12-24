@@ -84,12 +84,13 @@ func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapsh
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("ctxloader: open workflow state: %w", err)
 	}
+	// Validate event history before filtering, including workflows with stale snapshots.
 	states, err := engine.List()
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("ctxloader: read workflow state: %w", err)
 	}
 	for _, state := range states {
-		if state.Status == workflow.StatusComplete || state.Status == workflow.StatusRejected {
+		if state.Status.IsTerminal() {
 			continue
 		}
 		summary := WorkflowSummary{
