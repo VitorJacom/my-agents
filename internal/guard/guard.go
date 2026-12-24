@@ -1428,7 +1428,7 @@ func runRuntimeGuard(
 			}
 		} else if strings.TrimSpace(input.TargetPath) != "" {
 			res, err = CheckProtectedFileEdit(ctx, workDir, input.TargetPath, prefixes, timeout)
-		} else if isWorkflowShellTool(input.ToolName) && strings.TrimSpace(input.Command) != "" && isReadOnlyShellForGoldenRule(input.Command) {
+		} else if isWorkflowShellTool(input.ToolName) && strings.TrimSpace(input.Command) != "" && (isReadOnlyShellForGoldenRule(input.Command) || (workflowPolicy && isVerificationChainForGoldenRule(input.Command))) {
 			res = Result{Allowed: true, Rule: "golden-rule"}
 		} else {
 			res, err = CheckGoldenRule(ctx, workDir, baseRef, prefixes, timeout)
@@ -1542,4 +1542,47 @@ func isReadOnlyShellForGoldenRule(cmd string) bool {
 		}
 	}
 	return true
+}
+
+func isVerificationChainForGoldenRule(cmd string) bool {
+	chain, err := tokenizeWorkflowChain(cmd)
+	if err != nil || len(chain) == 0 {
+		return false
+	}
+	for _, segments := range chain {
+		for _, seg := range segments {
+			if len(seg) == 0 || isCDCommand(seg) || (!isReadOnlyWorkflowCommand(seg) && !isVerificationShellForGoldenRule(seg)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isVerificationShellForGoldenRule(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	base := filepath.Base(args[0])
+	switch base {
+	case "go":
+		if len(args) < 2 {
+			return false
+		}
+		return args[1] == "vet" || args[1] == "build"
+	case "make":
+		if len(args) < 2 {
+			return false
+		}
+		for _, arg := range args[1:] {
+			switch arg {
+			case "vet", "check", "verify", "build":
+			default:
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }

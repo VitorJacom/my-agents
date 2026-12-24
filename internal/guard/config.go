@@ -234,6 +234,9 @@ func detectManifestCommands(repoRoot string) []string {
 	if fileExists("go.mod") {
 		add("go", "gofmt")
 	}
+	if fileExists("Makefile") || fileExists("GNUmakefile") {
+		add("make")
+	}
 
 	if len(seen) == 0 {
 		return nil

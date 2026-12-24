@@ -107,6 +107,53 @@ func waveAllImplemented(state WorkflowState) bool {
 	return true
 }
 
+func waveAllVerified(state WorkflowState) bool {
+	indices := activeWaveBoltIndices(state)
+	if len(indices) == 0 {
+		return false
+	}
+	for _, idx := range indices {
+		bolt := state.Bolts[idx]
+		worker, ok := workerRecordFor(state, bolt.ID)
+		if !ok || worker.Role != "quality-engineer" || worker.Status != WorkerReported || !hasReportedPassingEvidenceForBolt(state, idx) {
+			return false
+		}
+	}
+	return true
+}
+
+func buildWaveVerifyTasks(state WorkflowState) []TaskContract {
+	indices := activeWaveBoltIndices(state)
+	tasks := make([]TaskContract, 0, len(indices))
+	for _, idx := range indices {
+		bolt := state.Bolts[idx]
+		worker, ok := workerRecordFor(state, bolt.ID)
+		if ok && worker.Role == "quality-engineer" && worker.Status == WorkerReported && hasReportedPassingEvidenceForBolt(state, idx) {
+			continue
+		}
+		status := WorkerActive
+		attempt := 1
+		if ok && worker.Role == "quality-engineer" {
+			status = worker.Status
+			if worker.Attempt > 0 {
+				attempt = worker.Attempt
+			}
+		}
+		tasks = append(tasks, TaskContract{
+			BoltID:             bolt.ID,
+			Role:               "quality-engineer",
+			Goal:               bolt.Goal,
+			Mode:               "verify",
+			SandboxPath:        bolt.SandboxPath,
+			TargetFiles:        append([]string(nil), bolt.TargetFiles...),
+			AcceptanceCriteria: append([]string(nil), bolt.AcceptanceCriteria...),
+			Status:             status,
+			Attempt:            attempt,
+		})
+	}
+	return tasks
+}
+
 func buildWaveImplementTasks(state WorkflowState) []TaskContract {
 	indices := activeWaveBoltIndices(state)
 	tasks := make([]TaskContract, 0, len(indices))

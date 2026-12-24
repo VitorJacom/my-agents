@@ -76,6 +76,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintln(stderr, "Reads a single StageResult JSON object from stdin.")
 			fmt.Fprintln(stderr, "Valid outcomes: complete, needs-revision, failed")
 			fmt.Fprintf(stderr, "Example: %s\n", reportJSONExample)
+			fmt.Fprintln(stderr, `Evidence item shape: {"gate":"unit-tests","verdict":"PASS","checks":[{"command":"go test ./...","exit_code":0}]}`)
 			fs.PrintDefaults()
 		}
 	}

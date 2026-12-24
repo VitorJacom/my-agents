@@ -468,6 +468,11 @@ func resolveAllowedCDTarget(args []string, virtualCWD, repoRoot string, active [
 			if isInsideApprovedBoltSandbox(canonicalTarget, resolvedRoot, workflow.ApprovedBoltSandboxes(state)) {
 				return canonicalTarget, true
 			}
+			for _, intWT := range registeredIntegrationWorktrees(resolvedRoot, state) {
+				if canonicalTarget == intWT || insidePath(canonicalTarget, intWT) {
+					return canonicalTarget, true
+				}
+			}
 		}
 	}
 	return "", false
@@ -1495,7 +1500,7 @@ func isReadOnlyWorkflowCommand(args []string) bool {
 	}
 	switch filepath.Base(args[0]) {
 	case "pwd", "ls", "cat", "head", "tail", "rg", "grep", "wc", "file", "which",
-		"diff", "realpath", "dirname", "basename", "stat", "readlink", "nl":
+		"diff", "realpath", "dirname", "basename", "stat", "readlink", "nl", "echo":
 		return true
 	case "sed":
 		return isReadOnlySedCommand(args[1:])
@@ -2714,12 +2719,55 @@ func isSafeGitBaseRef(ref string) bool {
 	return true
 }
 
+func isOperationSummaryStage(state workflow.WorkflowState) bool {
+	return state.Stage == workflow.StageOperationSummary &&
+		(state.Status == workflow.StatusActive || state.Status == workflow.StatusAwaitingApproval)
+}
+
+func registeredIntegrationWorktrees(repoRoot string, state workflow.WorkflowState) []string {
+	if !isOperationSummaryStage(state) {
+		return nil
+	}
+	root, err := resolveCanonicalPath(repoRoot)
+	if err != nil {
+		return nil
+	}
+	worktreesDir := filepath.Join(root, ".worktrees")
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "integration" || strings.Contains(name, "integration") {
+			candidate := filepath.Join(worktreesDir, name)
+			resolved, err := resolveCanonicalPath(candidate)
+			if err != nil || !insidePath(resolved, root) {
+				continue
+			}
+			paths = append(paths, resolved)
+		}
+	}
+	return paths
+}
+
 func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states []workflow.WorkflowState) bool {
 	workDir, err := filepath.Abs(workDir)
 	if err != nil {
 		return false
 	}
 	for _, state := range states {
+		if isOperationSummaryStage(state) {
+			for _, intWT := range registeredIntegrationWorktrees(repoRoot, state) {
+				if insidePath(workDir, intWT) {
+					return true
+				}
+			}
+		}
 		if state.Status != workflow.StatusActive || state.PendingApproval != nil || (state.Stage != workflow.StageImplement && state.Stage != workflow.StageVerify && state.Stage != workflow.StageReview) {
 			continue
 		}
@@ -2837,6 +2885,19 @@ func approvedBoltSandboxForCommand(engine *workflow.Engine, workDir, repoRoot st
 		}
 	}
 	for _, state := range states {
+		if isOperationSummaryStage(state) {
+			for _, intWT := range registeredIntegrationWorktrees(root, state) {
+				if sandboxFlag == "" {
+					if insidePath(resolvedWorkDir, intWT) {
+						return true
+					}
+					continue
+				}
+				if requestedSandbox == intWT && (resolvedWorkDir == root || insidePath(resolvedWorkDir, intWT)) {
+					return true
+				}
+			}
+		}
 		if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) {
 			continue
 		}

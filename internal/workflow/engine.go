@@ -175,7 +175,7 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 		return Directive{}, fmt.Errorf("%w: report stage %q is not the active stage %q", ErrInvalidTransition, result.Stage, state.Stage)
 	}
 	targetBoltIdx := state.BoltIndex
-	if state.Stage == StageImplement {
+	if state.Stage == StageImplement || (state.Stage == StageVerify && strings.TrimSpace(result.BoltID) != "") {
 		var resolveErr error
 		targetBoltIdx, resolveErr = resolveWaveTargetBoltIndex(state, result.BoltID)
 		if resolveErr != nil {
@@ -396,19 +396,23 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			state.Stage = StageVerify
 		}
 	case StageVerify:
-		if err := recordContext(&state, StageVerify, result.ContextID); err != nil {
+		bolt := &state.Bolts[targetBoltIdx]
+		if err := recordContextForBolt(&state, bolt.ID, StageVerify, result.ContextID); err != nil {
 			return Directive{}, err
 		}
-		verifiedSnapshot, err := e.implementationFingerprint(state)
+		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
+			return Directive{}, err
+		}
+		verifiedSnapshot, err := e.implementationFingerprintForBolt(state, targetBoltIdx)
 		if err != nil {
 			return Directive{}, err
 		}
 		// Verification may add new protected test files. Bind its evidence to
 		// the resulting sandbox snapshot, then reject any later drift at gates.
-		state.Bolts[state.BoltIndex].ImplementationFingerprint = verifiedSnapshot
+		bolt.ImplementationFingerprint = verifiedSnapshot
 		if state.TwoDecisions {
 			// A retry must produce fresh QA and gate evidence for this Bolt even for an identical snapshot.
-			boltID := state.Bolts[state.BoltIndex].ID
+			boltID := bolt.ID
 			kept := make([]Evidence, 0, len(state.Evidence))
 			for _, item := range state.Evidence {
 				if item.BoltID != boltID {
@@ -417,21 +421,30 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			}
 			state.Evidence = kept
 		}
+		hasBlockingFail := false
 		for _, evidence := range result.Evidence {
-			if err := addEvidence(&state, evidence, now.UTC()); err != nil {
+			if strings.ToUpper(strings.TrimSpace(evidence.Verdict)) == "FAIL" {
+				hasBlockingFail = true
+			}
+			if err := addEvidenceForBolt(&state, targetBoltIdx, evidence, now.UTC()); err != nil {
 				return Directive{}, err
 			}
 		}
 		if len(cleanStrings(result.Findings)) > 0 {
 			state.Findings = cleanStrings(result.Findings)
-			setWorkerState(&state, state.Bolts[state.BoltIndex].ID, "implementer", "", state.Bolts[state.BoltIndex].SandboxPath, WorkerFailed, false, now.UTC())
+		}
+		if hasBlockingFail {
+			setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerFailed, false, now.UTC())
 			state.Stage = StageImplement
 			break
 		}
-		if !hasReportedPassingEvidence(state) {
+		if !hasReportedPassingEvidenceForBolt(state, targetBoltIdx) {
 			return Directive{}, ErrMissingEvidence
 		}
-		state.Stage = StageReview
+		setWorkerState(&state, bolt.ID, "quality-engineer", result.ContextID, bolt.SandboxPath, WorkerReported, false, now.UTC())
+		if strings.TrimSpace(result.BoltID) == "" || waveAllVerified(state) {
+			state.Stage = StageReview
+		}
 	case StageReview:
 		if err := recordContext(&state, StageReview, result.ContextID); err != nil {
 			return Directive{}, err
@@ -1014,7 +1027,9 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		}
 		return dir, nil
 	case StageVerify:
-		return dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context"), nil
+		dir := dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context")
+		dir.Tasks = buildWaveVerifyTasks(state)
+		return dir, nil
 	case StageReview:
 		return dispatchDirective(state, "reviewer", "Review the Bolt diff and evidence in an independent context"), nil
 	case StageApproveBolt:
@@ -1494,10 +1509,14 @@ func hasCurrentApproval(state WorkflowState, gate ApprovalGate) bool {
 }
 
 func addEvidence(state *WorkflowState, evidence Evidence, now time.Time) error {
-	if state.BoltIndex < 0 || state.BoltIndex >= len(state.Bolts) {
+	return addEvidenceForBolt(state, state.BoltIndex, evidence, now)
+}
+
+func addEvidenceForBolt(state *WorkflowState, boltIdx int, evidence Evidence, now time.Time) error {
+	if boltIdx < 0 || boltIdx >= len(state.Bolts) {
 		return fmt.Errorf("%w: no active Bolt", ErrInvalidTransition)
 	}
-	bolt := currentBolt(*state)
+	bolt := &state.Bolts[boltIdx]
 	current := strings.ToLower(strings.TrimSpace(bolt.ImplementationFingerprint))
 	if !validSHA256(current) {
 		return fmt.Errorf("%w: evidence requires a reported implementation fingerprint", ErrInvalidTransition)
@@ -1513,7 +1532,7 @@ func addEvidence(state *WorkflowState, evidence Evidence, now time.Time) error {
 	evidence.Coverage = nil
 	evidence.MinimumCoverage = nil
 	if evidence.Gate == "" || (evidence.Verdict != "PASS" && evidence.Verdict != "FAIL") {
-		return fmt.Errorf("%w: evidence requires a gate name and PASS or FAIL verdict", ErrInvalidRequest)
+		return fmt.Errorf("%w: evidence requires a gate name and PASS or FAIL verdict (expected item shape: {\"gate\":\"unit-tests\",\"verdict\":\"PASS\",\"checks\":[{\"command\":\"go test ./...\",\"exit_code\":0}]})", ErrInvalidRequest)
 	}
 	for _, check := range evidence.Checks {
 		if strings.TrimSpace(check.Command) == "" {
@@ -1537,8 +1556,15 @@ func addEvidence(state *WorkflowState, evidence Evidence, now time.Time) error {
 }
 
 func hasReportedPassingEvidence(state WorkflowState) bool {
-	bolt := currentBolt(state)
-	if bolt == nil || !validSHA256(bolt.ImplementationFingerprint) {
+	return hasReportedPassingEvidenceForBolt(state, state.BoltIndex)
+}
+
+func hasReportedPassingEvidenceForBolt(state WorkflowState, boltIdx int) bool {
+	if boltIdx < 0 || boltIdx >= len(state.Bolts) {
+		return false
+	}
+	bolt := &state.Bolts[boltIdx]
+	if !validSHA256(bolt.ImplementationFingerprint) {
 		return false
 	}
 	for _, evidence := range state.Evidence {
