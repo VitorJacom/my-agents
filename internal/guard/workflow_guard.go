@@ -388,6 +388,9 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			}
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
 		}
+		if singleChainItem && chatApprovalEnabled(repoRoot) && isSafeChatApprovalGitIntegrationCommand(seg) {
+			return Result{Allowed: true, Rule: "workflow-command"}
+		}
 		if hint := sandboxFastForwardHint(seg, active); hint != "" {
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox fast-forward blocked by active workflows", Hint: hint}
 		}
@@ -737,6 +740,28 @@ func isProjectAllowedCommand(repoRoot string, args []string) bool {
 		}
 	}
 	return false
+}
+
+func isSafeChatApprovalGitIntegrationCommand(args []string) bool {
+	if len(args) < 3 || filepath.Base(args[0]) != "git" {
+		return false
+	}
+	switch args[1] {
+	case "merge":
+		if len(args) != 4 || args[2] != "--ff-only" {
+			return false
+		}
+		ref := strings.TrimSpace(args[3])
+		return ref != "" && !strings.HasPrefix(ref, "-")
+	case "switch", "checkout":
+		if len(args) != 3 {
+			return false
+		}
+		branch := strings.TrimSpace(args[2])
+		return branch != "" && !strings.HasPrefix(branch, "-") && branch != "." && !strings.Contains(branch, "..")
+	default:
+		return false
+	}
 }
 
 func sandboxFastForwardHint(args []string, active []workflow.WorkflowState) string {
