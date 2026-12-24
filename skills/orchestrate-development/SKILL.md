@@ -20,7 +20,8 @@ Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em c
 
 1. Leia `PROJECT_CONTEXT.md`, verifique o estado Git e procure workflows ativos com `{CLI} workflow list`. Recupere um workflow relacionado antes de abrir outro.
 2. Resuma o resultado que entendeu e as premissas encontradas no repositório. Faça uma entrevista curta sobre dúvidas materiais que o código não responde; agrupe perguntas e proponha opções/defaults. Não peça ao usuário fatos que já estão no repositório.
-3. Proponha um scope proporcional: `quick` para uma mudança local com um Bolt; `feature` para uma mudança com várias decisões ou unidades; `deep` quando riscos, alternativas ou validação ampla justificarem. Ideation é condicional; explique o que está pulando e preserve a validação mínima.
+3. Proponha `quick` para um Bolt local, `feature` para várias unidades ou `deep` para análise ampla. Justifique omitir Ideation.
+   Em `quick` sem Ideation, ofereça `--two-decisions` para aprovar o plano em Inception e o resultado em Operation. Antes de QA, exija `git add -- <alvos>` e `git commit -m "mensagem" -- <alvos>` com os arquivos aprovados explícitos. Para aprovação final, confira o snapshot verificado e a worktree limpa. Renove a aprovação se plano ou resultado mudar.
 4. Inicie ou retome o estado com o prefixo `{CLI}` selecionado acima e siga a diretiva retornada. Envie reports como um único JSON em `stdin`; omita fingerprints e deixe o engine vinculá-los aos artefatos e ao sandbox:
 
    ```sh
@@ -45,9 +46,11 @@ Nos exemplos, `{CLI}` representa o prefixo literal selecionado: substitua-o em c
    - **Riscos ou decisões abertas** que realmente exigem julgamento humano.
 
    Se o repositório usa `"approval_mode": "chat"` em `.mya.json`, assim que o usuário confirmar no chat, o orquestrador registra `{CLI} approve --yes` (ou `{CLI} approve --revise`/`{CLI} approve --reject`) diretamente. No modo estrito `"terminal"`, o usuário executa `{CLI} approve --yes` no terminal dele. Nunca aprove sem confirmação explícita do usuário. Depois, confira com `{CLI} workflow status` e retome com `{CLI} workflow next`.
-8. Em Construction, aprove cada plano de Bolt antes de criar o sandbox. Prepare a worktree indicada pelo workflow, reporte seu caminho e só então despache `implementer` em um contexto novo. Despache `quality-engineer` e `reviewer` em contextos novos, independentes do implementer. Quando `execution_waves` retornar múltiplos Bolts disjuntos na mesma wave, o engine suporta dispatch paralelo com worktree e contrato próprios por worker; cada Bolt ainda é integrado serialmente via `{CLI} sandbox integrate` após aprovação. Paralelize pesquisa, análise e revisão read-only sempre que fizer sentido.
+8. Com plano aprovado, crie e reporte o sandbox. Despache `implementer`, `quality-engineer` e `reviewer` em contextos independentes. Paralelize leitura e Bolts disjuntos de uma wave em worktrees próprias. No fluxo habitual, integre Bolts aprovados em série via `{CLI} sandbox integrate`.
 9. Resuma resultados dos especialistas, compare-os com o contrato e reporte findings/evidências sem colar logs extensos no contexto principal. Resultados de agente são relatos; use os gates determinísticos disponíveis e não trate afirmações `reported_unverified` como PASS verificado.
-10. Em Operation, registre resumo local, diff e evidências, peça aprovação do resultado integrado e devolva follow-ups. Merge, PR, publicação e deploy são ações separadas que só ocorrem quando o usuário as solicitar e aprovar.
+10. Em Operation, com `main` na base, registre branch e SHA do sandbox revisado (Bolt em `--two-decisions`, integração nos demais), diff, evidências e follow-ups. Peça aprovação. `--base main --target integration` usa `sandbox/integration`. Confira legados `sandbox/main` e `sandbox/master`.
+11. Confirme com `{CLI} workflow list` que todos os workflows terminaram antes de pedir autorização para merge. Exija autorização prévia para PR, publicação e deploy.
+12. Com autorização explícita, confira a branch de destino, preserve edições (`git status --short`), confirme o SHA aprovado (`git rev-parse <sandbox>`) e valide `git merge-base --is-ancestor HEAD <SHA>` antes de `git merge --ff-only <SHA>`.
 
 ## Delegação
 

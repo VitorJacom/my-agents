@@ -297,7 +297,7 @@ func matchingAuthorizedBolt(repoRoot, target string, state WorkflowState) *Bolt 
 	if state.Status != StatusActive || state.PendingApproval != nil || (state.Stage != StageImplement && state.Stage != StageVerify) {
 		return nil
 	}
-	if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) {
+	if !hasApprovedPlan(state) {
 		return nil
 	}
 	if state.Stage == StageImplement {

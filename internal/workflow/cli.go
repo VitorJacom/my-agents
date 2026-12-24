@@ -59,6 +59,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	intent := fs.String("intent", "", "Original task intent")
 	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
+	twoDecisions := fs.Bool("two-decisions", false, "Use one plan and one final approval for a quick workflow without ideation")
 	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
@@ -84,6 +85,9 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 1
 	}
 	positionals := fs.Args()
+	if *twoDecisions && action != "start" {
+		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
+	}
 
 	engine, err := Open(*repoDir)
 	if err != nil {
@@ -101,6 +105,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			Intent:       *intent,
 			Scope:        Scope(*scope),
 			RunIdeation:  *runIdeation,
+			TwoDecisions: *twoDecisions,
 			OwnerSession: *owner,
 		}, time.Now().UTC())
 		if err != nil {

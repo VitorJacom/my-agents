@@ -54,6 +54,9 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 	if req.Intent == "" || !validScope(req.Scope) {
 		return WorkflowState{}, Directive{}, fmt.Errorf("%w: intent and scope (quick|feature|deep) are required", ErrInvalidRequest)
 	}
+	if req.TwoDecisions && (req.Scope != ScopeQuick || req.RunIdeation) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: two decisions require quick scope without ideation", ErrInvalidRequest)
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -68,6 +71,7 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 		Intent:        req.Intent,
 		Scope:         req.Scope,
 		RunIdeation:   req.RunIdeation || req.Scope == ScopeDeep,
+		TwoDecisions:  req.TwoDecisions,
 		Phase:         PhaseInitialization,
 		Stage:         StageInitialize,
 		Status:        StatusActive,
@@ -360,7 +364,7 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			state.Stage = StageImplement
 		}
 	case StageImplement:
-		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !waveAllSandboxesReady(state) {
+		if !hasApprovedPlan(state) || !waveAllSandboxesReady(state) {
 			return Directive{}, fmt.Errorf("%w: implementation requires approved specification, approved Bolt, and recorded sandbox", ErrInvalidTransition)
 		}
 		bolt := &state.Bolts[targetBoltIdx]
@@ -369,6 +373,11 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 		}
 		if err := e.store.VerifySandboxPath(bolt.SandboxPath); err != nil {
 			return Directive{}, err
+		}
+		if state.TwoDecisions {
+			if err := e.verifyQuickCleanSandbox(bolt); err != nil {
+				return Directive{}, err
+			}
 		}
 		implementationFingerprint, err := e.implementationFingerprintForBolt(state, targetBoltIdx)
 		if err != nil {
@@ -397,6 +406,10 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 		// Verification may add new protected test files. Bind its evidence to
 		// the resulting sandbox snapshot, then reject any later drift at gates.
 		state.Bolts[state.BoltIndex].ImplementationFingerprint = verifiedSnapshot
+		if state.TwoDecisions {
+			// A retry must produce fresh QA and gate evidence even for an identical snapshot.
+			state.Evidence = nil
+		}
 		for _, evidence := range result.Evidence {
 			if err := addEvidence(&state, evidence, now.UTC()); err != nil {
 				return Directive{}, err
@@ -423,15 +436,30 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			break
 		}
 		state.Findings = nil
+		if state.TwoDecisions {
+			if err := e.verifyQuickResult(state); err != nil {
+				return Directive{}, err
+			}
+			state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+			break
+		}
 		if err := e.requestApproval(&state, GateBoltResult, StageReview, "Approve the reviewed Bolt result", now.UTC()); err != nil {
 			return Directive{}, err
 		}
 	case StageOperationSummary:
+		if state.TwoDecisions && !hasArtifact(result.Artifacts, "operation_summary") {
+			return Directive{}, fmt.Errorf("%w: operation_summary artifact is required", ErrMissingArtifacts)
+		}
 		if err := e.mergeArtifacts(&state, result.Artifacts); err != nil {
 			return Directive{}, err
 		}
 		if !hasArtifact(state.Artifacts, "operation_summary") {
 			return Directive{}, fmt.Errorf("%w: operation_summary artifact is required", ErrMissingArtifacts)
+		}
+		if state.TwoDecisions {
+			if err := e.verifyQuickResult(state); err != nil {
+				return Directive{}, err
+			}
 		}
 		if err := e.requestApproval(&state, GateOperation, StageOperationSummary, "Approve the completed workflow result", now.UTC()); err != nil {
 			return Directive{}, err
@@ -465,7 +493,13 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 	if pending == nil || decision.EventID != pending.EventID || decision.Fingerprint != pending.Fingerprint {
 		return Directive{}, ErrApprovalMismatch
 	}
-	if err := e.verifyArtifacts(state); err != nil {
+	// Revising or rejecting a quick result must remain possible after its summary
+	// changes. Keep the original metadata for the pending gate fingerprint check.
+	toVerify := state
+	if state.TwoDecisions && pending.Gate == GateOperation && (decision.Kind == DecisionRevise || decision.Kind == DecisionReject) {
+		toVerify.Artifacts = removeArtifacts(state.Artifacts, "operation_summary")
+	}
+	if err := e.verifyArtifacts(toVerify); err != nil {
 		return Directive{}, err
 	}
 	currentFingerprint, fingerprintErr := gateFingerprint(state, pending.Gate)
@@ -477,6 +511,11 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 	}
 	if decision.Gate != "" && decision.Gate != pending.Gate {
 		return Directive{}, ErrApprovalMismatch
+	}
+	if state.TwoDecisions && pending.Gate == GateOperation && decision.Kind == DecisionApprove {
+		if err := e.verifyQuickResult(state); err != nil {
+			return Directive{}, err
+		}
 	}
 	state, err = cloneState(state)
 	if err != nil {
@@ -491,6 +530,14 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 
 	if decision.Kind == DecisionReject {
 		state.Status = StatusRejected
+		if state.TwoDecisions && pending.Gate == GateOperation {
+			for _, artifact := range state.Artifacts {
+				if artifact.Key == "operation_summary" && e.verifyArtifactFile(state.ID, artifact) != nil {
+					state.Artifacts = toVerify.Artifacts
+					break
+				}
+			}
+		}
 	} else if decision.Kind == DecisionRevise {
 		state.Status = StatusActive
 		switch pending.Gate {
@@ -507,6 +554,13 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 			state.Phase, state.Stage = PhaseConstruction, StageImplement
 		case GateOperation:
 			state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+			if state.TwoDecisions {
+				state.Phase, state.Stage = PhaseConstruction, StageImplement
+				state.Artifacts = removeArtifacts(state.Artifacts, "operation_summary")
+				bolt := currentBolt(state)
+				bolt.ImplementationFingerprint = ""
+				setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerFailed, false, now.UTC())
+			}
 		}
 	} else {
 		state.Status = StatusActive
@@ -514,6 +568,10 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 		case GateIdeationDirection:
 			state.Phase, state.Stage = PhaseInception, StageSpecify
 		case GateInception:
+			if state.TwoDecisions {
+				state.Phase, state.Stage = PhaseConstruction, StagePrepareSandbox
+				break
+			}
 			state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
 			if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the current Bolt plan", now.UTC()); err != nil {
 				return Directive{}, err
@@ -521,7 +579,7 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 		case GateBoltPlan:
 			bolt := currentBolt(state)
 			if bolt != nil && strings.TrimSpace(bolt.SandboxPath) != "" && e.store.VerifySandboxPath(bolt.SandboxPath) == nil {
-				if !hasCurrentApproval(state, GateInception) {
+				if !state.TwoDecisions && !hasCurrentApproval(state, GateInception) {
 					if specFP, fpErr := specFingerprint(state); fpErr == nil {
 						state.Decisions = append(state.Decisions, HumanDecision{
 							Kind:        DecisionApprove,
@@ -689,10 +747,13 @@ func ActiveWaveBoltIndices(state WorkflowState) []int {
 }
 
 // ApprovedBoltSandboxes returns the set of Bolt sandbox names and clean
-// relative paths whose GateBoltResult has already been approved.
+// relative paths whose result has already been approved.
 func ApprovedBoltSandboxes(state WorkflowState) map[string]bool {
 	approved := make(map[string]bool)
 	limit := state.BoltIndex
+	if state.TwoDecisions && state.Status == StatusComplete && hasCurrentApproval(state, GateOperation) {
+		limit = len(state.Bolts)
+	}
 	if limit > len(state.Bolts) {
 		limit = len(state.Bolts)
 	}
@@ -893,7 +954,7 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		return Directive{}, fmt.Errorf("%w: unknown workflow status %q", ErrCorruptState, state.Status)
 	}
 	if state.Stage == StageImplement {
-		if !hasCurrentApproval(state, GateInception) || !hasCurrentApproval(state, GateBoltPlan) || !validSandbox(state) {
+		if !hasApprovedPlan(state) || !validSandbox(state) {
 			return Directive{}, fmt.Errorf("%w: code generation requires valid approvals and a recorded sandbox", ErrInvalidTransition)
 		}
 	}
@@ -1353,6 +1414,9 @@ func gateFingerprint(state WorkflowState, gate ApprovalGate) (string, error) {
 			Evidence                  []Evidence `json:"evidence"`
 		}{base, currentBolt(state).ImplementationFingerprint, currentBolt(state).SandboxPath, evidence})
 	case GateOperation:
+		if state.TwoDecisions {
+			return quickResultFingerprint(state)
+		}
 		values := make([]string, 0, len(state.Bolts))
 		for i := range state.Bolts {
 			value, err := boltFingerprint(state, i)

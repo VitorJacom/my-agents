@@ -111,7 +111,7 @@ func runApproveAction(engine *Engine, positionals []string, opts approveOptions,
 	// For quick-scope workflows (single Bolt), approving inception-specification
 	// via the ergonomic CLI automatically confirms the paired bolt-plan gate so
 	// the developer only approves once before Construction begins.
-	if ergonomic && decision.Kind == DecisionApprove && updated.Scope == ScopeQuick &&
+	if ergonomic && decision.Kind == DecisionApprove && updated.Scope == ScopeQuick && !updated.TwoDecisions &&
 		decision.Gate == GateInception && updated.PendingApproval != nil && updated.PendingApproval.Gate == GateBoltPlan {
 		chained := HumanDecision{
 			Kind:        DecisionApprove,

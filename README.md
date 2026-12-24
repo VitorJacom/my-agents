@@ -36,6 +36,8 @@ O AI-DLC usa ciclos curtos chamados **Bolts**. Aqui, o trabalho passa por cinco 
 | **4. Construction** | Implementar Bolts em worktrees isoladas e verificar cada resultado | `implement-change`, `mya sandbox`, `mya guard` e `mya gate` sustentam execução e QA |
 | **5. Operation** | Revisar o diff, evidências e riscos para decidir a entrega | `review-change` prepara a decisão; merge, PR e deploy seguem sob comando humano |
 
+Para um único Bolt, use `mya workflow start --scope quick --two-decisions --intent "resultado desejado"`. Aprove o plano completo em Inception e, após revisão e resumo, o resultado verificado no sandbox. Alterações no plano ou no resultado exigem nova aprovação. Sem a opção, valem os gates habituais.
+
 A camada semântica mantém as instruções curtas e construtivas. A camada determinística em Go aplica os limites observáveis: estado de workflow, escopo das worktrees, comandos autorizados, Golden Rule e gates.
 
 ```mermaid
@@ -64,9 +66,9 @@ O workflow oferece dois modos complementares de paralelismo, sempre com atençã
 
 - **Entre workflows:** workflows independentes podem avançar em terminais diferentes, como desenvolvedores em paralelo no mesmo repositório. `OverlappingWorkflowTargets` identifica alvos sobrepostos entre workflows ativos e fornece avisos para coordenar o trabalho.
 - **Dentro de um workflow:** `BuildExecutionWaves` agrupa Bolts independentes em waves e serializa dependências ou alvos conflitantes. Cada worker recebe isolamento de escrita por workflow, Bolt, diretório e alvo.
-- **Integração serial:** `mya sandbox integrate` integra cada sandbox à base atual. `ErrIntegrationStaleBase` indica uma base desatualizada; `ErrIntegrationConflict` identifica conflitos que precisam de resolução antes de prosseguir.
+- **Integração serial** com `mya sandbox integrate --base main --target integration <sandbox>` usa `main` como base e reúne as mudanças em `sandbox/integration`. A aprovação de Operation usa o SHA revisado nesse sandbox. O guard bloqueia o fast-forward enquanto houver workflows ativos e indica como retomá-los. Após o encerramento de todos, o merge exige autorização explícita e conferência do SHA, das edições locais e da ancestralidade.
 
-O fluxo preserva trabalho paralelo e torna explícito quando uma integração precisa ser atualizada ou resolvida. Consulte [workflow e integração](docs/workflow.md) para estados, contratos e comandos.
+`ErrIntegrationStaleBase` indica uma base desatualizada. `ErrIntegrationConflict` identifica conflitos que precisam de resolução antes de prosseguir. Consulte [workflow e integração](docs/workflow.md) para estados, contratos e comandos.
 
 ## Adoção progressiva
 
