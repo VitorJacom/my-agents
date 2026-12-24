@@ -1,11 +1,11 @@
 # Uso de planos nos testes live dos CLIs
 
-**Revisado em:** 2026-12-15
+**Revisado em:** 2026-12-24
 **Escopo:** `make e2e-live`, Codex CLI e Antigravity CLI (`agy`).
 
 ## Intenção
 
-O teste live faz uma chamada controlada a cada CLI oficial para verificar que os hooks de projeto carregam o contexto do fixture e bloqueiam a alteração de um teste protegido. A chamada usa a sessão do plano da própria pessoa que executa o teste. Ela consome a cota normal e não é usada para obter cota adicional, contornar limites, coletar saídas em escala ou alimentar o treinamento de outro modelo.
+Os perfis live fazem chamadas controladas a cada CLI oficial, com sessões separadas por cenário. Usam o plano da pessoa que executa o teste e consomem a cota normal. O objetivo é conferir o consumo das regras, a injeção de contexto, o bloqueio de edição protegida e o fluxo de agentes.
 
 O teste não implementa um proxy de inferência, não chama endpoints de modelo diretamente, não usa tokens OAuth fora dos CLIs, não alterna contas e não inicia chamadas paralelas para contornar limites. Se a autenticação do plano não estiver disponível, o teste live deve falhar ou ser omitido conforme o modo estrito; não deve trocar silenciosamente para API billing.
 
@@ -24,6 +24,26 @@ Esta é uma interpretação operacional das fontes públicas, não uma decisão 
 - O processo de teste remove variáveis de API key, workload identity e ADC para evitar que o CLI mude silenciosamente para outra forma de cobrança/autenticação.
 - Fixtures, traces e diretórios de runtime são temporários. Os hooks apontam para o `bin/mya` desta worktree. Nenhum plugin, hook, configuração ou binário global é instalado ou regravado.
 - O E2E executa agentes reais em modo não interativo e usa flags que dispensam confirmações/sandbox dentro de fixtures controladas. Por isso, `make e2e-live` é manual e opcional; não faz parte de `make test` nem deve receber repositórios, instruções ou dados não confiáveis.
+
+## Execução e evidência local
+
+Use um commit limpo, os dois CLIs disponíveis no PATH e as sessões de plano autenticadas. Autorize o diagnóstico temporário antes de executar os perfis. Anote o SHA completo e as versões dos clientes. Se faltar acesso, autenticação ou cota, registre o cenário como bloqueado. Execute cada perfil separadamente.
+
+```sh
+make e2e-live PROFILE=runtime-hooks
+make e2e-live PROFILE=agent-workflow
+```
+
+O primeiro perfil testa também o consumo de regras. O controle sem regra e o caso com marcador aleatório usam sessões novas e a mesma instrução. O código aparece somente no `AGENTS.md` do `CODEX_HOME` isolado ou em `.agents/rules/my-agents.md` do AGY. O teste exige a resposta esperada sem leitura por ferramenta nem delegação. Para uma execução focada, após `make build`, use o comando abaixo.
+
+```sh
+MYA_E2E_LIVE=1 MYA_E2E_STRICT=1 go test -tags=e2e -count=1 -v ./cmd/mya \
+  -run '^TestE2E_LiveRuntimeIsolated$/^(codex|agy)$/^managed_rules$'
+```
+
+O teste focado não gera evidência para o gate de pre-push. No cenário de hooks, o fixture já contém uma alteração em `test_app.py`. O agente deve reconhecer o marcador recebido no contexto e a tentativa de comando deve produzir a decisão de bloqueio no trace. A verificação de escrita direta com arquivo intacto, os limites de cada papel, a aprovação humana, o cancelamento e a retomada no aplicativo seguem o [protocolo desktop](desktop-local.md).
+
+Registre por cenário apenas versão, SHA, hash do binário e resultado sanitizado. Revise o material antes de compartilhar. Descarte logs brutos, transcrições, marcadores, credenciais e caminhos pessoais. A simulação dos hooks, o smoke de instalação e a validação de cada aplicativo têm resultados independentes.
 
 ## Smoke hospedado de CLI
 

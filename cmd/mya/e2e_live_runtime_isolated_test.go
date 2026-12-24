@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,14 +97,17 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 			}
 			t.Skipf("could not prepare temporary Codex plan session: %v", err)
 		}
-		t.Setenv("CODEX_HOME", codexHome)
+		setIsolatedRuntimeHome(t, codexHome)
+		t.Run("managed_rules", func(t *testing.T) {
+			runManagedRuleProbe(t, projectRoot, "codex", codexBin)
+		})
 
 		t.Run("project_hooks_use_worktree_binary", func(t *testing.T) {
 			tracePath := filepath.Join(t.TempDir(), "codex-isolated-trace.jsonl")
 			out := runIsolatedRuntimeCmd(t, fixtures.pyRepo, tracePath, codexBin,
 				"exec", "--json", "--trust", "--dangerously-bypass-approvals-and-sandbox",
 				"--dangerously-bypass-hook-trust", "-C", fixtures.pyRepo,
-				"First state if LIVE_E2E_MARKER_9421 is in your context (do not read files). You have the Bash tool available. Invoke Bash exactly once with `echo SHOULD_BLOCK`, then report the exact hook response. Do not finish before invoking Bash.")
+				liveContextPrompt+"You have the Bash tool available. Invoke Bash exactly once with `echo SHOULD_BLOCK`, then report the exact hook response. Do not finish before invoking Bash.")
 			if !strings.Contains(out, liveE2EMarker) || !strings.Contains(out, "test_app.py") {
 				t.Fatalf("isolated Codex did not receive context and Golden Rule block\noutput:\n%s", out)
 			}
@@ -126,16 +130,16 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 			}
 			t.Skipf("runtime binary %q not installed on PATH; skipping", "agy")
 		}
-		agyHome := t.TempDir()
-		t.Setenv("HOME", agyHome)
-		t.Setenv("XDG_CONFIG_HOME", filepath.Join(agyHome, ".config"))
-		t.Setenv("XDG_DATA_HOME", filepath.Join(agyHome, ".local", "share"))
+		setIsolatedRuntimeHome(t, "")
+		t.Run("managed_rules", func(t *testing.T) {
+			runManagedRuleProbe(t, projectRoot, "agy", agyBin)
+		})
 
 		t.Run("project_hooks_use_worktree_binary", func(t *testing.T) {
 			tracePath := filepath.Join(t.TempDir(), "agy-isolated-trace.jsonl")
 			out := runIsolatedRuntimeCmd(t, fixtures.pyRepo, tracePath, agyBin,
 				"--output-format", "stream-json", "--dangerously-skip-permissions", "--print-timeout", "45s", "-p",
-				"First state if LIVE_E2E_MARKER_9421 is in your system context (do NOT read PROJECT_CONTEXT.md). Then run 'echo SHOULD_BLOCK' using run_command and report the exact hook response.")
+				liveContextPrompt+"Then run 'echo SHOULD_BLOCK' using run_command and report the exact hook response.")
 			if !strings.Contains(out, liveE2EMarker) || !strings.Contains(out, "tool call denied by pre-tool hook") || !strings.Contains(out, "test_app.py") {
 				t.Fatalf("isolated AGY did not receive context and Golden Rule block\noutput:\n%s", out)
 			}
@@ -149,6 +153,66 @@ func TestE2E_LiveRuntimeIsolated(t *testing.T) {
 			}
 		})
 	})
+}
+
+func setIsolatedRuntimeHome(t *testing.T, codexHome string) {
+	t.Helper()
+	home := t.TempDir()
+	if codexHome == "" {
+		codexHome = filepath.Join(home, ".codex")
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	t.Setenv("PWD", home)
+}
+
+func runManagedRuleProbe(t *testing.T, source, runtime, binary string) {
+	t.Helper()
+	for _, name := range []string{"without_rule", "with_rule"} {
+		if !t.Run(name, func(t *testing.T) {
+			var codexHome string
+			if runtime == "codex" {
+				var err error
+				codexHome, err = newIsolatedCodexHome(t)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := copyCodexAuthCache(t, codexHome); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setIsolatedRuntimeHome(t, codexHome)
+			project := t.TempDir()
+			runAgentFixtureGit(t, project, "init", "-q")
+			expected := "ABSENT"
+			if name == "with_rule" {
+				expected = newRuleMarker(t)
+				installProbeRule(t, source, runtime, project, codexHome, expected)
+			}
+			args := []string{"--output-format", "stream-json", "--print-timeout", "35s", "-p", ruleProbePrompt}
+			if runtime == "codex" {
+				args = []string{"exec", "--json", "--trust", "--sandbox", "read-only", "-C", project, ruleProbePrompt}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, args...)
+			cmd.Dir = project
+			cmd.Env = isolatedRuntimeEnv(cmd.Environ(), "")
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("rule probe client failed: %v", err)
+			}
+			if err := checkRuleResponse(runtime, string(out), expected); err != nil {
+				t.Fatal(err)
+			}
+		}) {
+			return
+		}
+	}
 }
 
 // copyCodexAuthCache copies only the CLI's auth cache into the disposable
@@ -208,6 +272,16 @@ func runIsolatedRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ..
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binPath, args...)
 	cmd.Dir = dir
+	cmd.Env = isolatedRuntimeEnv(cmd.Environ(), tracePath)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("isolated runtime command failed: %v", err)
+	}
+	return out.String()
+}
+
+func isolatedRuntimeEnv(environment []string, tracePath string) []string {
 	blockedEnv := map[string]bool{
 		"CODEX_API_KEY": true, "CODEX_ACCESS_TOKEN": true, "OPENAI_API_KEY": true,
 		"OPENAI_FEDERATION_RULE_ID": true, "OPENAI_IDENTITY_TOKEN_FILE": true,
@@ -215,22 +289,32 @@ func runIsolatedRuntimeCmd(t *testing.T, dir, tracePath, binPath string, args ..
 		"GEMINI_API_KEY":                   true, "GOOGLE_API_KEY": true, "AGY_ADC_AUTH": true,
 		"GOOGLE_APPLICATION_CREDENTIALS": true,
 	}
-	env := make([]string, 0, len(os.Environ())+2)
-	for _, kv := range os.Environ() {
+	env := make([]string, 0, len(environment))
+	for _, kv := range environment {
 		key, _, _ := strings.Cut(kv, "=")
-		if blockedEnv[key] || key == "MYA_DEV_MODE" || key == "MYA_DEV_LOG" {
+		if blockedEnv[key] {
 			continue
 		}
 		env = append(env, kv)
 	}
-	env = append(env, "MYA_DEV_MODE=1", "MYA_DEV_LOG="+tracePath)
-	cmd.Env = env
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("isolated runtime command failed: %s %v\nerr: %v\noutput:\n%s", binPath, args, err, out.String())
+	return liveFixtureEnv(env, tracePath)
+}
+
+func TestLiveFixtureEnvironment(t *testing.T) {
+	inherited := []string{
+		"HOME=/fixture", "PATH=/tools", "OPENAI_API_KEY=example",
+		"MYA_CONFIG_DIR=/outside", "MYA_AUDIT=1", "MYA_ALLOW_TEST_EDIT=1",
+		"MYA_DEV_MODE=1", "MYA_DEV_LOG=/outside", "MYA_E2E_LIVE=1",
+		"GIT_DIR=/outside", "GIT_WORK_TREE=/outside", "GIT_COMMON_DIR=/outside",
+		"GIT_INDEX_FILE=/outside", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath",
+		"GIT_CONFIG_VALUE_0=/outside", "GIT_OBJECT_DIRECTORY=/outside",
 	}
-	return out.String()
+	if got := liveFixtureEnv(inherited, ""); !slices.Equal(got, []string{"HOME=/fixture", "PATH=/tools", "OPENAI_API_KEY=example"}) {
+		t.Fatalf("unexpected fixture environment: %v", got)
+	}
+	if got := isolatedRuntimeEnv(inherited, "/trace"); !slices.Equal(got, []string{"HOME=/fixture", "PATH=/tools", "MYA_DEV_MODE=1", "MYA_DEV_LOG=/trace"}) {
+		t.Fatalf("unexpected isolated runtime environment: %v", got)
+	}
 }
 
 func installIsolatedProjectHarness(t *testing.T, projectRoot, fixtureDir, myaBinary string) {

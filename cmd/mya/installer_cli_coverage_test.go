@@ -1,12 +1,46 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestInstallerCLIRejectsUnsafeGlobalInstall(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", t.TempDir())
+	destination := filepath.Join(home, ".local", "bin", "mya")
+	if err := os.MkdirAll(destination, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--binary", destination}, "executable regular file"},
+		{[]string{"--binary", filepath.Join(home, "missing")}, "missing"},
+		{[]string{"--binary", ""}, "requires an executable path"},
+		{[]string{"--runtime", "codex"}, "unsafe canonical binary destination"},
+		{nil, "unsafe canonical binary destination"},
+	} {
+		out, stderr := dispatchCoverageCLI(t, 1, append([]string{"install", "--json"}, tc.args...)...)
+		var result struct{ Error string }
+		if err := json.Unmarshal([]byte(out), &result); err != nil || !strings.Contains(result.Error, tc.want) || !strings.Contains(stderr, result.Error) {
+			t.Errorf("%v: %s %s", tc.args, out, stderr)
+		}
+	}
+	if info, err := os.Stat(destination); err != nil || !info.IsDir() {
+		t.Fatalf("destination changed: %v %v", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".codex")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected runtime installation: %v", err)
+	}
+}
 
 func TestInstallerCLIIncompleteAssets(t *testing.T) {
 	for _, tc := range []struct {

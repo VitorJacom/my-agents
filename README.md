@@ -112,6 +112,7 @@ Os mecanismos abaixo tornam a qualidade e a compatibilidade inspecionáveis no p
 | Gate local de push | [`.githooks/pre-push`](.githooks/pre-push) | Verificação opcional de evidências E2E locais |
 | Verificação reproduzível | [`Makefile`](Makefile), `mya verify` | Comandos documentados de teste, demo e cenários determinísticos |
 | E2E live | [`docs/testing/live-cli-plan-usage.md`](docs/testing/live-cli-plan-usage.md) | Perfis locais autenticados, escopo e política de evidência |
+| Desktop | [`docs/testing/desktop-local.md`](docs/testing/desktop-local.md) | Sessões descartáveis no Codex desktop e no Antigravity |
 
 ## Verificar localmente
 
@@ -212,6 +213,7 @@ Consulte os locais, a retenção e os comandos de limpeza no [guia de guardrails
 - `mya` aplica invariantes estruturais e operacionais; não substitui testes de domínio, critérios de aceitação nem revisão especializada do comportamento do produto.
 - A extração automática de cobertura é específica para Go. Outras stacks podem executar a verificação real com `--test-cmd '<comando>'`; nesse caso, o resultado de cobertura é `null`.
 - `make e2e-live` é local e opcional. Ele usa CLIs autenticados na máquina para executar perfis live; não faz parte de `make test` nem representa comportamento de agente em CI.
+- `make e2e-live PROFILE=runtime-hooks` verifica regras, contexto e bloqueios nos CLIs. `make e2e-live PROFILE=agent-workflow` verifica delegação e o gate humano de Inception. Para conferir o uso pelo aplicativo, siga o [protocolo desktop](docs/testing/desktop-local.md) e registre o resultado de cada cliente separadamente.
 - Hooks do Codex cobrem chamadas `Bash` e ferramentas de escrita `apply_patch`, `Edit`, `Write`, `NotebookEdit` e `MultiEdit`. Os hooks AGY também declaram ferramentas de escrita suportadas pelo runtime.
 
 ## Documentação aprofundada e comunidade
