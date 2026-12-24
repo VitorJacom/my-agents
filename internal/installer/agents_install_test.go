@@ -65,6 +65,7 @@ func TestInstall_CopiesAgents_AGYAndCodex(t *testing.T) {
 		{
 			runtime: "codex",
 			wantUpdated: []string{
+				"AGENTS.md",
 				"agents/coder/agent.md",
 				"agents/planner/agent.md",
 				"hooks.json",

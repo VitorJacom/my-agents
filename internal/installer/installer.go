@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,6 +33,9 @@ func SetDefaultSourceFS(fsys fs.FS) {
 
 // DefaultTargetDir returns the canonical global installation directory for a runtime.
 func DefaultTargetDir(runtimeName string) (string, error) {
+	if strings.EqualFold(strings.TrimSpace(runtimeName), "codex") && strings.TrimSpace(os.Getenv("CODEX_HOME")) != "" {
+		return codexHome(""), nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("installer: resolve user home directory: %w", err)
@@ -39,7 +44,7 @@ func DefaultTargetDir(runtimeName string) (string, error) {
 	case "agy":
 		return filepath.Join(home, ".gemini", "config", "plugins", "my-agents"), nil
 	case "codex":
-		return filepath.Join(home, ".codex"), nil
+		return codexHome(home), nil
 	default:
 		return "", fmt.Errorf("%w: unsupported runtime %q (expected one of: %s)", ErrInvalidInstallOptions, runtimeName, strings.Join(adapter.SupportedRuntimes(), ", "))
 	}
@@ -97,9 +102,14 @@ func Install(opts InstallOptions) (InstallReport, error) {
 	}
 
 	targetDir := filepath.Clean(opts.TargetDir)
-	binaryPath := strings.TrimSpace(opts.BinaryPath)
+	if runtime == "agy" {
+		if err := validateRuntimeBinaryDestination(filepath.Join(targetDir, "bin", "mya")); err != nil {
+			return InstallReport{}, err
+		}
+	}
+	binaryPath := opts.BinaryPath
 	if binaryPath != "" {
-		resolvedBinaryPath, err := filepath.Abs(binaryPath)
+		resolvedBinaryPath, err := validateBinary(binaryPath)
 		if err != nil {
 			return InstallReport{}, fmt.Errorf("installer: resolve binary path: %w", err)
 		}
@@ -112,6 +122,11 @@ func Install(opts InstallOptions) (InstallReport, error) {
 		UpdatedFiles: []string{},
 	}
 
+	if err := installRules(srcFS, targetDir, true, &report); err != nil {
+		return InstallReport{}, err
+	}
+	report.UpdatedFiles = report.UpdatedFiles[:0]
+
 	switch runtime {
 	case "agy":
 		if err := installAGY(srcFS, targetDir, binaryPath, opts.DryRun, &report); err != nil {
@@ -123,6 +138,10 @@ func Install(opts InstallOptions) (InstallReport, error) {
 		}
 	}
 
+	if err := installRules(srcFS, targetDir, opts.DryRun, &report); err != nil {
+		return InstallReport{}, err
+	}
+	sort.Strings(report.UpdatedFiles)
 	return report, nil
 }
 
@@ -154,6 +173,20 @@ func installAGY(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *
 	}
 
 	for k, v := range srcHooks {
+		source, sourceOK := v.(map[string]any)
+		existing, existingOK := merged[k].(map[string]any)
+		if sourceOK && existingOK {
+			for name, value := range existing {
+				entries, entriesOK := value.([]any)
+				fresh, freshOK := source[name].([]any)
+				if entriesOK && freshOK {
+					kept, _ := filterUnmanagedEntries(name, entries, "agy", fresh)
+					source[name] = append(kept, fresh...)
+				} else if _, managed := source[name]; !managed || (name == "enabled" && value == false && hasAGYHandlers(existing)) {
+					source[name] = value
+				}
+			}
+		}
 		merged[k] = v
 	}
 
@@ -173,8 +206,22 @@ func installAGY(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *
 		return err
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, agentFiles...)
-	sort.Strings(report.UpdatedFiles)
 	return nil
+}
+
+func hasAGYHandlers(group map[string]any) bool {
+	for _, value := range group {
+		entries, _ := value.([]any)
+		for _, entry := range entries {
+			fields, _ := entry.(map[string]any)
+			command, _ := fields["command"].(string)
+			handlers, _ := fields["hooks"].([]any)
+			if command != "" || len(handlers) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
@@ -236,7 +283,8 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 			continue
 		}
 
-		kept, preservedLabels := filterUnmanagedCodexEntries(eventName, existingEntries)
+		fresh, _ := srcHooks[eventName].([]any)
+		kept, preservedLabels := filterUnmanagedEntries(eventName, existingEntries, "codex", fresh)
 		for _, label := range preservedLabels {
 			preservedSet[label] = struct{}{}
 		}
@@ -286,13 +334,28 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 		return err
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, codexAgentFiles...)
-	sort.Strings(report.UpdatedFiles)
 	return nil
 }
 
-// filterUnmanagedCodexEntries strips mya-managed Codex hook handlers from an event slice
+// filterUnmanagedEntries strips mya-managed hook handlers from an event slice
 // while preserving all third-party matcher groups and handlers.
-func filterUnmanagedCodexEntries(eventName string, entries []any) ([]any, []string) {
+func filterUnmanagedEntries(eventName string, entries []any, runtime string, fresh []any) ([]any, []string) {
+	// Explicit binaries can have arbitrary names. Match their exact source commands.
+	commands := make(map[string]bool)
+	for _, entry := range fresh {
+		group, _ := entry.(map[string]any)
+		handlers, _ := group["hooks"].([]any)
+		for _, handler := range append([]any{group}, handlers...) {
+			fields, _ := handler.(map[string]any)
+			if cmd, ok := fields["command"].(string); ok {
+				commands[cmd] = true
+			}
+		}
+	}
+	managed := func(handler map[string]any) bool {
+		cmd, _ := handler["command"].(string)
+		return commands[cmd] || isManagedHandler(handler, runtime)
+	}
 	kept := make([]any, 0, len(entries))
 	var preserved []string
 
@@ -315,7 +378,7 @@ func filterUnmanagedCodexEntries(eventName string, entries []any) ([]any, []stri
 			var unmanagedHandlers []any
 			for _, h := range handlers {
 				hMap, ok := h.(map[string]any)
-				if ok && isManagedCodexHandler(hMap) {
+				if ok && managed(hMap) {
 					continue
 				}
 				unmanagedHandlers = append(unmanagedHandlers, h)
@@ -333,7 +396,7 @@ func filterUnmanagedCodexEntries(eventName string, entries []any) ([]any, []stri
 			continue
 		}
 
-		if !isManagedCodexHandler(entryMap) {
+		if !managed(entryMap) {
 			kept = append(kept, entryMap)
 			preserved = append(preserved, codexPreservedLabel(eventName, entryMap))
 		}
@@ -349,12 +412,55 @@ func codexPreservedLabel(eventName string, entry map[string]any) string {
 	return eventName
 }
 
-func isManagedCodexHandler(handler map[string]any) bool {
+var managedCommand = regexp.MustCompile(`^(?:mya|aidd|[^ ]*/(?:mya|aidd)) (?:guard|context) (?:--golden-rule )?--runtime (agy|codex)(?: |$)`)
+
+func isManagedBinaryPath(path string) bool {
+	name := filepath.Base(path)
+	if name != "mya" && name != "aidd" {
+		return false
+	}
+	switch filepath.Dir(path) {
+	case "bin", "$root/bin", "$HOME/.local/bin", "~/.local/bin":
+		return true
+	}
+	canonical, err := CanonicalBinaryPath()
+	return err == nil && path == canonical
+}
+
+func isManagedHandler(handler map[string]any, runtime string) bool {
 	cmd, ok := handler["command"].(string)
 	if !ok {
 		return false
 	}
-	return (strings.Contains(cmd, "mya ") || strings.Contains(cmd, "aidd ")) && strings.Contains(cmd, "--runtime codex")
+	if match := managedCommand.FindStringSubmatch(cmd); match != nil {
+		binary, _, _ := strings.Cut(cmd, " ")
+		return match[1] == runtime && (binary == "mya" || binary == "aidd" || isManagedBinaryPath(binary))
+	}
+	if strings.HasPrefix(cmd, "sh -c 'root=$(git rev-parse --show-toplevel ") {
+		_, invocation, ok := strings.Cut(cmd, "; then exec mya ")
+		if !ok {
+			return false
+		}
+		match := managedCommand.FindStringSubmatch("mya " + invocation)
+		return match != nil && match[1] == runtime
+	}
+	if guard, ok := strings.CutPrefix(cmd, "sh -c 'if [ -x "); ok && strings.HasSuffix(cmd, "; fi'") {
+		binary, invocation, found := strings.Cut(guard, " ]; then exec ")
+		if !found || !strings.HasPrefix(invocation, binary+" ") {
+			return false
+		}
+		path := strings.Trim(binary, "\"'")
+		if !isManagedBinaryPath(path) {
+			return false
+		}
+		name := filepath.Base(path)
+		args := strings.TrimSuffix(strings.TrimPrefix(invocation, binary+" "), "; fi'")
+		if match := managedCommand.FindStringSubmatch(name + " " + args); match != nil {
+			return match[1] == runtime
+		}
+		return runtime == "agy" && (args == "guard" || args == "context")
+	}
+	return false
 }
 
 // replaceBinaryPath recursively pins the local project-binary branches to binaryPath.
@@ -364,9 +470,12 @@ func replaceBinaryPath(node any, binaryPath string) {
 		for k, val := range v {
 			if k == "command" {
 				if cmd, ok := val.(string); ok {
-					cmd = strings.ReplaceAll(cmd, "./bin/mya", binaryPath)
-					cmd = strings.ReplaceAll(cmd, "$root/bin/mya", binaryPath)
-					v[k] = cmd
+					replacement := "'" + strings.ReplaceAll(binaryPath, "'", "'\\''") + "'"
+					if strings.HasPrefix(cmd, "sh -c '") {
+						escaped := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "$", "\\$", "`", "\\`", "'", "'\\''").Replace(binaryPath)
+						replacement = "\"" + escaped + "\""
+					}
+					v[k] = strings.NewReplacer(`"$root/bin/mya"`, replacement, `"./bin/mya"`, replacement, "./bin/mya", replacement, "$root/bin/mya", replacement).Replace(cmd)
 					continue
 				}
 			}
@@ -380,11 +489,6 @@ func replaceBinaryPath(node any, binaryPath string) {
 }
 
 func copyCanonicalAssets(srcFS fs.FS, targetDir string, dryRun bool, report *InstallReport) error {
-	rulesDst := filepath.Join(targetDir, "rules", "AGENTS.md")
-	if err := copyOptionalFileFromFS(srcFS, "rules/AGENTS.md", rulesDst, "rules/AGENTS.md", dryRun, report); err != nil {
-		return err
-	}
-
 	entries, err := fs.ReadDir(srcFS, "skills")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -485,6 +589,16 @@ func readJSONObjectFromFS(srcFS fs.FS, name string) (map[string]any, error) {
 }
 
 func readOptionalJSONObject(path string) (map[string]any, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("installer: unsafe hooks destination %q", path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -544,8 +658,18 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	dryRun := fs.Bool("dry-run", false, "Preview installation without writing files")
 	asJSON := fs.Bool("json", false, "Emit structured JSON report")
 
+	fail := func(err error) int { return installFailure(err, *asJSON, stdout, stderr) }
 	if err := fs.Parse(args); err != nil {
-		return 1
+		return fail(err)
+	}
+	var explicitBinary bool
+	fs.Visit(func(f *flag.Flag) { explicitBinary = explicitBinary || f.Name == "binary" })
+	if explicitBinary {
+		resolved, err := validateBinary(*binaryFlag)
+		if err != nil {
+			return fail(err)
+		}
+		*binaryFlag = resolved
 	}
 
 	sourceDir := strings.TrimSpace(*sourceFlag)
@@ -558,27 +682,45 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	if defaultGlobalInstall {
 		resolvedTarget, err := DefaultTargetDir(runtimeValue)
 		if err != nil {
-			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
-			return 1
+			return fail(err)
 		}
 		targetDir = resolvedTarget
 	}
 
-	report, err := Install(InstallOptions{
+	opts := InstallOptions{
 		Runtime:    runtimeValue,
 		SourceDir:  sourceDir,
 		TargetDir:  targetDir,
 		BinaryPath: *binaryFlag,
 		DryRun:     *dryRun,
-	})
+	}
+	if defaultGlobalInstall {
+		canonicalPath, err := CanonicalBinaryPath()
+		if err != nil {
+			return fail(err)
+		}
+		if err := validateCanonicalDestination(canonicalPath); err != nil {
+			return fail(err)
+		}
+		if !opts.DryRun {
+			preview := opts
+			preview.DryRun = true
+			if _, err := Install(preview); err != nil {
+				return fail(err)
+			}
+		}
+	}
+	report, err := Install(opts)
 	if err != nil {
-		fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
-		return 1
+		if defaultGlobalInstall {
+			return fail(err)
+		}
+		return installFailure(err, false, stdout, stderr)
 	}
 
 	if canonicalPath, err := CanonicalBinaryPath(); err == nil {
 		report.CanonicalBinary = canonicalPath
-		srcBin := strings.TrimSpace(*binaryFlag)
+		srcBin := *binaryFlag
 		if srcBin == "" {
 			if exe, exeErr := os.Executable(); exeErr == nil {
 				srcBin = exe
@@ -586,7 +728,7 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		}
 		if defaultGlobalInstall {
 			if installed, instErr := InstallCanonicalBinary(srcBin, canonicalPath, *dryRun); instErr != nil {
-				fmt.Fprintf(stderr, "WARN [install]: canonical binary update skipped: %v\n", instErr)
+				return fail(instErr)
 			} else if installed {
 				report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
 			}
@@ -595,7 +737,7 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 				if *dryRun || canonicalStatErr == nil {
 					runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
 					if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, *dryRun); linkErr != nil {
-						fmt.Fprintf(stderr, "WARN [install]: runtime binary symlink skipped: %v\n", linkErr)
+						return fail(linkErr)
 					} else if linked {
 						report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
 					}
@@ -608,23 +750,25 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 				extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
 			}
 			dups := FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
-			report.DuplicateBinaries = dups
-			if *cleanDuplicates && len(dups) > 0 {
-				if *dryRun {
-					report.RemovedDuplicates = CleanDuplicateBinaries(dups, true)
-				} else {
-					report.RemovedDuplicates, report.FailedDuplicateRemovals = CleanDuplicateBinariesWithErrors(dups, false)
-				}
+			if explicitBinary {
+				dups = slices.DeleteFunc(dups, func(path string) bool { return path == *binaryFlag })
 			}
+			report.DuplicateBinaries = dups
 		}
+	} else if defaultGlobalInstall || *cleanDuplicates {
+		return fail(err)
 	}
 
 	if defaultGlobalInstall && !*dryRun {
 		if cfgPath, cfgErr := InstallConfigPath(); cfgErr != nil {
-			fmt.Fprintf(stderr, "WARN [install]: unable to resolve install config path: %v\n", cfgErr)
+			return fail(cfgErr)
 		} else if saveErr := SaveInstallConfig(cfgPath, []string{report.Runtime}); saveErr != nil {
-			fmt.Fprintf(stderr, "WARN [install]: failed to save install config: %v\n", saveErr)
+			return fail(saveErr)
 		}
+	}
+
+	if *cleanDuplicates {
+		report.RemovedDuplicates, report.FailedDuplicateRemovals = CleanDuplicateBinariesWithErrors(report.DuplicateBinaries, *dryRun)
 	}
 
 	if *asJSON {
@@ -663,7 +807,16 @@ type multiInstallReport struct {
 	FailedDuplicateRemovals []DuplicateRemovalFailure `json:"failed_duplicate_removals,omitempty"`
 }
 
+func installFailure(err error, asJSON bool, stdout, stderr io.Writer) int {
+	if asJSON {
+		_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})
+	}
+	fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
+	return 1
+}
+
 func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON bool, stdout, stderr io.Writer) int {
+	fail := func(err error) int { return installFailure(err, asJSON, stdout, stderr) }
 	var runtimes []string
 	if cfgPath, err := InstallConfigPath(); err == nil {
 		if cfg, ok := LoadInstallConfig(cfgPath); ok {
@@ -676,39 +829,84 @@ func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON boo
 		}
 	}
 
-	var (
-		canonicalPath    string
-		canonicalUpdated bool
-		dups             []string
-		removedDups      []string
-		failedRemovals   []DuplicateRemovalFailure
-	)
+	var removedDups []string
+	var failedRemovals []DuplicateRemovalFailure
 	canonicalPath, canonicalErr := CanonicalBinaryPath()
-	if canonicalErr == nil {
-		srcBin := strings.TrimSpace(binaryFlag)
-		if srcBin == "" {
-			if exe, exeErr := os.Executable(); exeErr == nil {
-				srcBin = exe
+	if canonicalErr != nil {
+		return fail(canonicalErr)
+	}
+	if err := validateCanonicalDestination(canonicalPath); err != nil {
+		return fail(err)
+	}
+	plans := make([]InstallOptions, 0, len(runtimes))
+	for _, rt := range runtimes {
+		target, err := DefaultTargetDir(rt)
+		if err != nil {
+			return fail(err)
+		}
+		opts := InstallOptions{Runtime: rt, TargetDir: target, BinaryPath: binaryFlag, DryRun: dryRun}
+		if !dryRun {
+			preview := opts
+			preview.DryRun = true
+			if _, err := Install(preview); err != nil {
+				return fail(err)
 			}
 		}
-		if installed, instErr := InstallCanonicalBinary(srcBin, canonicalPath, dryRun); instErr != nil {
-			fmt.Fprintf(stderr, "WARN [install]: canonical binary update skipped: %v\n", instErr)
-		} else {
-			canonicalUpdated = installed
+		plans = append(plans, opts)
+	}
+	srcBin := binaryFlag
+	if srcBin == "" {
+		var err error
+		srcBin, err = os.Executable()
+		if err != nil {
+			return fail(err)
 		}
+	}
+	canonicalUpdated, err := InstallCanonicalBinary(srcBin, canonicalPath, dryRun)
+	if err != nil {
+		return fail(err)
+	}
 
-		var extraDirs []string
-		if home, hErr := os.UserHomeDir(); hErr == nil {
-			extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
+	reports := make([]InstallReport, 0, len(plans))
+	for _, opts := range plans {
+		report, err := Install(opts)
+		if err != nil {
+			return fail(err)
 		}
-		dups = FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
-		if cleanDuplicates && len(dups) > 0 {
-			if dryRun {
-				removedDups = CleanDuplicateBinaries(dups, true)
-			} else {
-				removedDups, failedRemovals = CleanDuplicateBinariesWithErrors(dups, false)
+		report.CanonicalBinary = canonicalPath
+		if canonicalUpdated && len(plans) == 1 {
+			report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
+		}
+		if report.Runtime == "agy" {
+			_, canonicalStatErr := os.Stat(canonicalPath)
+			if dryRun || canonicalStatErr == nil {
+				runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
+				if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, dryRun); linkErr != nil {
+					return fail(linkErr)
+				} else if linked {
+					report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
+				}
 			}
 		}
+		reports = append(reports, report)
+	}
+	var extraDirs []string
+	if home, hErr := os.UserHomeDir(); hErr == nil {
+		extraDirs = append(extraDirs, filepath.Join(home, "go", "bin"))
+	}
+	dups := FindDuplicateBinaries(canonicalPath, os.Getenv("PATH"), extraDirs)
+	if binaryFlag != "" {
+		dups = slices.DeleteFunc(dups, func(path string) bool { return path == binaryFlag })
+	}
+	if cleanDuplicates && dryRun {
+		removedDups = CleanDuplicateBinaries(dups, true)
+	} else if cleanDuplicates {
+		removedDups, failedRemovals = CleanDuplicateBinariesWithErrors(dups, false)
+	}
+	for i := range reports {
+		reports[i].DuplicateBinaries = dups
+		reports[i].RemovedDuplicates = removedDups
+		reports[i].FailedDuplicateRemovals = failedRemovals
 	}
 
 	mode := ""
@@ -748,46 +946,6 @@ func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON boo
 			fmt.Fprintf(stdout, "PASS [install]: removed duplicate binaries: %s\n", strings.Join(removedDups, ", "))
 		}
 		return 0
-	}
-
-	reports := make([]InstallReport, 0, len(runtimes))
-	for _, rt := range runtimes {
-		resolvedTarget, err := DefaultTargetDir(rt)
-		if err != nil {
-			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
-			return 1
-		}
-		report, err := Install(InstallOptions{
-			Runtime:    rt,
-			TargetDir:  resolvedTarget,
-			BinaryPath: binaryFlag,
-			DryRun:     dryRun,
-		})
-		if err != nil {
-			fmt.Fprintf(stderr, "FAIL [install]: %v\n", err)
-			return 1
-		}
-		if canonicalErr == nil {
-			report.CanonicalBinary = canonicalPath
-			if canonicalUpdated && len(runtimes) == 1 {
-				report.UpdatedFiles = append(report.UpdatedFiles, canonicalPath)
-			}
-			if report.Runtime == "agy" {
-				_, canonicalStatErr := os.Stat(canonicalPath)
-				if dryRun || canonicalStatErr == nil {
-					runtimeBin := filepath.Join(report.TargetDir, "bin", "mya")
-					if linked, linkErr := EnsureRuntimeBinarySymlink(runtimeBin, canonicalPath, dryRun); linkErr != nil {
-						fmt.Fprintf(stderr, "WARN [install]: runtime binary symlink skipped: %v\n", linkErr)
-					} else if linked {
-						report.UpdatedFiles = append(report.UpdatedFiles, runtimeBin)
-					}
-				}
-			}
-			report.DuplicateBinaries = dups
-			report.RemovedDuplicates = removedDups
-			report.FailedDuplicateRemovals = failedRemovals
-		}
-		reports = append(reports, report)
 	}
 
 	if asJSON {

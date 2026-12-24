@@ -70,6 +70,15 @@ const sampleCodexHooks = `{
 }
 `
 
+func fixtureBinary(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mya")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func createFixtureSource(t *testing.T) string {
 	t.Helper()
 	src := t.TempDir()
@@ -107,12 +116,13 @@ func readFileString(t *testing.T, path string) string {
 func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 	src := createFixtureSource(t)
 	dst := filepath.Join(t.TempDir(), "agy-plugin")
+	binary := fixtureBinary(t)
 
 	report1, err := Install(InstallOptions{
 		Runtime:    "AGY",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/usr/local/bin/mya",
+		BinaryPath: binary,
 	})
 	if err != nil {
 		t.Fatalf("Install(agy) failed: %v", err)
@@ -139,7 +149,7 @@ func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 	if strings.Contains(hooks1, "./bin/mya") {
 		t.Errorf("expected ./bin/mya to be replaced with custom binary path, got:\n%s", hooks1)
 	}
-	if !strings.Contains(hooks1, "/usr/local/bin/mya guard") {
+	if !strings.Contains(hooks1, binary) {
 		t.Errorf("expected custom binary path in guard command, got:\n%s", hooks1)
 	}
 	if got := readFileString(t, filepath.Join(dst, "plugin.json")); !strings.Contains(got, `"my-agents"`) {
@@ -157,7 +167,7 @@ func TestInstall_AGY_FromScratch_AndIdempotent(t *testing.T) {
 		Runtime:    "agy",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/usr/local/bin/mya",
+		BinaryPath: binary,
 	})
 	if err != nil {
 		t.Fatalf("second Install(agy) failed: %v", err)
@@ -215,12 +225,13 @@ func TestInstall_AGY_PreservesUnmanagedHooks(t *testing.T) {
 func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 	src := createFixtureSource(t)
 	dst := filepath.Join(t.TempDir(), ".codex")
+	binary := fixtureBinary(t)
 
 	report1, err := Install(InstallOptions{
 		Runtime:    "Codex",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/opt/mya/bin/mya",
+		BinaryPath: binary,
 	})
 	if err != nil {
 		t.Fatalf("Install(codex) failed: %v", err)
@@ -230,6 +241,7 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 		t.Errorf("Runtime = %q, want %q", report1.Runtime, "codex")
 	}
 	wantUpdated := []string{
+		"AGENTS.md",
 		"hooks.json",
 		"rules/AGENTS.md",
 		"skills/alpha/SKILL.md",
@@ -246,7 +258,7 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 	if strings.Contains(hooks1, "./bin/mya") {
 		t.Errorf("expected ./bin/mya to be replaced, got:\n%s", hooks1)
 	}
-	if !strings.Contains(hooks1, "/opt/mya/bin/mya guard --runtime codex") {
+	if !strings.Contains(hooks1, binary) {
 		t.Errorf("expected custom binary in codex hooks, got:\n%s", hooks1)
 	}
 
@@ -255,7 +267,7 @@ func TestInstall_Codex_FromScratch_AndIdempotent(t *testing.T) {
 		Runtime:    "codex",
 		SourceDir:  src,
 		TargetDir:  dst,
-		BinaryPath: "/opt/mya/bin/mya",
+		BinaryPath: binary,
 	})
 	if err != nil {
 		t.Fatalf("second Install(codex) failed: %v", err)
@@ -598,7 +610,7 @@ func TestRunCLI(t *testing.T) {
 	t.Run("happy_json", func(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "codex-out")
 		var stdout, stderr bytes.Buffer
-		rc := RunCLI(ctx, []string{"--runtime", "codex", "--source", src, "--target", dst, "--binary", "/bin/mya", "--json"}, strings.NewReader(""), &stdout, &stderr)
+		rc := RunCLI(ctx, []string{"--runtime", "codex", "--source", src, "--target", dst, "--binary", fixtureBinary(t), "--json"}, strings.NewReader(""), &stdout, &stderr)
 		if rc != 0 {
 			t.Fatalf("expected exit 0, got %d; stderr: %s", rc, stderr.String())
 		}
