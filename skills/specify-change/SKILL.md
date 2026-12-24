@@ -9,6 +9,8 @@ Use antes de construir uma feature, integração, refatoração não trivial ou 
 
 ## Processo
 
+Ao delegar a `researcher`, `software-architect` ou `planner`, forneça os arquivos, trechos de histórico, decisões e evidências relevantes no contrato. Use uma sessão de leitura com política de aprovação que impeça elevação e conectores sem efeitos externos. No Codex, confira essas condições na sessão pai. Se o isolamento estiver indisponível, registre a limitação e use uma sessão separada de leitura. Forneça pelo contexto os trechos que o agente não conseguir consultar.
+
 1. Leia `PROJECT_CONTEXT.md`, examine os módulos e contratos relevantes, estado Git e workflows existentes. Use `researcher` para mapear fatos locais ou consultar documentação quando houver incerteza externa. Use `software-architect` para decisões estruturais e `planner` para decomposição; mantenha as perguntas e a síntese no contexto do orquestrador.
 2. Descreva o resultado em linguagem do usuário. Pergunte sobre situação, comportamento esperado, limites, casos de erro e trade-offs que o repositório não resolve. Para alternativas, compare pelo uso real e restrições, em vez de presumir uma opção.
 3. Registre defaults e premissas aceitas. Se a decisão mudar segurança, compatibilidade, dados ou custo de reversão, mantenha a pergunta aberta até o usuário decidir.

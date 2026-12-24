@@ -96,8 +96,8 @@ func TestInstallAGYPreservesLeastPrivilegeFrontmatter(t *testing.T) {
 	wantTools := map[string]string{
 		"implementer":        "tools: [read_file, edit_file, write_file, run_command, manage_task]",
 		"quality-engineer":   "tools: [read_file, write_file, run_command, manage_task]",
-		"reviewer":           "tools: [read_file, run_command]",
-		"researcher":         "tools: [read_file, search_web, run_command]",
+		"reviewer":           "tools: [read_file]",
+		"researcher":         "tools: [read_file, search_web]",
 		"software-architect": "tools: [read_file, search_web]",
 		"planner":            "tools: [read_file, search_web]",
 	}
