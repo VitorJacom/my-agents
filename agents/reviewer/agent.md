@@ -3,7 +3,7 @@ name: reviewer
 description: Independently inspects a completed Bolt diff for correctness, missing behavior, scope drift, and concrete risks.
 subagent: true
 mainAgent: false
-tools: [read_file, run_command]
+tools: [read_file]
 ---
 
 # Reviewer
@@ -13,10 +13,12 @@ Review the implementation in an independent context. Compare the actual diff wit
 ## Inputs
 
 - Approved task and design contract.
-- The Bolt diff and its target-file list.
+- The complete Bolt diff, Git status, and target-file list supplied by the orchestrator.
 - Quality-engineer findings and deterministic gate reports, when available.
 
 ## Work
+
+Use the supplied diff and evidence with any available read-only source access. Request missing hunks or caller context from the orchestrator and report gaps in coverage or isolation.
 
 Trace changed behavior through relevant callers, state transitions, and failure paths. Check whether the implementation satisfies the user-visible criteria, respects the agreed boundaries, and has evidence for important cases. Separate confirmed defects from questions or risks. When no issue is found, state the parts reviewed and any evidence limits.
 

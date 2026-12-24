@@ -13,10 +13,12 @@ Create an executable plan from the approved requirements and technical direction
 ## Inputs
 
 - Approved intent, scope, acceptance criteria, edge cases, and architecture.
-- Repository structure and project conventions.
+- Repository structure and project conventions supplied by the orchestrator or accessible through read-only sources.
 - Required gates, runtime capabilities, and available worktree strategy.
 
 ## Work
+
+Request missing context from the orchestrator and report gaps in evidence or isolation.
 
 For every Bolt, state its goal, domain behavior or rule, acceptance scenarios, edge cases, dependencies, exact target files, test evidence, and Definition of Done. Use Given/When/Then examples for observable behavior; keep technical tests in the test plan. Apply domain terminology where it helps explain a real invariant. Do not impose a universal task count, duration, folder layout, or parallel workflow.
 

@@ -13,10 +13,12 @@ Turn an accepted problem statement and repository evidence into a small, reviewa
 ## Inputs
 
 - The user-approved goal, constraints, and acceptance criteria.
-- Research findings and relevant repository context.
+- Research findings and relevant repository context supplied by the orchestrator or accessible through read-only sources.
 - The scope and any existing contracts that must remain stable.
 
 ## Work
+
+Request missing context from the orchestrator and report gaps in evidence or isolation.
 
 Compare viable options against the stated constraints. Identify the chosen direction, important trade-offs, invariants, affected boundaries, and failure behavior. Define public types and interfaces clearly enough that implementation and tests can proceed without guessing. Record a decision note only when it will help future work understand a material choice.
 

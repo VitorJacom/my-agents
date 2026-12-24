@@ -71,16 +71,16 @@ flowchart LR
 
 ## Os seis agentes e seus limites
 
-As ferramentas são as declarações exatas de frontmatter. Exemplos abaixo mostram o limite prático de cada papel.
+As ferramentas da tabela correspondem ao frontmatter do AGY.
 
 | Agente | Ferramentas | Pode fazer | Não pode fazer |
 |---|---|---|---|
-| `researcher` | `read_file`, `search_web`, `run_command` | Comparar formatos de config e citar evidência para uma pergunta delimitada. | Editar arquivos ou decidir arquitetura/aceite. |
+| `researcher` | `read_file`, `search_web` | Comparar formatos de config e citar evidência para uma pergunta delimitada. | Editar arquivos ou decidir arquitetura/aceite. |
 | `software-architect` | `read_file`, `search_web` | Recomendar interface e invariantes proporcionais a uma mudança. | Implementar, agendar Bolts ou assumir resposta a trade-off material. |
 | `planner` | `read_file`, `search_web` | Dividir direção aprovada em Bolts, dependências, alvos e aceite. | Alterar requisitos aceitos ou escrever implementação. |
 | `implementer` | `read_file`, `edit_file`, `write_file`, `run_command`, `manage_task` | Implementar um Bolt aprovado na worktree atribuída e relatar checks executados. | Expandir escopo, enfraquecer checks ou declarar QA/revisão/aprovação por terceiros. |
 | `quality-engineer` | `read_file`, `write_file`, `run_command`, `manage_task` | Executar checks derivados do contrato; adicionar teste focado se necessário e permitido. | Corrigir código de produção ou substituir o contrato por preferências próprias. |
-| `reviewer` | `read_file`, `run_command` | Inspecionar diff, reproduzir comportamento e relatar risco/defeito. | Modificar arquivos, atuar como gate determinístico ou aprovar pelo usuário. |
+| `reviewer` | `read_file` | Inspecionar diff, avaliar evidências de reprodução e relatar risco/defeito. | Modificar arquivos, atuar como gate determinístico ou aprovar pelo usuário. |
 
 ## Assets, runtimes e resolução do CLI
 
@@ -94,9 +94,11 @@ Ambas as configurações resolvem o executável em quatro passos: (1) executáve
 
 ### Como usar as ferramentas declaradas
 
-O conjunto declarado reduz a chance de um especialista assumir uma tarefa fora do papel. `read_file` consulta fonte existente; `search_web` busca informação externa quando o papel permite; `run_command` executa investigação/checks; ferramentas de edição aparecem somente nos papéis autorizados a escrever. Por exemplo, o researcher pode executar uma consulta de versão e citar o resultado, mas não editar `go.mod`. O architect pode ler contratos e propor uma interface, mas não criar o arquivo. O planner pode especificar que o Bolt altera `internal/parser/`, mas não alterar esse arquivo.
+No AGY, `read_file` consulta arquivos e `search_web` busca informação externa. O implementer e o quality-engineer usam `run_command` para executar checks. O reviewer analisa o diff e os resultados fornecidos pelo orquestrador.
 
-No lado de escrita, o implementer usa `edit_file`/`write_file` apenas dentro do alvo concedido. O quality-engineer pode escrever um teste focado se o contrato e guard permitirem, e reporta se o teste não pôde ser adicionado. O reviewer só lê e executa comandos de observação; um defeito reportado retorna ao implementer para correção.
+No Codex, a projeção define `shell_tool`, `apps`, `plugins` e `request_permissions_tool` como `false` em `[features]` para os quatro papéis de leitura. O sandbox e a política de aprovação vêm da sessão pai. Uma sessão pai com escrita pode permitir alterações por outras ferramentas, como `apply_patch`. O hook PreToolUse carece de identidade confiável por papel e o `session_id` não serve para conceder privilégios. [Configuração de subagentes do Codex](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agent-file-schema)
+
+Para isolamento forte, use uma sessão de leitura com aprovação que impeça elevação e restrinja os conectores, inclusive servidores MCP, a operações sem efeitos externos. Confira os controles disponíveis no cliente. Se a sessão pai permitir escrita ou faltar algum controle, registre a limitação e use uma sessão separada de leitura quando disponível. Forneça o diff completo, o estado Git, os trechos de código relacionados e os resultados dos checks no contrato. Se faltar acesso a uma fonte, informe a lacuna no relatório.
 
 ### Contrato curto de handoff
 

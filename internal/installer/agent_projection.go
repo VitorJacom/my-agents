@@ -59,6 +59,15 @@ func copyCodexAgentFiles(srcFS fs.FS, targetDir string, dryRun bool) ([]string, 
 		content := "name = " + strconv.Quote(id) + "\n" +
 			"description = " + strconv.Quote(description) + "\n" +
 			"developer_instructions = " + strconv.Quote(strings.TrimSpace(body)) + "\n"
+		// Codex inherits sandbox and approval settings from the parent session.
+		switch id {
+		case "planner", "researcher", "reviewer", "software-architect":
+			content += "\n[features]\n" +
+				"shell_tool = false\n" +
+				"apps = false\n" +
+				"plugins = false\n" +
+				"request_permissions_tool = false\n"
+		}
 		destination := filepath.Join(targetDir, "agents", id+".toml")
 		if !dryRun {
 			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {

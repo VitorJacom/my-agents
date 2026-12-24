@@ -9,6 +9,8 @@ Use depois da implementação e dos checks, ou quando o usuário pedir revisão 
 
 ## Revisão
 
+Antes de delegar, entregue ao reviewer o estado Git, o diff completo, a lista de alvos, os relatórios dos checks e o contexto dos arquivos relacionados. Use uma sessão de leitura com política de aprovação que impeça elevação e conectores sem efeitos externos. No Codex, confira essas condições na sessão pai. Se o isolamento estiver indisponível, registre a limitação e use uma sessão separada de leitura. Se faltar evidência, solicite o trecho ao orquestrador e indique a lacuna no parecer.
+
 1. Leia a intenção aprovada, critérios de aceite, casos de borda, arquitetura e plano de teste. Inspecione o estado Git e o diff completo da unidade revisada.
 2. Confira comportamento, erros, segurança, compatibilidade, limites do Bolt, arquivos tocados e aderência aos critérios. Procure casos ausentes e regressões concretas; não faça comentário de estilo sem risco prático.
 3. Confira os resultados reais de testes e gates. Separe observação de código, claim de agente e evidência verificada pelo harness. Um parecer do reviewer nunca substitui um gate determinístico nem a decisão humana.
