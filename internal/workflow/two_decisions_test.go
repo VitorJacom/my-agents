@@ -14,7 +14,7 @@ import (
 
 func TestTwoDecisionsStartRestrictions(t *testing.T) {
 	for _, request := range []StartRequest{
-		{Scope: ScopeFeature},
+		{Scope: ScopeFeature, RunIdeation: true},
 		{Scope: ScopeDeep},
 		{Scope: ScopeQuick, RunIdeation: true},
 	} {
