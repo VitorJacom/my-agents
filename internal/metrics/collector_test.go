@@ -391,10 +391,13 @@ func TestRunCLI_ErrorCases(t *testing.T) {
 	}
 }
 
-func TestRunCLI_NilWritersAndDefaultBrainDir(t *testing.T) {
+func TestRunCLI_NilWritersAndExplicitBrainDir(t *testing.T) {
 	t.Setenv("MYA_BRAIN_DIR", "")
-	rc := RunCLI([]string{"--agents", `{"Planner":"nonexistent-cid"}`}, nil, nil)
-	if rc != 0 {
-		t.Fatalf("expected exit 0 with nil writers and default brain dir, got %d", rc)
+	args := []string{"--agents", `{"Planner":"nonexistent-cid"}`}
+	if rc := RunCLI(args, nil, nil); rc != 1 {
+		t.Fatalf("expected exit 1 without an explicit brain dir, got %d", rc)
+	}
+	if rc := RunCLI(append(args, "--brain-dir", t.TempDir()), nil, nil); rc != 0 {
+		t.Fatalf("expected exit 0 with nil writers and explicit brain dir, got %d", rc)
 	}
 }

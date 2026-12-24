@@ -228,6 +228,9 @@ func CollectMetrics(entries []AgentEntry, brainDir string, issueNum string) Metr
 	var totals AgentMetrics
 
 	for _, entry := range entries {
+		if strings.TrimSpace(brainDir) == "" || !validConversationID(entry.ConversationID) {
+			continue
+		}
 		transcriptPath := filepath.Join(brainDir, entry.ConversationID, ".system_generated", "logs", "transcript.jsonl")
 		m, err := ParseTranscript(transcriptPath)
 		if err != nil || m == nil {
@@ -342,18 +345,15 @@ func RenderMarkdown(report MetricsReport) string {
 	return strings.Join(lines, "\n")
 }
 
+func validConversationID(id string) bool {
+	return strings.TrimSpace(id) != "" && filepath.IsLocal(id) && filepath.Base(id) == id
+}
+
 func resolveBrainDir(flagVal string) string {
 	if strings.TrimSpace(flagVal) != "" {
 		return flagVal
 	}
-	if envVal := strings.TrimSpace(os.Getenv("MYA_BRAIN_DIR")); envVal != "" {
-		return envVal
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".gemini", "antigravity-cli", "brain")
-	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	return strings.TrimSpace(os.Getenv("MYA_BRAIN_DIR"))
 }
 
 // RunCLI parses CLI flags, collects telemetry metrics, and renders the report.
@@ -380,7 +380,7 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&taskID, "task", "", "Optional task identifier (canonical)")
 	fs.StringVar(&issueNum, "issue", "", "Optional issue number (legacy alias for --task)")
 	fs.BoolVar(&markdown, "markdown", false, "Render report as GitHub-Flavored Markdown")
-	fs.StringVar(&brainDir, "brain-dir", "", "Override Antigravity CLI brain directory")
+	fs.StringVar(&brainDir, "brain-dir", "", "Antigravity CLI brain directory (required unless MYA_BRAIN_DIR is set)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -406,6 +406,16 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	}
 
 	resolvedBrainDir := resolveBrainDir(brainDir)
+	if resolvedBrainDir == "" {
+		fmt.Fprintln(stderr, "Erro: informe --brain-dir ou defina MYA_BRAIN_DIR")
+		return 1
+	}
+	for _, entry := range entries {
+		if !validConversationID(entry.ConversationID) {
+			fmt.Fprintln(stderr, "Erro: cada ID de conversa em --agents deve ser um nome de diretório local")
+			return 1
+		}
+	}
 	report := CollectMetrics(entries, resolvedBrainDir, resolvedTaskID)
 
 	if markdown {

@@ -261,6 +261,22 @@ func (m *Manager) Wait(ctx context.Context, name string, opts WaitOptions) error
 	return nil
 }
 
+// AcquireFile waits for an exclusive OS lock on path. The caller must invoke
+// the returned release function once. The lock file stays in place for reuse.
+func AcquireFile(ctx context.Context, path string, timeout time.Duration) (func(), error) {
+	f, acquired, err := (&Manager{}).acquireVerified(ctx, path, true, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if !acquired {
+		return nil, ErrLockTimeout
+	}
+	return func() {
+		unlockFile(f)
+		_ = f.Close()
+	}, nil
+}
+
 // acquireVerified opens path, acquires an exclusive OS lock, and verifies that the
 // locked file descriptor still refers to the same directory entry (inode) at path.
 // If another process unlinked the file concurrently (e.g., via Clean), it closes

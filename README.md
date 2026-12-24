@@ -151,7 +151,7 @@ A workflow de release também valida os checksums gerados antes da publicação.
   "protected_tests": ["**/*.test.ts", "**/*.spec.ts", "tests/**/test_*.py", "internal/**/*_test.go"],
   "allowed_commands": [],
   "auto_detect_commands": true,
-  "audit_log": true,
+  "audit_log": false,
   "disable_golden_rule": false
 }
 ```
@@ -162,8 +162,18 @@ A workflow de release também valida os checksums gerados antes da publicação.
 | `protected_tests` | Padrões de arquivos protegidos pela Golden Rule. O bypass intencional usa `MYA_ALLOW_TEST_EDIT=1`. |
 | `allowed_commands` | Executáveis autorizados nas verificações de comando do projeto. Gerencie entradas com `mya allow-cmd`. |
 | `auto_detect_commands` | Detecta comandos de toolchains a partir de manifests conhecidos; padrão `true`. |
-| `audit_log` | Habilita ou desabilita o log local de decisões quando definido. |
+| `audit_log` | Controla a auditoria local e global para este projeto. Se omitido, vale a preferência global, desligada por padrão. |
 | `disable_golden_rule` | Desativa a Golden Rule para o projeto quando `true`. |
+
+## Privacidade em AGY e Codex
+
+O workflow mantém o estado, as decisões e as evidências necessárias para retomar a execução. O guard aplica as mesmas regras com os diagnósticos opcionais desligados. Auditoria, trace e métricas exigem escolhas independentes para limitar a exposição de comandos, caminhos e dados de conversas.
+
+Use `mya audit status --repo .` para consultar a configuração efetiva. Ative a auditoria com `mya audit on` e desative com `mya audit off`. A opção `audit_log` do projeto prevalece sobre a global e `MYA_AUDIT=1` ou `0` tem prioridade sobre ambas. Para trace, use `--dev-mode` ou `MYA_DEV_MODE=1`. Para métricas de agentes, informe `--agents` e `--brain-dir` ou defina `MYA_BRAIN_DIR`. O comando `mya verify --metrics` usa uma transcrição sintética.
+
+As métricas opcionais ajudam quem desenvolve o mya a reproduzir erros, identificar bloqueios indevidos e entender onde o fluxo gera retrabalho. Elas ficam desligadas por padrão. Quando você as ativa, os dados permanecem no seu computador. Você decide se quer compartilhar um relatório e pode revisar o conteúdo antes de enviá-lo.
+
+Consulte os locais, a retenção e os comandos de limpeza no [guia de guardrails e auditoria](docs/guardrails-and-audit.md).
 
 ## CLI: comandos visíveis e operacionais
 
