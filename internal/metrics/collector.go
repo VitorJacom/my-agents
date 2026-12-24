@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -381,12 +382,63 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&issueNum, "issue", "", "Optional issue number (legacy alias for --task)")
 	fs.BoolVar(&markdown, "markdown", false, "Render report as GitHub-Flavored Markdown")
 	fs.StringVar(&brainDir, "brain-dir", "", "Antigravity CLI brain directory (required unless MYA_BRAIN_DIR is set)")
+	workflowID := fs.String("workflow", "", "Workflow ID for a local efficiency report")
+	repo := fs.String("repo", ".", "Repository root for --workflow")
+	jsonOutput := fs.Bool("json", false, "Render the workflow report as JSON")
+	auditPath := fs.String("audit", "", "Project audit JSONL file (requires --labels)")
+	labelsPath := fs.String("labels", "", "Project labels JSONL file (requires --audit)")
+	tokenMap := fs.String("token-map", "", "JSON mapping workflow context IDs to runtime and transcript path")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 1
+	}
+
+	var agentMode, workflowMode, emptyFlag bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "agents", "task", "issue", "brain-dir", "markdown":
+			agentMode = true
+		default:
+			workflowMode = true
+			emptyFlag = emptyFlag || strings.TrimSpace(f.Value.String()) == ""
+		}
+	})
+	if fs.NArg() != 0 || (workflowMode && agentMode) || emptyFlag {
+		fmt.Fprintln(stderr, "Use --workflow ID ou --agents JSON com as opções correspondentes")
+		return 1
+	}
+	if workflowMode {
+		if *workflowID == "" || (*auditPath == "") != (*labelsPath == "") {
+			fmt.Fprintln(stderr, "Informe --workflow ID e use --audit e --labels juntos")
+			return 1
+		}
+		report, err := WorkflowReport(*repo, *workflowID, *auditPath, *labelsPath)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		tokens, err := WorkflowTokens(*repo, *tokenMap, report.Contexts)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		result := workflowMetrics{Report: report, Tokens: tokens}
+		if tokens == nil {
+			result.Gaps = append(result.Gaps, "No token usage available for the linked contexts")
+		}
+		if *jsonOutput {
+			err = json.NewEncoder(stdout).Encode(result)
+		} else {
+			_, err = fmt.Fprint(stdout, result.render())
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
 	}
 
 	if strings.TrimSpace(agentsRaw) == "" {
@@ -424,4 +476,62 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, RenderTerminal(report))
 	}
 	return 0
+}
+
+type workflowMetrics struct {
+	Report
+	Tokens *TokenTotals `json:"tokens"`
+}
+
+func metricValue[T any](value *T) string {
+	if value == nil {
+		return "indisponível"
+	}
+	return fmt.Sprint(*value)
+}
+
+func metricKeys[T any](values map[string]T) []string {
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func workflowText(value string) string {
+	quoted := strconv.Quote(value)
+	return quoted[1 : len(quoted)-1]
+}
+
+func (r workflowMetrics) render() string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "Workflow %s (%s)\n", workflowText(r.WorkflowID), workflowText(r.Status))
+	fmt.Fprintf(&out, "Duração em segundos %s\n", metricValue(r.TotalSeconds))
+	fmt.Fprintf(&out, "Espera por aprovação em segundos %s\n", metricValue(r.ApprovalWaitSeconds))
+	if r.PhaseSeconds == nil {
+		fmt.Fprintln(&out, "Tempos por fase indisponíveis")
+	}
+	for _, phase := range metricKeys(r.PhaseSeconds) {
+		fmt.Fprintf(&out, "Fase %s em segundos %v\n", workflowText(phase), r.PhaseSeconds[phase])
+	}
+	fmt.Fprintf(&out, "Decisões humanas %s\n", metricValue(r.Interventions))
+	if r.Bolts == nil {
+		fmt.Fprintln(&out, "Devoluções e achados por Bolt indisponíveis")
+	}
+	for _, id := range metricKeys(r.Bolts) {
+		bolt := r.Bolts[id]
+		fmt.Fprintf(&out, "Bolt %s | devoluções %d | achados %d\n", workflowText(id), bolt.Rework, bolt.Findings)
+	}
+	fmt.Fprintf(&out, "Rótulos %s | falsos positivos %s\n", metricValue(r.Labeled), metricValue(r.FalsePositives))
+	if r.Tokens == nil {
+		fmt.Fprintln(&out, "Tokens indisponíveis")
+	} else {
+		fmt.Fprintf(&out, "Tokens de entrada %d | saída %d | cache %s | total %d\n",
+			r.Tokens.Input, r.Tokens.Output, metricValue(r.Tokens.Cache), r.Tokens.Total)
+	}
+	for _, gap := range r.Gaps {
+		fmt.Fprintf(&out, "Lacuna — %s\n", workflowText(gap))
+	}
+	return out.String()
 }
