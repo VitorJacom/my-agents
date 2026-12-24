@@ -2624,8 +2624,12 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 					return false
 				}
 				for _, state := range active {
-					if state.TwoDecisions && len(state.Bolts) == 1 && filepath.Base(state.Bolts[0].SandboxPath) == target {
-						return false
+					if state.TwoDecisions {
+						for _, b := range state.Bolts {
+							if filepath.Base(b.SandboxPath) == target {
+								return false
+							}
+						}
 					}
 				}
 			case "--base":

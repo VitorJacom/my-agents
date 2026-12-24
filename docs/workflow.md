@@ -26,7 +26,9 @@ flowchart TD
 
 Sem `--two-decisions`, qualquer escopo pode solicitar Ideation. Gates humanos cobrem direção da Ideation (se usada), especificação, plano de Bolts, resultado revisado de cada Bolt e resultado da operação. A revisão retorna ao stage correspondente; rejeição é terminal. `workflow approve` aceita `--yes`, `--revise`, `--reject`, prompt interativo ou objeto JSON. Na aprovação ergonômica de `quick`, aprovar Inception também aprova o plano; a entrada JSON não usa esse atalho.
 
-Para optar por duas decisões, inicie `mya workflow start --scope quick --two-decisions --intent "resultado desejado"`. O modo persiste na retomada, exige um único Bolt e exclui Ideation. Sem a flag, inclusive em estados antigos, seguem os gates habituais.
+Para optar por duas decisões, inicie `mya workflow start --scope quick --two-decisions --intent "resultado desejado"` (ou `--scope feature` para múltiplos Bolts sem Ideation). O modo persiste na retomada e exclui Ideation. Sem a flag, inclusive em estados antigos, seguem os gates habituais.
+
+Também é possível definir padrões globais por runtime em `~/.config/mya/config.json` (respeitando `XDG_CONFIG_HOME`) com `runtime_defaults.<runtime>.two_decisions` (por exemplo, `codex: { "two_decisions": true }`). A seleção usa `--runtime`, depois `MYA_RUNTIME` e, por fim, heurística de ambiente do Codex (`CODEX_THREAD_ID`, `CODEX_CI`, `CODEX_SANDBOX`); flags explícitas `--two-decisions=true|false` sempre prevalecem, e `deep` ou `--ideation` ignoram o padrão global silenciosamente.
 
 1. Em Inception, aprove a especificação e o plano completo do Bolt em uma decisão explícita, inclusive por JSON. A aprovação libera a preparação do sandbox.
 2. Antes de QA, registre a implementação no sandbox do Bolt com `git add -- <alvos>` e `git commit -m "mensagem" -- <alvos>`. Liste explicitamente os arquivos alterados entre os alvos aprovados em ambos os comandos.

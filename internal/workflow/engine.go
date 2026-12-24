@@ -54,8 +54,8 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 	if req.Intent == "" || !validScope(req.Scope) {
 		return WorkflowState{}, Directive{}, fmt.Errorf("%w: intent and scope (quick|feature|deep) are required", ErrInvalidRequest)
 	}
-	if req.TwoDecisions && (req.Scope != ScopeQuick || req.RunIdeation) {
-		return WorkflowState{}, Directive{}, fmt.Errorf("%w: two decisions require quick scope without ideation", ErrInvalidRequest)
+	if req.TwoDecisions && ((req.Scope != ScopeQuick && req.Scope != ScopeFeature) || req.RunIdeation) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: two decisions require quick or feature scope without ideation", ErrInvalidRequest)
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -407,8 +407,15 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 		// the resulting sandbox snapshot, then reject any later drift at gates.
 		state.Bolts[state.BoltIndex].ImplementationFingerprint = verifiedSnapshot
 		if state.TwoDecisions {
-			// A retry must produce fresh QA and gate evidence even for an identical snapshot.
-			state.Evidence = nil
+			// A retry must produce fresh QA and gate evidence for this Bolt even for an identical snapshot.
+			boltID := state.Bolts[state.BoltIndex].ID
+			kept := make([]Evidence, 0, len(state.Evidence))
+			for _, item := range state.Evidence {
+				if item.BoltID != boltID {
+					kept = append(kept, item)
+				}
+			}
+			state.Evidence = kept
 		}
 		for _, evidence := range result.Evidence {
 			if err := addEvidence(&state, evidence, now.UTC()); err != nil {
@@ -437,10 +444,20 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 		}
 		state.Findings = nil
 		if state.TwoDecisions {
-			if err := e.verifyQuickResult(state); err != nil {
+			if err := e.verifyTwoDecisionsBoltResult(state, state.BoltIndex); err != nil {
 				return Directive{}, err
 			}
-			state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+			if state.BoltIndex+1 < len(state.Bolts) {
+				state.BoltIndex++
+				state.Phase = PhaseConstruction
+				if strings.TrimSpace(state.Bolts[state.BoltIndex].SandboxPath) != "" {
+					state.Stage = StageImplement
+				} else {
+					state.Stage = StagePrepareSandbox
+				}
+			} else {
+				state.Phase, state.Stage = PhaseOperation, StageOperationSummary
+			}
 			break
 		}
 		if err := e.requestApproval(&state, GateBoltResult, StageReview, "Approve the reviewed Bolt result", now.UTC()); err != nil {
@@ -756,8 +773,12 @@ func ActiveWaveBoltIndices(state WorkflowState) []int {
 func ApprovedBoltSandboxes(state WorkflowState) map[string]bool {
 	approved := make(map[string]bool)
 	limit := state.BoltIndex
-	if state.TwoDecisions && state.Status == StatusComplete && hasCurrentApproval(state, GateOperation) {
-		limit = len(state.Bolts)
+	if state.TwoDecisions {
+		if state.Status == StatusComplete && hasCurrentApproval(state, GateOperation) {
+			limit = len(state.Bolts)
+		} else {
+			limit = 0
+		}
 	}
 	if limit > len(state.Bolts) {
 		limit = len(state.Bolts)

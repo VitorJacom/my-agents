@@ -27,42 +27,51 @@ func hasApprovedPlan(state WorkflowState) bool {
 }
 
 func validateTwoDecisions(state WorkflowState) error {
-	if state.Scope != ScopeQuick || state.RunIdeation || state.BoltIndex != 0 || len(state.Bolts) > 1 {
-		return fmt.Errorf("%w: two decisions require quick scope without ideation and a single Bolt", ErrCorruptState)
+	if (state.Scope != ScopeQuick && state.Scope != ScopeFeature) || state.RunIdeation {
+		return fmt.Errorf("%w: two decisions require quick or feature scope without ideation", ErrCorruptState)
+	}
+	if state.Scope == ScopeQuick && len(state.Bolts) > 1 {
+		return fmt.Errorf("%w: two decisions quick scope allows at most one Bolt", ErrCorruptState)
 	}
 	if state.Phase == PhaseConstruction || state.Phase == PhaseOperation {
-		if len(state.Bolts) != 1 || validateRequiredArtifacts(state.Artifacts) != nil {
-			return fmt.Errorf("%w: incomplete quick plan", ErrCorruptState)
+		if len(state.Bolts) < 1 || validateRequiredArtifacts(state.Artifacts) != nil {
+			return fmt.Errorf("%w: incomplete two-decisions plan", ErrCorruptState)
 		}
 		if state.Stage != StageApproveBolt && !hasApprovedPlan(state) {
-			return fmt.Errorf("%w: missing quick plan approval", ErrCorruptState)
+			return fmt.Errorf("%w: missing two-decisions plan approval", ErrCorruptState)
 		}
 	}
 	if pending := state.PendingApproval; pending != nil {
 		if pending.Stage != state.Stage ||
-			(pending.Gate != GateInception || state.Stage != StageSpecify || len(state.Bolts) != 1) &&
+			(pending.Gate != GateInception || state.Stage != StageSpecify || len(state.Bolts) < 1) &&
 				(pending.Gate != GateBoltPlan || state.Stage != StageApproveBolt) &&
 				(pending.Gate != GateOperation || state.Stage != StageOperationSummary) {
-			return fmt.Errorf("%w: unexpected quick approval", ErrCorruptState)
+			return fmt.Errorf("%w: unexpected two-decisions approval", ErrCorruptState)
 		}
 	}
 	if state.Status == StatusComplete && !hasCurrentApproval(state, GateOperation) {
-		return fmt.Errorf("%w: missing quick result approval", ErrCorruptState)
+		return fmt.Errorf("%w: missing two-decisions result approval", ErrCorruptState)
 	}
 	return nil
 }
 
 func quickResultFingerprint(state WorkflowState) (string, error) {
-	result, err := gateFingerprint(state, GateBoltResult)
-	if err != nil {
-		return "", err
+	results := make([]string, 0, len(state.Bolts))
+	for i := range state.Bolts {
+		s := state
+		s.BoltIndex = i
+		result, err := gateFingerprint(s, GateBoltResult)
+		if err != nil {
+			return "", err
+		}
+		results = append(results, result)
 	}
 	for _, artifact := range state.Artifacts {
 		if artifact.Key == "operation_summary" {
 			return fingerprint(struct {
-				Result  string   `json:"result"`
+				Results []string `json:"results"`
 				Summary Artifact `json:"summary"`
-			}{result, artifact})
+			}{results, artifact})
 		}
 	}
 	return "", ErrMissingArtifacts
@@ -84,12 +93,12 @@ func (e *Engine) verifyQuickCleanSandbox(bolt *Bolt) error {
 
 // Only the deterministic gate can establish a passing result for this
 // snapshot. Recompute the diff and HEAD before accepting the final decision.
-func (e *Engine) verifyQuickResult(state WorkflowState) error {
-	bolt := currentBolt(state)
-	if bolt == nil || !hasApprovedPlan(state) {
+func (e *Engine) verifyTwoDecisionsBoltResult(state WorkflowState, boltIndex int) error {
+	if boltIndex < 0 || boltIndex >= len(state.Bolts) || !hasApprovedPlan(state) {
 		return ErrApprovalMismatch
 	}
-	actual, err := e.implementationFingerprint(state)
+	bolt := &state.Bolts[boltIndex]
+	actual, err := e.implementationFingerprintForBolt(state, boltIndex)
 	if err != nil {
 		return err
 	}
@@ -127,4 +136,16 @@ func (e *Engine) verifyQuickResult(state WorkflowState) error {
 		return nil
 	}
 	return fmt.Errorf("%w: quick result requires a verified passing contract-integration gate", ErrMissingEvidence)
+}
+
+func (e *Engine) verifyQuickResult(state WorkflowState) error {
+	if len(state.Bolts) < 1 || !hasApprovedPlan(state) {
+		return ErrApprovalMismatch
+	}
+	for i := range state.Bolts {
+		if err := e.verifyTwoDecisionsBoltResult(state, i); err != nil {
+			return err
+		}
+	}
+	return nil
 }

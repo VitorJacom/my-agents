@@ -59,7 +59,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	intent := fs.String("intent", "", "Original task intent")
 	scope := fs.String("scope", string(ScopeFeature), "Workflow scope: quick, feature, or deep")
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
-	twoDecisions := fs.Bool("two-decisions", false, "Use one plan and one final approval for a quick workflow without ideation")
+	twoDecisions := fs.Bool("two-decisions", false, "Use one plan and one final approval for quick/feature workflows without ideation")
+	runtimeFlag := fs.String("runtime", "", "Target runtime for global defaults (e.g. codex, agy)")
 	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
@@ -85,6 +86,12 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return 1
 	}
 	positionals := fs.Args()
+	twoDecisionsSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "two-decisions" {
+			twoDecisionsSet = true
+		}
+	})
 	if *twoDecisions && action != "start" {
 		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
 	}
@@ -101,11 +108,18 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			recordWorkflowAudit(*repoDir, action, "", "", false, "start does not accept a workflow id", started)
 			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
 		}
+		resolvedTwoDecisions := *twoDecisions
+		if !twoDecisionsSet {
+			parsedScope := Scope(*scope)
+			if (parsedScope == ScopeQuick || parsedScope == ScopeFeature) && !*runIdeation {
+				resolvedTwoDecisions = loadRuntimeTwoDecisionsDefault(detectRuntime(*runtimeFlag))
+			}
+		}
 		state, directive, err := engine.Start(StartRequest{
 			Intent:       *intent,
 			Scope:        Scope(*scope),
 			RunIdeation:  *runIdeation,
-			TwoDecisions: *twoDecisions,
+			TwoDecisions: resolvedTwoDecisions,
 			OwnerSession: *owner,
 		}, time.Now().UTC())
 		if err != nil {
