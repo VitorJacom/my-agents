@@ -1,5 +1,7 @@
 # Project Context
 
+> Stable repo map (<= 4 KB). Only update for stack, top-level dirs, or invariants; put feature, error, and test details in [docs/architecture-notes.md](docs/architecture-notes.md).
+
 ## Stack & invariants
 - `mya` is Go >= 1.22 and stdlib-only; no external Go runtime dependencies. Workflow state is local in ignored `.mya/workflows/`.
 - `make test` runs `go test -race ./...` and enforces >=85% aggregate statement coverage for `internal/` through the integration gate. Gates fail closed (nonzero on every failure).
