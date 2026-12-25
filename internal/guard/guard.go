@@ -89,10 +89,10 @@ var (
 	worktreeFlagPattern       = regexp.MustCompile(`(?:^|\s)(?:-C|cd)\s+["']?([^\s"'&;|]*\.worktrees/[^\s"'&;|]+)`)
 	segmentSplitPattern       = regexp.MustCompile(`(?:\r?\n|&&|\|\||[;|])`)
 	dropTablePattern          = regexp.MustCompile(`(?i)\bDROP\s+TABLE\b`)
-	truncateTablePattern       = regexp.MustCompile(`(?i)\bTRUNCATE\s+TABLE\b`)
-	truncateIdentifierPattern  = regexp.MustCompile(`(?i)\bTRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*`)
-	truncateStandalonePattern  = regexp.MustCompile(`(?i)^\s*TRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*\s*(?:;|\b(?:CASCADE|RESTART|CONTINUE|RESTRICT)\b|$)`)
-	databaseCommandPattern     = regexp.MustCompile(`(?i)\b(?:psql|mysql|sqlite3|mariadb|sqlcmd|prisma|supabase)\b`)
+	truncateTablePattern      = regexp.MustCompile(`(?i)\bTRUNCATE\s+TABLE\b`)
+	truncateIdentifierPattern = regexp.MustCompile(`(?i)\bTRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*`)
+	truncateStandalonePattern = regexp.MustCompile(`(?i)^\s*TRUNCATE\s+[A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)*\s*(?:;|\b(?:CASCADE|RESTART|CONTINUE|RESTRICT)\b|$)`)
+	databaseCommandPattern    = regexp.MustCompile(`(?i)\b(?:psql|mysql|sqlite3|mariadb|sqlcmd|prisma|supabase)\b`)
 	quotedStatementPattern    = regexp.MustCompile(`(?s)(?:"([^"\r\n]*)"|'([^'\r\n]*)')`)
 	deleteFromPattern         = regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
 	wherePattern              = regexp.MustCompile(`(?i)\bWHERE\b`)
@@ -470,7 +470,7 @@ func isBenignSQLMentionCommand(command string) bool {
 	if strings.Contains(command, "$(") || strings.Contains(command, "`") {
 		return false
 	}
-	if segments, err := tokenizeWorkflowCommand(command); err == nil && pipelineFeedsWorkflow(segments) {
+	if segments, err := tokenizeWorkflowCommand(command); err == nil && pipelineFeedsWorkflowWithRoot(segments, "") {
 		return true
 	}
 	pipeParts := strings.Split(command, "|")

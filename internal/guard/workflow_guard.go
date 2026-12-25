@@ -229,10 +229,6 @@ func isWorkflowShellTool(toolName string) bool {
 	}
 }
 
-func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState) Result {
-	return authorizeWorkflowCommandWithSession(engine, command, workDir, repoRoot, active, "")
-}
-
 func authorizeWorkflowCommandWithSession(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState, sessionID string) Result {
 	chain, hasSemicolon, err := tokenizeWorkflowChainInternal(command, true, true)
 	if err != nil || len(chain) == 0 {
@@ -288,10 +284,6 @@ func authorizeWorkflowCommandWithSession(engine *workflow.Engine, command, workD
 		}
 	}
 	return Result{Allowed: true, Rule: "workflow-command"}
-}
-
-func authorizeWorkflowChainItem(engine *workflow.Engine, segments [][]string, virtualCWD, repoRoot string, active []workflow.WorkflowState, singleChainItem bool) Result {
-	return authorizeWorkflowChainItemWithSession(engine, segments, virtualCWD, repoRoot, active, singleChainItem, "")
 }
 
 func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][]string, virtualCWD, repoRoot string, active []workflow.WorkflowState, singleChainItem bool, sessionID string) Result {
@@ -419,7 +411,7 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			}
 		}
 		if restReadOnly {
-			firstRes := authorizeWorkflowChainItem(engine, segments[:1], virtualCWD, repoRoot, active, false)
+			firstRes := authorizeWorkflowChainItemWithSession(engine, segments[:1], virtualCWD, repoRoot, active, false, sessionID)
 			if firstRes.Allowed {
 				return Result{Allowed: true, Rule: "workflow-command"}
 			}
@@ -2981,10 +2973,6 @@ func insidePath(target, root string) bool {
 	}
 	rel, err := filepath.Rel(root, target)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func pipelineFeedsWorkflow(segments [][]string) bool {
-	return pipelineFeedsWorkflowWithRoot(segments, "")
 }
 
 func pipelineFeedsWorkflowWithRoot(segments [][]string, repoRoot string) bool {
