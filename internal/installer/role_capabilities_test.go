@@ -7,6 +7,7 @@ import (
 )
 
 func TestInstalledCodexRoleCapabilities(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	target := t.TempDir()
 	_, err := Install(InstallOptions{
 		Runtime:    "codex",
@@ -18,19 +19,19 @@ func TestInstalledCodexRoleCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const restricted = `[features]
+	const restrictedFeatures = `[features]
 shell_tool = false
 apps = false
 plugins = false
 request_permissions_tool = false
 `
 	for role, want := range map[string]string{
-		"planner":            restricted,
-		"researcher":         restricted,
-		"reviewer":           restricted,
-		"software-architect": restricted,
-		"implementer":        "",
-		"quality-engineer":   "",
+		"planner":            "sandbox_mode = \"read-only\"\nmodel_reasoning_effort = \"low\"\n" + restrictedFeatures,
+		"researcher":         "sandbox_mode = \"read-only\"\nmodel_reasoning_effort = \"low\"\n" + restrictedFeatures,
+		"reviewer":           "sandbox_mode = \"read-only\"\nmodel_reasoning_effort = \"medium\"\n" + restrictedFeatures,
+		"software-architect": "sandbox_mode = \"read-only\"\nmodel_reasoning_effort = \"low\"\n" + restrictedFeatures,
+		"implementer":        "sandbox_mode = \"workspace-write\"\nmodel_reasoning_effort = \"medium\"\n",
+		"quality-engineer":   "sandbox_mode = \"workspace-write\"\nmodel_reasoning_effort = \"medium\"\n",
 	} {
 		t.Run(role, func(t *testing.T) {
 			config := readFileString(t, filepath.Join(target, "agents", role+".toml"))

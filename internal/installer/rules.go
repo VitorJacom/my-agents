@@ -15,6 +15,33 @@ const (
 	rulesEnd   = "<!-- mya:end -->"
 )
 
+func runtimeRulesNote(runtime string) string {
+	switch strings.ToLower(strings.TrimSpace(runtime)) {
+	case "codex":
+		return "## Runtime Guidance (Codex)\n" +
+			"- Keep simple reads, searches, and planning in the main context to avoid unnecessary subagent fan-out.\n" +
+			"- Reserve subagents for independent review or disjoint parallel worktrees."
+	case "agy":
+		return "## Runtime Guidance (AGY)\n" +
+			"- Use `flash_lite`/`flash` for bounded reads and reviews, and `pro` for complex architecture or implementation work.\n" +
+			"- Use `workspace=\"branch\"` only for disjoint parallel Bolts."
+	default:
+		return ""
+	}
+}
+
+func projectedRulesBody(runtime, canonical string) string {
+	note := runtimeRulesNote(runtime)
+	if note == "" {
+		return canonical
+	}
+	trimmed := strings.TrimRight(strings.ReplaceAll(canonical, "\r\n", "\n"), "\n")
+	if trimmed == "" {
+		return note + "\n"
+	}
+	return trimmed + "\n\n" + note + "\n"
+}
+
 func installRules(src fs.FS, target string, dryRun bool, report *InstallReport) error {
 	const canonical = "rules/AGENTS.md"
 	data, err := fs.ReadFile(src, canonical)
@@ -60,7 +87,7 @@ func installRules(src fs.FS, target string, dryRun bool, report *InstallReport) 
 				return fmt.Errorf("installer: conflicting workspace rules %q", dst)
 			}
 		}
-		body, err := mergeRules(string(existing), string(data))
+		body, err := mergeRules(string(existing), projectedRulesBody(report.Runtime, string(data)))
 		if err != nil {
 			return err
 		}
@@ -97,7 +124,7 @@ func installRules(src fs.FS, target string, dryRun bool, report *InstallReport) 
 		if err != nil {
 			return err
 		}
-		merged, err := mergeRules(string(old), string(data))
+		merged, err := mergeRules(string(old), projectedRulesBody(report.Runtime, string(data)))
 		if err != nil {
 			return err
 		}
