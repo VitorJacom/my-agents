@@ -296,17 +296,19 @@ func TestInvalidDelegationProfileFailsClosed(t *testing.T) {
 	}
 
 	repo := t.TempDir()
-	rc, _, stderr := runStartCLI(t, repo, "--scope", "quick", "--delegation", "turbo")
-	if rc == 0 {
-		t.Fatalf("expected nonzero exit for invalid --delegation")
-	}
-	if !strings.Contains(stderr, "delegation_profile") {
-		t.Fatalf("expected delegation_profile error in stderr, got %q", stderr)
+	for _, raw := range []string{"turbo", "", "   "} {
+		rc, _, stderr := runStartCLI(t, repo, "--scope", "quick", "--delegation", raw)
+		if rc == 0 {
+			t.Fatalf("expected nonzero exit for invalid --delegation %q", raw)
+		}
+		if !strings.Contains(stderr, "delegation_profile") {
+			t.Fatalf("expected delegation_profile error in stderr for %q, got %q", raw, stderr)
+		}
 	}
 
 	// Reject --delegation on non-start actions.
 	var stdout, errBuf bytes.Buffer
-	rc = RunCLI(context.Background(), []string{"list", "--repo", repo, "--delegation", "lean"}, nil, &stdout, &errBuf)
+	rc := RunCLI(context.Background(), []string{"list", "--repo", repo, "--delegation", "lean"}, nil, &stdout, &errBuf)
 	if rc == 0 {
 		t.Fatalf("expected nonzero exit for --delegation on list action")
 	}
@@ -443,5 +445,171 @@ func TestTwoDecisionsMultiBoltAmendTargetsAdvancesToNextBolt(t *testing.T) {
 	state = loadTestState(t, engine, id)
 	if state.BoltIndex != 1 || state.Stage != StagePrepareSandbox || state.PendingApproval != nil {
 		t.Fatalf("expected Bolt 1 at StagePrepareSandbox without pending approval, got bolt=%d stage=%q pending=%+v", state.BoltIndex, state.Stage, state.PendingApproval)
+	}
+}
+
+func TestTwoDecisionsSameWaveMultiBoltAdvancesToBolt1Review(t *testing.T) {
+	for _, profile := range []DelegationProfile{DelegationLean, DelegationStandard} {
+		t.Run(string(profile), func(t *testing.T) {
+			root, engine := newWorkflowTestEngine(t)
+			now := time.Now().UTC()
+
+			state, _, err := engine.Start(StartRequest{
+				Intent:            "same-wave multi-bolt two-decisions review progression",
+				Scope:             ScopeFeature,
+				TwoDecisions:      true,
+				Runtime:           "codex",
+				DelegationProfile: profile,
+			}, now)
+			if err != nil {
+				t.Fatalf("start workflow: %v", err)
+			}
+			id := state.ID
+
+			if _, err := engine.Report(id, StageResult{Stage: StageInitialize, Outcome: ResultComplete}, now); err != nil {
+				t.Fatalf("report initialize: %v", err)
+			}
+
+			bolt1 := validTestBolt()
+			bolt1.ID = "bolt-1"
+			bolt1.TargetFiles = []string{"pkg/a.go"}
+
+			bolt2 := validTestBoltWithID("bolt-2")
+			bolt2.TargetFiles = []string{"pkg/b.go"}
+
+			if _, err := engine.Report(id, StageResult{
+				Stage:     StageSpecify,
+				Outcome:   ResultComplete,
+				Artifacts: requiredTestArtifacts(t, engine, id),
+				Bolts:     []Bolt{bolt1, bolt2},
+			}, now); err != nil {
+				t.Fatalf("report specify: %v", err)
+			}
+
+			approveTestGate(t, engine, id)
+
+			state = loadTestState(t, engine, id)
+			if len(state.ExecutionWaves) != 1 || len(state.ExecutionWaves[0]) != 2 {
+				t.Fatalf("expected 1 wave with 2 disjoint bolts, got %#v", state.ExecutionWaves)
+			}
+
+			sb1 := createWaveTestWorktree(t, root, ".worktrees/bolt-1", "sandbox/bolt-1")
+			sb2 := createWaveTestWorktree(t, root, ".worktrees/bolt-2", "sandbox/bolt-2")
+
+			dir, err := engine.Report(id, StageResult{
+				Stage:   StagePrepareSandbox,
+				Outcome: ResultComplete,
+				SandboxPaths: map[string]string{
+					"bolt-1": ".worktrees/bolt-1",
+					"bolt-2": ".worktrees/bolt-2",
+				},
+			}, now)
+			if err != nil {
+				t.Fatalf("report prepare sandbox: %v", err)
+			}
+			if dir.Stage != StageImplement {
+				t.Fatalf("expected StageImplement, got %q", dir.Stage)
+			}
+
+			commit1 := commitSandboxChange(t, sb1, "pkg/a.go", "package pkg\n", "feat: bolt 1")
+			commit2 := commitSandboxChange(t, sb2, "pkg/b.go", "package pkg\n", "feat: bolt 2")
+
+			if _, err := engine.Report(id, StageResult{
+				Stage:     StageImplement,
+				BoltID:    "bolt-1",
+				Outcome:   ResultComplete,
+				ContextID: "ctx-b1-impl",
+			}, now); err != nil {
+				t.Fatalf("report implement bolt-1: %v", err)
+			}
+			dir, err = engine.Report(id, StageResult{
+				Stage:     StageImplement,
+				BoltID:    "bolt-2",
+				Outcome:   ResultComplete,
+				ContextID: "ctx-b2-impl",
+			}, now)
+			if err != nil {
+				t.Fatalf("report implement bolt-2: %v", err)
+			}
+
+			if profile == DelegationStandard {
+				if dir.Stage != StageVerify {
+					t.Fatalf("expected StageVerify for standard wave, got %q", dir.Stage)
+				}
+				for _, boltID := range []string{"bolt-1", "bolt-2"} {
+					dir, err = engine.Report(id, StageResult{
+						Stage:     StageVerify,
+						BoltID:    boltID,
+						Outcome:   ResultComplete,
+						ContextID: "ctx-qa-" + boltID,
+						Evidence:  []Evidence{{Gate: "unit", Verdict: "PASS", Checks: []EvidenceCheck{{Command: "go test ./...", ExitCode: 0}}}},
+					}, now)
+					if err != nil {
+						t.Fatalf("report verify %s: %v", boltID, err)
+					}
+				}
+			}
+
+			if dir.Stage != StageReview {
+				t.Fatalf("expected StageReview after wave completion, got %q", dir.Stage)
+			}
+
+			fp1, _, err := engine.VerifyImplementationFingerprint(id)
+			if err != nil {
+				t.Fatalf("verify fingerprint bolt-1: %v", err)
+			}
+			if _, err := engine.RecordGateEvidence(
+				id, fp1, commit1, "PASS",
+				[]EvidenceCheck{{Command: "go test ./...", ExitCode: 0}},
+				nil, nil, now,
+			); err != nil {
+				t.Fatalf("record gate evidence bolt-1: %v", err)
+			}
+
+			// Bolt 0 review must advance directly to Bolt 1 StageReview without deadlocking.
+			dir, err = engine.Report(id, StageResult{
+				Stage:     StageReview,
+				BoltID:    "bolt-1",
+				Outcome:   ResultComplete,
+				ContextID: "ctx-b1-review",
+			}, now)
+			if err != nil {
+				t.Fatalf("report review bolt-1: %v", err)
+			}
+			if dir.Stage != StageReview || dir.Role != "reviewer" {
+				t.Fatalf("expected Bolt 1 at StageReview with reviewer role, got stage=%q role=%q", dir.Stage, dir.Role)
+			}
+
+			state = loadTestState(t, engine, id)
+			if state.BoltIndex != 1 || state.Stage != StageReview {
+				t.Fatalf("expected BoltIndex=1 StageReview, got bolt=%d stage=%q", state.BoltIndex, state.Stage)
+			}
+
+			// Bolt 1 review completes and transitions to StageOperationSummary.
+			fp2, _, err := engine.VerifyImplementationFingerprint(id)
+			if err != nil {
+				t.Fatalf("verify fingerprint bolt-2: %v", err)
+			}
+			if _, err := engine.RecordGateEvidence(
+				id, fp2, commit2, "PASS",
+				[]EvidenceCheck{{Command: "go test ./...", ExitCode: 0}},
+				nil, nil, now,
+			); err != nil {
+				t.Fatalf("record gate evidence bolt-2: %v", err)
+			}
+
+			dir, err = engine.Report(id, StageResult{
+				Stage:     StageReview,
+				BoltID:    "bolt-2",
+				Outcome:   ResultComplete,
+				ContextID: "ctx-b2-review",
+			}, now)
+			if err != nil {
+				t.Fatalf("report review bolt-2: %v", err)
+			}
+			if dir.Stage != StageOperationSummary {
+				t.Fatalf("expected StageOperationSummary after Bolt 1 review, got %q", dir.Stage)
+			}
+		})
 	}
 }

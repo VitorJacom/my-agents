@@ -488,7 +488,17 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			if state.BoltIndex+1 < len(state.Bolts) {
 				state.BoltIndex++
 				state.Phase = PhaseConstruction
-				if strings.TrimSpace(state.Bolts[state.BoltIndex].SandboxPath) != "" {
+				next := state.Bolts[state.BoltIndex]
+				worker, ok := workerRecordFor(state, next.ID)
+				if ok && worker.Role == "quality-engineer" && worker.Status == WorkerReported && validSHA256(next.ImplementationFingerprint) && strings.TrimSpace(next.SandboxPath) != "" && hasReportedPassingEvidenceForBolt(state, state.BoltIndex) {
+					state.Stage = StageReview
+				} else if ok && worker.Status == WorkerReported && validSHA256(next.ImplementationFingerprint) && strings.TrimSpace(next.SandboxPath) != "" {
+					if state.DelegationProfile == DelegationLean {
+						state.Stage = StageReview
+					} else {
+						state.Stage = StageVerify
+					}
+				} else if strings.TrimSpace(next.SandboxPath) != "" {
 					state.Stage = StageImplement
 				} else {
 					state.Stage = StagePrepareSandbox

@@ -199,7 +199,13 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			}
 		}
 		resolvedDelegation := DelegationProfile(strings.ToLower(strings.TrimSpace(*delegationFlag)))
-		if !delegationSet {
+		if delegationSet {
+			if resolvedDelegation == "" {
+				err := fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
+				recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
+				return workflowCLIError(stderr, action, err)
+			}
+		} else {
 			resolvedDelegation = loadRuntimeDelegationDefault(resolvedRuntime)
 		}
 		state, directive, err := engine.Start(StartRequest{
