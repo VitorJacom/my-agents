@@ -9,7 +9,8 @@ import (
 
 // RuntimeDefaults stores per-runtime workflow defaults from global config.json.
 type RuntimeDefaults struct {
-	TwoDecisions bool `json:"two_decisions"`
+	TwoDecisions      bool   `json:"two_decisions"`
+	DelegationProfile string `json:"delegation_profile,omitempty"`
 }
 
 type globalConfig struct {
@@ -69,4 +70,34 @@ func loadRuntimeTwoDecisionsDefault(runtime string) bool {
 		return false
 	}
 	return cfg.RuntimeDefaults[rt].TwoDecisions
+}
+
+// loadRuntimeDelegationDefault reads runtime_defaults.<runtime>.delegation_profile
+// from the global config.json. Missing, empty, malformed, or unknown values fail
+// safe to DelegationStandard.
+func loadRuntimeDelegationDefault(runtime string) DelegationProfile {
+	rt := strings.ToLower(strings.TrimSpace(runtime))
+	if rt == "" {
+		return DelegationStandard
+	}
+	path, err := resolveGlobalConfigPath()
+	if err != nil {
+		return DelegationStandard
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return DelegationStandard
+	}
+	var cfg globalConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return DelegationStandard
+	}
+	if cfg.RuntimeDefaults == nil {
+		return DelegationStandard
+	}
+	profile := DelegationProfile(strings.ToLower(strings.TrimSpace(cfg.RuntimeDefaults[rt].DelegationProfile)))
+	if validDelegationProfile(profile) {
+		return profile
+	}
+	return DelegationStandard
 }

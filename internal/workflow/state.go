@@ -26,6 +26,7 @@ type ApprovalGate string
 type DecisionKind string
 type ResultKind string
 type WorkerStatus string
+type DelegationProfile string
 
 const (
 	PhaseInitialization Phase = "initialization"
@@ -79,6 +80,9 @@ const (
 	WorkerActive   WorkerStatus = "active"
 	WorkerReported WorkerStatus = "reported"
 	WorkerFailed   WorkerStatus = "failed"
+
+	DelegationStandard DelegationProfile = "standard"
+	DelegationLean     DelegationProfile = "lean"
 )
 
 var (
@@ -99,11 +103,13 @@ var (
 )
 
 type StartRequest struct {
-	Intent       string `json:"intent"`
-	Scope        Scope  `json:"scope"`
-	RunIdeation  bool   `json:"run_ideation,omitempty"`
-	TwoDecisions bool   `json:"two_decisions,omitempty"`
-	OwnerSession string `json:"owner_session,omitempty"`
+	Intent            string            `json:"intent"`
+	Scope             Scope             `json:"scope"`
+	RunIdeation       bool              `json:"run_ideation,omitempty"`
+	TwoDecisions      bool              `json:"two_decisions,omitempty"`
+	Runtime           string            `json:"runtime,omitempty"`
+	DelegationProfile DelegationProfile `json:"delegation_profile,omitempty"`
+	OwnerSession      string            `json:"owner_session,omitempty"`
 }
 
 type Artifact struct {
@@ -195,6 +201,8 @@ type WorkflowState struct {
 	Scope              Scope              `json:"scope"`
 	RunIdeation        bool               `json:"run_ideation,omitempty"`
 	TwoDecisions       bool               `json:"two_decisions,omitempty"`
+	Runtime            string             `json:"runtime,omitempty"`
+	DelegationProfile  DelegationProfile  `json:"delegation_profile,omitempty"`
 	Phase              Phase              `json:"phase"`
 	Stage              Stage              `json:"stage"`
 	Status             WorkflowStatus     `json:"status"`
@@ -273,6 +281,15 @@ type Event struct {
 func validScope(scope Scope) bool {
 	switch scope {
 	case ScopeQuick, ScopeFeature, ScopeDeep:
+		return true
+	default:
+		return false
+	}
+}
+
+func validDelegationProfile(profile DelegationProfile) bool {
+	switch profile {
+	case DelegationStandard, DelegationLean:
 		return true
 	default:
 		return false
