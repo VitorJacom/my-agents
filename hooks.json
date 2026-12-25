@@ -7,11 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); if [ -x \"$root/bin/mya\" ]; then exec \"$root/bin/mya\" guard --runtime agy --workflow; elif [ -f \"$root/go.mod\" ] && [ -d \"$root/cmd/mya\" ] && command -v go >/dev/null 2>&1; then cd \"$root\" || exit 1; exec go run ./cmd/mya guard --runtime agy --workflow; elif [ -x \"$HOME/.local/bin/mya\" ]; then exec \"$HOME/.local/bin/mya\" guard --runtime agy --workflow; elif command -v mya >/dev/null 2>&1; then exec mya guard --runtime agy --workflow; else echo \"FAIL [guard]: mya binary not found (~/.local/bin/mya or PATH).\" >&2; exit 1; fi'"
-          },
-          {
-            "type": "command",
-            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); if [ -x \"$root/bin/mya\" ]; then exec \"$root/bin/mya\" guard --golden-rule --runtime agy; elif [ -f \"$root/go.mod\" ] && [ -d \"$root/cmd/mya\" ] && command -v go >/dev/null 2>&1; then cd \"$root\" || exit 1; exec go run ./cmd/mya guard --golden-rule --runtime agy; elif [ -x \"$HOME/.local/bin/mya\" ]; then exec \"$HOME/.local/bin/mya\" guard --golden-rule --runtime agy; elif command -v mya >/dev/null 2>&1; then exec mya guard --golden-rule --runtime agy; else echo \"FAIL [guard/golden-rule]: mya binary not found (~/.local/bin/mya or PATH).\" >&2; exit 1; fi'"
+            "command": "sh -c 'root=$(git rev-parse --show-toplevel 2>/dev/null || pwd); if [ -x \"$root/bin/mya\" ]; then exec \"$root/bin/mya\" guard --golden-rule --runtime agy --workflow; elif [ -f \"$root/go.mod\" ] && [ -d \"$root/cmd/mya\" ] && command -v go >/dev/null 2>&1; then cd \"$root\" || exit 1; exec go run ./cmd/mya guard --golden-rule --runtime agy --workflow; elif [ -x \"$HOME/.local/bin/mya\" ]; then exec \"$HOME/.local/bin/mya\" guard --golden-rule --runtime agy --workflow; elif command -v mya >/dev/null 2>&1; then exec mya guard --golden-rule --runtime agy --workflow; else echo \"FAIL [guard]: mya binary not found (~/.local/bin/mya or PATH).\" >&2; exit 1; fi'"
           }
         ]
       },

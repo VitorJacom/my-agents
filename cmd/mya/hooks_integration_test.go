@@ -158,9 +158,9 @@ func TestIntegration_AGYHooks(t *testing.T) {
 		t.Fatalf("parse repo hooks.json: %v", err)
 	}
 	if len(repoCfg.SafetyGuard.PreToolUse) != 2 ||
-		len(repoCfg.SafetyGuard.PreToolUse[0].Hooks) != 2 ||
+		len(repoCfg.SafetyGuard.PreToolUse[0].Hooks) != 1 ||
 		len(repoCfg.SafetyGuard.PreToolUse[1].Hooks) != 1 {
-		t.Fatalf("expected safety-guard.PreToolUse to contain 2 matcher groups (2 hooks in group 0, 1 hook in group 1), got %+v", repoCfg.SafetyGuard.PreToolUse)
+		t.Fatalf("expected safety-guard.PreToolUse to contain 2 matcher groups (1 hook in each group), got %+v", repoCfg.SafetyGuard.PreToolUse)
 	}
 	if repoCfg.SafetyGuard.PreToolUse[0].Matcher != "run_command" {
 		t.Fatalf("expected group 0 matcher to be run_command, got %q", repoCfg.SafetyGuard.PreToolUse[0].Matcher)
@@ -195,7 +195,10 @@ func TestIntegration_AGYHooks(t *testing.T) {
 	}
 
 	guardCmd := installedCfg.SafetyGuard.PreToolUse[0].Hooks[0].Command
-	goldenRuleCmd := installedCfg.SafetyGuard.PreToolUse[0].Hooks[1].Command
+	goldenRuleCmd := guardCmd
+	if !strings.Contains(guardCmd, "guard --golden-rule --runtime agy --workflow") {
+		t.Fatalf("expected unified AGY shell hook in group 0, got %q", guardCmd)
+	}
 	fileEditGuardCmd := installedCfg.SafetyGuard.PreToolUse[1].Hooks[0].Command
 	contextCmd := installedCfg.ContextLoader.SessionStart[0].Command
 
@@ -536,12 +539,10 @@ func TestIntegration_CodexHooks(t *testing.T) {
 	}
 
 	// Extract installed mya commands.
-	var guardCmd, goldenRuleCmd, contextCmd string
+	var guardCmd, contextCmd string
 	for _, g := range installedDoc.Hooks["PreToolUse"] {
 		for _, h := range g.Hooks {
-			if strings.Contains(h.Command, "guard --golden-rule --runtime codex") {
-				goldenRuleCmd = h.Command
-			} else if strings.Contains(h.Command, "guard --runtime codex") {
+			if strings.Contains(h.Command, "guard --golden-rule --runtime codex --workflow") {
 				guardCmd = h.Command
 			}
 		}
@@ -553,8 +554,8 @@ func TestIntegration_CodexHooks(t *testing.T) {
 			}
 		}
 	}
-	if guardCmd == "" || goldenRuleCmd == "" || contextCmd == "" {
-		t.Fatalf("missing expected installed codex hook commands: guard=%q golden=%q context=%q", guardCmd, goldenRuleCmd, contextCmd)
+	if guardCmd == "" || contextCmd == "" {
+		t.Fatalf("missing expected installed codex hook commands: guard=%q context=%q", guardCmd, contextCmd)
 	}
 
 	tempRepo := createTempGitRepo(t)
@@ -613,7 +614,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 			"tool_input": map[string]any{"command": "go test ./..."},
 			"cwd":        tamperedRepo,
 		})
-		rc, stdout, stderr := runHookCommand(t, codexDir, goldenRuleCmd, payload)
+		rc, stdout, stderr := runHookCommand(t, codexDir, guardCmd, payload)
 		if rc != 2 {
 			t.Fatalf("expected exit 2 for Codex golden-rule block, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
 		}
@@ -636,7 +637,7 @@ func TestIntegration_CodexHooks(t *testing.T) {
 			"tool_input": map[string]any{"command": "go test ./..."},
 			"cwd":        nonGitDir,
 		})
-		rc, stdout, stderr := runHookCommand(t, codexDir, goldenRuleCmd, payload)
+		rc, stdout, stderr := runHookCommand(t, codexDir, guardCmd, payload)
 		if rc != 0 {
 			t.Fatalf("expected exit 0 for Codex non-git skip, got %d; stdout=%q stderr=%q", rc, stdout, stderr)
 		}

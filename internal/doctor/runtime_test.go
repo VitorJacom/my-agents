@@ -53,6 +53,15 @@ func TestDoctorRuntimeIntegrity(t *testing.T) {
 			home := runtimeHome(t)
 			repo := initTempGitRepo(t)
 			target := installRuntime(t, runtime, "")
+			hooksPath := filepath.Join(target, "hooks.json")
+			installed, err := os.ReadFile(hooksPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unifiedCommand := "guard --golden-rule --runtime " + runtime + " --workflow"
+			if !strings.Contains(string(installed), unifiedCommand) {
+				t.Fatalf("expected group 0 unified shell hook %q in %s", unifiedCommand, string(installed))
+			}
 			run := func() Report {
 				return Run(context.Background(), Options{RepoDir: repo, HomeDir: home})
 			}
@@ -67,7 +76,7 @@ func TestDoctorRuntimeIntegrity(t *testing.T) {
 			if report := run(); !report.OK {
 				t.Fatalf("both clients: %+v", report)
 			}
-			hooks := filepath.Join(target, "hooks.json")
+			hooks := hooksPath
 			original, err := os.ReadFile(hooks)
 			if err != nil {
 				t.Fatal(err)
@@ -79,7 +88,7 @@ func TestDoctorRuntimeIntegrity(t *testing.T) {
 				"missing event": strings.ReplaceAll(string(original), "SessionStart", "Other"),
 				"matcher":       strings.ReplaceAll(string(original), "matcher", "other"),
 				"disabled":      strings.Replace(string(original), "{", "{\"enabled\":false,", 1),
-				"wrong handler": strings.Replace(string(original), "guard --runtime", "guard --bad", 1),
+				"wrong handler": strings.Replace(string(original), "guard --golden-rule --runtime", "guard --bad --runtime", 1),
 				"wrong type":    strings.Replace(string(original), "\"command\"", "\"other\"", 1),
 			} {
 				t.Run(name, func(t *testing.T) {
