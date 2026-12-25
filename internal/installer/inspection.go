@@ -90,8 +90,9 @@ func inspectRules(target, runtime string) error {
 	if err != nil {
 		return err
 	}
+	projected := projectedRulesBody(runtime, string(body))
 	if workspace {
-		block, err := mergeRules("", string(body))
+		block, err := mergeRules("", projected)
 		if err != nil {
 			return err
 		}
@@ -108,7 +109,7 @@ func inspectRules(target, runtime string) error {
 		if err != nil {
 			return err
 		}
-		merged, err := mergeRules(string(root), string(body))
+		merged, err := mergeRules(string(root), projected)
 		if err != nil || merged != string(root) {
 			return errors.New("AGENTS.md: missing, stale or conflicting managed block")
 		}
