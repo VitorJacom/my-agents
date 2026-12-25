@@ -112,3 +112,51 @@ func TestRunCLI(t *testing.T) {
 		t.Fatalf("expected exit 1 for unknown flag, got %d", code)
 	}
 }
+
+func TestRunCLIEventAwareContext(t *testing.T) {
+	t.Parallel()
+	dir := initTempRepo(t)
+	for _, source := range []string{"startup", "resume", "compact"} {
+		t.Run(source, func(t *testing.T) {
+			var out, errBuf bytes.Buffer
+			payload := `{"cwd":"` + dir + `","source":"` + source + `"}`
+			code := RunCLI(context.Background(), []string{"--runtime", "codex"}, strings.NewReader(payload), &out, &errBuf)
+			if code != 0 {
+				t.Fatalf("RunCLI failed (code=%d): %s", code, errBuf.String())
+			}
+			var response struct {
+				HookSpecificOutput struct {
+					AdditionalContext string `json:"additionalContext"`
+				} `json:"hookSpecificOutput"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			content := response.HookSpecificOutput.AdditionalContext
+			if source == "startup" && !strings.Contains(content, "# Demo Context") {
+				t.Fatalf("startup missing project context: %q", content)
+			}
+			if source != "startup" && strings.Contains(content, "# Demo Context") {
+				t.Fatalf("%s re-injected project context: %q", source, content)
+			}
+			if !strings.Contains(content, "Branch: main") {
+				t.Fatalf("missing live git state: %q", content)
+			}
+		})
+	}
+}
+
+func TestCapGitStatus(t *testing.T) {
+	status := make([]string, 25)
+	for i := range status {
+		status[i] = "?? file" + string(rune('a'+i))
+	}
+	got := capGitStatus(strings.Join(status, "\n"))
+	lines := strings.Split(got, "\n")
+	if len(lines) != 21 {
+		t.Fatalf("got %d lines, want 21: %q", len(lines), got)
+	}
+	if lines[20] != "+5 more" {
+		t.Fatalf("unexpected truncation summary: %q", lines[20])
+	}
+}

@@ -23,6 +23,7 @@ const (
 	DefaultTimeout = 10 * time.Second
 	// DefaultContextFile is the canonical project context markdown filename.
 	DefaultContextFile = "PROJECT_CONTEXT.md"
+	maxGitStatusLines  = 20
 )
 
 // Snapshot holds the static project context and live volatile git state.
@@ -49,6 +50,10 @@ type WorkflowSummary struct {
 
 // Collect reads PROJECT_CONTEXT.md (if present) and volatile git metadata from repoDir.
 func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapshot, error) {
+	return collect(ctx, repoDir, timeout, true)
+}
+
+func collect(ctx context.Context, repoDir string, timeout time.Duration, includeContext bool) (Snapshot, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return Snapshot{}, errors.New("ctxloader: repo directory cannot be empty")
 	}
@@ -62,10 +67,12 @@ func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapsh
 		GitStatus:  "clean",
 	}
 
-	ctxPath := filepath.Join(repoDir, DefaultContextFile)
-	if data, err := os.ReadFile(ctxPath); err == nil {
-		snap.ContextFile = DefaultContextFile
-		snap.ContextBody = strings.TrimSpace(string(data))
+	if includeContext {
+		ctxPath := filepath.Join(repoDir, DefaultContextFile)
+		if data, err := os.ReadFile(ctxPath); err == nil {
+			snap.ContextFile = DefaultContextFile
+			snap.ContextBody = strings.TrimSpace(string(data))
+		}
 	}
 
 	if branch, err := runGit(ctx, repoDir, timeout, "branch", "--show-current"); err == nil && strings.TrimSpace(branch) != "" {
@@ -75,7 +82,7 @@ func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapsh
 		snap.LastCommit = strings.TrimSpace(commit)
 	}
 	if status, err := runGit(ctx, repoDir, timeout, "status", "--short"); err == nil {
-		trimmed := strings.TrimSpace(status)
+		trimmed := capGitStatus(status)
 		if trimmed != "" {
 			snap.GitStatus = trimmed
 		}
@@ -107,6 +114,14 @@ func Collect(ctx context.Context, repoDir string, timeout time.Duration) (Snapsh
 	}
 
 	return snap, nil
+}
+
+func capGitStatus(status string) string {
+	lines := strings.Split(strings.TrimRight(status, "\n"), "\n")
+	if len(lines) <= maxGitStatusLines {
+		return strings.TrimSpace(status)
+	}
+	return strings.Join(lines[:maxGitStatusLines], "\n") + fmt.Sprintf("\n+%d more", len(lines)-maxGitStatusLines)
 }
 
 func summarizeIntent(intent string) string {
@@ -189,7 +204,16 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			effectiveDir = adapter.ResolveWorkspaceDir(input, *repoDir)
 		}
 
-		snap, err := Collect(ctx, effectiveDir, time.Duration(*timeoutSec)*time.Second)
+		source := input.Source
+		if strings.TrimSpace(source) == "" || strings.EqualFold(strings.TrimSpace(source), "SessionStart") {
+			source = os.Getenv("MYA_SESSION_SOURCE")
+		}
+		var snap Snapshot
+		if isDeltaSource(source) {
+			snap, err = collect(ctx, effectiveDir, time.Duration(*timeoutSec)*time.Second, false)
+		} else {
+			snap, err = Collect(ctx, effectiveDir, time.Duration(*timeoutSec)*time.Second)
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL [context]: %v\n", err)
 			return 1
@@ -216,4 +240,13 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	fmt.Fprint(stdout, Render(snap))
 	return 0
+}
+
+func isDeltaSource(source string) bool {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "resume", "compact":
+		return true
+	default:
+		return false
+	}
 }

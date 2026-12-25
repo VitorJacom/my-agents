@@ -197,7 +197,7 @@ Consulte os locais, a retenção e os comandos de limpeza no [guia de guardrails
 | `mya guard` | Visível | Avalia chamadas de ferramentas, políticas e Golden Rule. |
 | `mya gate` | Visível | Executa verificações de integração, testes e higiene. |
 | `mya sandbox create` / `list` / `clean` / `sync` / `integrate` | Visível | Cria, lista, limpa, sincroniza com a base e integra worktrees de Bolts. |
-| `mya context` | Visível | Carrega contexto local para o início de sessão. |
+| `mya context` | Visível | Carrega contexto local para o início de sessão; omite `PROJECT_CONTEXT.md` em eventos SessionStart de resume/compact (ou `MYA_SESSION_SOURCE=resume|compact`) e limita a saída de `git status` a 20 linhas. |
 | `mya validate-interface-contract` | Visível | Valida o contrato de interface do projeto. |
 | `mya install` / `mya init` | Visível | Instala assets no runtime e inicializa política do repositório. |
 | `mya verify` | Visível | Executa verificações e cenários locais do harness. |
