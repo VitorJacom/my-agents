@@ -42,7 +42,7 @@ func TestHiddenTelemetryCommands(t *testing.T) {
 	})
 
 	t.Run("direct_dispatch_help_exits_zero", func(t *testing.T) {
-		for _, name := range []string{"trace", "metrics"} {
+		for _, name := range []string{"trace", "metrics", "metrics-collector"} {
 			t.Run(name, func(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				rc := cli.Dispatch(context.Background(), []string{name, "--help"}, strings.NewReader(""), &stdout, &stderr)
