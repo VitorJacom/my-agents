@@ -339,3 +339,109 @@ func TestLegacyStateEmptyDelegationProfileBehavesAsStandard(t *testing.T) {
 		t.Fatalf("expected legacy empty delegation_profile to transition to StageVerify, got stage=%q role=%q", dir.Stage, dir.Role)
 	}
 }
+
+func TestTwoDecisionsMultiBoltAmendTargetsAdvancesToNextBolt(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	now := time.Now().UTC()
+
+	state, _, err := engine.Start(StartRequest{
+		Intent:            "multi-bolt two-decisions amend-targets regression",
+		Scope:             ScopeFeature,
+		TwoDecisions:      true,
+		Runtime:           "codex",
+		DelegationProfile: DelegationLean,
+	}, now)
+	if err != nil {
+		t.Fatalf("start workflow: %v", err)
+	}
+	id := state.ID
+
+	if _, err := engine.Report(id, StageResult{Stage: StageInitialize, Outcome: ResultComplete}, now); err != nil {
+		t.Fatalf("report initialize: %v", err)
+	}
+
+	bolt1 := validTestBolt()
+	bolt1.ID = "bolt-1"
+	bolt1.TargetFiles = []string{"README.md"}
+
+	bolt2 := validTestBoltWithID("bolt-2")
+	bolt2.TargetFiles = []string{"README.md"}
+
+	if _, err := engine.Report(id, StageResult{
+		Stage:     StageSpecify,
+		Outcome:   ResultComplete,
+		Artifacts: requiredTestArtifacts(t, engine, id),
+		Bolts:     []Bolt{bolt1, bolt2},
+	}, now); err != nil {
+		t.Fatalf("report specify: %v", err)
+	}
+
+	// Approve GateInception.
+	approveTestGate(t, engine, id)
+
+	sb1 := createWaveTestWorktree(t, root, ".worktrees/bolt-1", "sandbox/bolt-1")
+	if _, err := engine.Report(id, StageResult{
+		Stage:       StagePrepareSandbox,
+		Outcome:     ResultComplete,
+		BoltID:      "bolt-1",
+		SandboxPath: ".worktrees/bolt-1",
+	}, now); err != nil {
+		t.Fatalf("report prepare sandbox bolt 0: %v", err)
+	}
+
+	// Amend targets on Bolt 0, making GateInception stale and recording GateBoltPlan for Bolt 0 only.
+	if _, err := engine.AmendBoltTargets(id, "bolt-1", []string{"extra.go"}, "need extra file", now); err != nil {
+		t.Fatalf("amend targets on bolt 0: %v", err)
+	}
+	approveTestGate(t, engine, id)
+
+	state = loadTestState(t, engine, id)
+	if state.BoltIndex != 0 || state.Stage != StageImplement {
+		t.Fatalf("expected Bolt 0 at StageImplement after amend approval, got bolt=%d stage=%q", state.BoltIndex, state.Stage)
+	}
+
+	commit := commitSandboxChange(t, sb1, "extra.go", "package main\n", "feat: add extra.go")
+	dir, err := engine.Report(id, StageResult{
+		Stage:     StageImplement,
+		BoltID:    "bolt-1",
+		Outcome:   ResultComplete,
+		ContextID: "ctx-b1-impl",
+	}, now)
+	if err != nil {
+		t.Fatalf("report implement bolt 0: %v", err)
+	}
+	if dir.Stage != StageReview {
+		t.Fatalf("expected StageReview for lean bolt 0, got %q", dir.Stage)
+	}
+
+	fp, _, err := engine.VerifyImplementationFingerprint(id)
+	if err != nil {
+		t.Fatalf("verify implementation fingerprint: %v", err)
+	}
+	if _, err := engine.RecordGateEvidence(
+		id, fp, commit, "PASS",
+		[]EvidenceCheck{{Command: "go test ./...", ExitCode: 0}},
+		nil, nil, now,
+	); err != nil {
+		t.Fatalf("record gate evidence bolt 0: %v", err)
+	}
+
+	// Completing Bolt 0 review must advance cleanly to Bolt 1 without ErrCorruptState.
+	dir, err = engine.Report(id, StageResult{
+		Stage:     StageReview,
+		BoltID:    "bolt-1",
+		Outcome:   ResultComplete,
+		ContextID: "ctx-b1-review",
+	}, now)
+	if err != nil {
+		t.Fatalf("report review bolt 0: %v", err)
+	}
+	if dir.Stage != StagePrepareSandbox {
+		t.Fatalf("expected StagePrepareSandbox for Bolt 1, got %q", dir.Stage)
+	}
+
+	state = loadTestState(t, engine, id)
+	if state.BoltIndex != 1 || state.Stage != StagePrepareSandbox || state.PendingApproval != nil {
+		t.Fatalf("expected Bolt 1 at StagePrepareSandbox without pending approval, got bolt=%d stage=%q pending=%+v", state.BoltIndex, state.Stage, state.PendingApproval)
+	}
+}
