@@ -20,10 +20,7 @@ func TestCompositionRoot_RegisteredCommands(t *testing.T) {
 		"init",
 		"install",
 		"lock",
-		"metrics",
-		"metrics-collector",
 		"sandbox",
-		"trace",
 		"validate-interface-contract",
 		"verify",
 		"version",
@@ -71,7 +68,7 @@ func TestCompositionRoot_DispatchSmoke(t *testing.T) {
 			t.Fatalf("expected exit 0 for --help, got %d; stderr: %s", rc, stderr.String())
 		}
 		out := stdout.String()
-		for _, keyCmd := range []string{"guard", "metrics-collector", "validate-interface-contract", "contract-integration-gate", "sandbox", "context", "version"} {
+		for _, keyCmd := range []string{"guard", "validate-interface-contract", "contract-integration-gate", "sandbox", "context", "version"} {
 			if !strings.Contains(out, keyCmd) {
 				t.Errorf("--help output missing command %q:\n%s", keyCmd, out)
 			}

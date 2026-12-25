@@ -22,11 +22,10 @@ Escolha `{CLI}` uma vez e use-o explicitamente em todos os comandos, inclusive h
    {CLI} workflow start --scope quick --intent "resultado" --json
    {CLI} workflow list
    {CLI} workflow next <workflow-id>
-   {CLI} audit status|summary|tail|export
    {CLI} allow-cmd <bin>
    ```
 
-   Envie report JSON a `{CLI} workflow report <workflow-id>`. `audit` inspeciona guard/gate; `allow-cmd` libera ferramenta validada.
+   Envie report JSON a `{CLI} workflow report <workflow-id>`. `allow-cmd` libera ferramenta validada.
 5. Initialization: inspecione projeto, Git e worktrees. Ideation: reúna evidências, compare opções e reporte direção ao gate humano.
 6. Inception: use `specify-change` para requisitos, bordas, arquitetura, testes e Bolts. Grave/reporte artefatos em `.mya/workflows/<workflow-id>/artifacts/`; não edite produção.
 7. Em cada `ask-human`, mostre mudança/motivo (2–3 frases), arquivos/evidências validadas e riscos/decisões abertas. `approval_mode: "chat"`: após confirmação explícita, registre `{CLI} approve --yes|--revise|--reject`; `terminal`: usuário roda `{CLI} approve --yes`. Nunca aprove sem confirmação; confira `status` e retome `next`.
