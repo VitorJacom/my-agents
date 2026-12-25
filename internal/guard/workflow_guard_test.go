@@ -17,6 +17,10 @@ import (
 	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
+func authorizeWorkflowCommand(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState) Result {
+	return authorizeWorkflowCommandWithSession(engine, command, workDir, repoRoot, active, "")
+}
+
 func TestWorkflowWritePolicyAllowsArtifactAndDeniesSourceBeforeApproval(t *testing.T) {
 	root, engine, state := workflowFixture(t, false)
 	artifact := filepath.Join(root, ".mya", "workflows", state.ID, "artifacts", "requirements.md")
@@ -175,12 +179,12 @@ func TestWorkflowPolicyKeepsApprovalOutsideAgentToolCalls(t *testing.T) {
 		"mya workflow approve " + state.ID,
 		"printf '{}' | mya workflow approve " + state.ID,
 	} {
-		result := authorizeWorkflowCommand(engine, command, root, root, active)
+		result := authorizeWorkflowCommandWithSession(engine, command, root, root, active, "")
 		if result.Allowed {
 			t.Fatalf("agent command %q must not approve a human gate", command)
 		}
 	}
-	result := authorizeWorkflowCommand(engine, "mya workflow status --json "+state.ID, root, root, active)
+	result := authorizeWorkflowCommandWithSession(engine, "mya workflow status --json "+state.ID, root, root, active, "")
 	if !result.Allowed {
 		t.Fatalf("read-only workflow status should remain available: %+v", result)
 	}
@@ -218,7 +222,7 @@ func TestWorkflowCommandParserAndToolClassification(t *testing.T) {
 		}
 	}
 	segments, err := tokenizeWorkflowCommand("printf '{}' | mya workflow report wf-123")
-	if err != nil || !pipelineFeedsWorkflow(segments) {
+	if err != nil || !pipelineFeedsWorkflowWithRoot(segments, "") {
 		t.Fatalf("safe report pipeline rejected: segments=%q err=%v", segments, err)
 	}
 	for _, name := range []string{"write_file", "Edit", "apply_patch", "Write"} {
@@ -275,7 +279,7 @@ func TestWorkflowCommandAuthorizationAcrossStages(t *testing.T) {
 		{"go test -race -cover ./...", false}, // Not in the approved Bolt sandbox.
 		{"mya sandbox create unexpected", false},
 	} {
-		result := authorizeWorkflowCommand(engine, tc.command, root, root, states)
+		result := authorizeWorkflowCommandWithSession(engine, tc.command, root, root, states, "")
 		if result.Allowed != tc.allowed {
 			t.Errorf("command %q allowed=%v reason=%q, want %v", tc.command, result.Allowed, result.Reason, tc.allowed)
 		}
@@ -298,7 +302,7 @@ func TestWorkflowCommandAuthorizationAcrossStages(t *testing.T) {
 		{"go test -exec=sh ./...", false},
 		{"gofmt -w main.go", false}, // Verification may not format implementation files.
 	} {
-		result := authorizeWorkflowCommand(engine, tc.command, sandbox, root, states)
+		result := authorizeWorkflowCommandWithSession(engine, tc.command, sandbox, root, states, "")
 		if result.Allowed != tc.allowed {
 			t.Errorf("sandbox command %q allowed=%v reason=%q, want %v", tc.command, result.Allowed, result.Reason, tc.allowed)
 		}
@@ -322,15 +326,15 @@ func TestWorkflowIntegrationGateCommandIsAllowedOnlyForBoundReviewStage(t *testi
 	}
 	sandbox := filepath.Join(root, ".worktrees", "bolt")
 	command := "mya contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'go test ./...' --coverage 90 --json"
-	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); !result.Allowed {
+	if result := authorizeWorkflowCommandWithSession(engine, command, sandbox, root, states, ""); !result.Allowed {
 		t.Fatalf("bound integration gate was denied: %+v", result)
 	}
 	command += " --test-exit-code 0"
-	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); result.Allowed {
+	if result := authorizeWorkflowCommandWithSession(engine, command, sandbox, root, states, ""); result.Allowed {
 		t.Fatal("simulated test exit code should not be allowed in a workflow gate")
 	}
 	command = "mya contract-integration-gate --workflow-id " + state.ID + " --workflow-repo " + root + " --repo " + sandbox + " --test-cmd 'rm -rf .' --coverage 90 --json"
-	if result := authorizeWorkflowCommand(engine, command, sandbox, root, states); result.Allowed {
+	if result := authorizeWorkflowCommandWithSession(engine, command, sandbox, root, states, ""); result.Allowed {
 		t.Fatal("arbitrary shell command should not be accepted as a workflow gate test")
 	}
 }
@@ -365,7 +369,7 @@ func TestWorkflowPrepareSandboxCommandIsOnlyAllowedAtSandboxStage(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	result := authorizeWorkflowCommand(engine, "mya sandbox create aidlc-bolt", root, root, states)
+	result := authorizeWorkflowCommandWithSession(engine, "mya sandbox create aidlc-bolt", root, root, states, "")
 	if !result.Allowed {
 		t.Fatalf("sandbox creation at prepare stage denied: %+v", result)
 	}
