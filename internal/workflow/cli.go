@@ -18,8 +18,77 @@ import (
 const maxWorkflowInputBytes = 1 << 20
 
 type cliOutput struct {
-	State     *WorkflowState `json:"state,omitempty"`
-	Directive *Directive     `json:"directive,omitempty"`
+	State        *WorkflowState       `json:"-"`
+	CompactState *compactStateSummary `json:"-"`
+	Directive    *Directive           `json:"directive,omitempty"`
+}
+
+func (o cliOutput) MarshalJSON() ([]byte, error) {
+	var state any = o.State
+	if o.CompactState != nil {
+		state = o.CompactState
+	}
+	return json.Marshal(struct {
+		State     any        `json:"state,omitempty"`
+		Directive *Directive `json:"directive,omitempty"`
+	}{State: state, Directive: o.Directive})
+}
+
+func (o *cliOutput) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		State     json.RawMessage `json:"state"`
+		Directive *Directive      `json:"directive"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	o.Directive = raw.Directive
+	if len(raw.State) == 0 || string(raw.State) == "null" {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw.State, &fields); err != nil {
+		return err
+	}
+	if _, full := fields["schema_version"]; full {
+		return json.Unmarshal(raw.State, &o.State)
+	}
+	var summary compactStateSummary
+	if err := json.Unmarshal(raw.State, &summary); err != nil {
+		return err
+	}
+	o.CompactState = &summary
+	o.State = &WorkflowState{
+		ID: summary.ID, OwnerSession: summary.OwnerSession, Intent: summary.Intent, Scope: summary.Scope,
+		RunIdeation: summary.RunIdeation, TwoDecisions: summary.TwoDecisions,
+		Phase: summary.Phase, Stage: summary.Stage, Status: summary.Status,
+		Sequence: summary.Sequence, BoltIndex: summary.BoltIndex, PendingApproval: summary.PendingApproval,
+	}
+	return nil
+}
+
+type compactStateSummary struct {
+	ID              string           `json:"id"`
+	OwnerSession    string           `json:"owner_session,omitempty"`
+	Intent          string           `json:"intent"`
+	Scope           Scope            `json:"scope"`
+	RunIdeation     bool             `json:"run_ideation,omitempty"`
+	TwoDecisions    bool             `json:"two_decisions,omitempty"`
+	Phase           Phase            `json:"phase"`
+	Stage           Stage            `json:"stage"`
+	Status          WorkflowStatus   `json:"status"`
+	Sequence        uint64           `json:"sequence"`
+	BoltIndex       int              `json:"bolt_index,omitempty"`
+	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
+}
+
+func compactSummary(state WorkflowState) *compactStateSummary {
+	return &compactStateSummary{
+		ID: state.ID, OwnerSession: state.OwnerSession, Intent: state.Intent, Scope: state.Scope,
+		RunIdeation: state.RunIdeation, TwoDecisions: state.TwoDecisions,
+		Phase: state.Phase, Stage: state.Stage, Status: state.Status,
+		Sequence: state.Sequence, BoltIndex: state.BoltIndex, PendingApproval: state.PendingApproval,
+	}
 }
 
 type stringSliceFlag []string
@@ -128,7 +197,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return workflowCLIError(stderr, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
-		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 	case "approve":
 		started := time.Now()
 		var errBuf bytes.Buffer
@@ -168,7 +237,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			if err != nil {
 				return workflowCLIError(stderr, action, err)
 			}
-			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 		case "report":
 			started := time.Now()
 			var result StageResult
@@ -187,7 +256,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 				return workflowCLIError(stderr, action, err)
 			}
 			recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
-			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 		case "status":
 			state, err := engine.State(id)
 			if err != nil {
@@ -227,7 +296,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return workflowCLIError(stderr, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
-		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, Directive: &directive})
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 	case "list":
 		if len(positionals) != 0 {
 			return workflowCLIError(stderr, action, errors.New("list does not accept a workflow id"))
@@ -279,6 +348,9 @@ func decodeWorkflowInput(r io.Reader, target any) error {
 
 func emitWorkflowOutput(stdout, stderr io.Writer, asJSON bool, action string, value cliOutput) int {
 	if asJSON {
+		if action == "start" || action == "next" || action == "report" || action == "amend-targets" {
+			value.State = nil
+		}
 		return encodeWorkflowJSON(stdout, stderr, value)
 	}
 	if value.State == nil {

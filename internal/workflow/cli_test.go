@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+func decodeCompactState(data []byte) (compactStateSummary, error) {
+	var output struct {
+		State compactStateSummary `json:"state"`
+	}
+	err := json.Unmarshal(data, &output)
+	return output.State, err
+}
+
 func TestRunCLIStartStatusAndListJSON(t *testing.T) {
 	root, _ := newWorkflowTestEngine(t)
 	var stdout, stderr bytes.Buffer
@@ -21,10 +29,34 @@ func TestRunCLIStartStatusAndListJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil {
 		t.Fatalf("decode start JSON: %v\n%s", err, stdout.String())
 	}
-	if output.State == nil || output.State.Intent != "make a small change" || output.Directive == nil || output.Directive.Stage != StageInitialize {
+	if output.State == nil || output.State.ID == "" || output.State.Stage != StageInitialize || output.Directive == nil || output.Directive.Stage != StageInitialize {
 		t.Fatalf("unexpected start JSON: %+v", output)
 	}
-
+	if !strings.Contains(stdout.String(), `"intent":"make a small change"`) || strings.Contains(stdout.String(), "schema_version") {
+		t.Fatalf("start JSON was not compact: %s", stdout.String())
+	}
+	startSummary, err := decodeCompactState(stdout.Bytes())
+	if err != nil || startSummary.ID != output.State.ID {
+		t.Fatalf("unexpected compact start JSON: err=%v output=%+v", err, startSummary)
+	}
+	var compactFields map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &compactFields); err != nil {
+		t.Fatalf("decode compact fields: %v", err)
+	}
+	var stateFields map[string]json.RawMessage
+	if err := json.Unmarshal(compactFields["state"], &stateFields); err != nil {
+		t.Fatalf("decode compact state fields: %v", err)
+	}
+	for _, field := range []string{"scope", "intent"} {
+		if _, ok := stateFields[field]; !ok {
+			t.Errorf("compact start JSON omitted scalar field %q: %s", field, stdout.String())
+		}
+	}
+	for _, field := range []string{"bolts", "workers", "artifacts", "decisions", "evidence", "execution_contexts", "execution_waves"} {
+		if _, ok := stateFields[field]; ok {
+			t.Errorf("compact start JSON included heavy field %q: %s", field, stdout.String())
+		}
+	}
 	stdout.Reset()
 	stderr.Reset()
 	code = RunCLI(context.Background(), []string{"status", "--repo", root, "--json", output.State.ID}, nil, &stdout, &stderr)
@@ -35,8 +67,31 @@ func TestRunCLIStartStatusAndListJSON(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &status); err != nil {
 		t.Fatalf("decode status JSON: %v", err)
 	}
-	if status.State == nil || status.State.ID != output.State.ID || status.State.Stage != StageInitialize {
+	if status.State == nil || status.State.ID != output.State.ID || status.State.Stage != StageInitialize || status.State.Intent != "make a small change" {
 		t.Fatalf("unexpected status JSON: %+v", status)
+	}
+	if !strings.Contains(stdout.String(), `"schema_version"`) {
+		t.Fatalf("status JSON omitted schema_version: %s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = RunCLI(context.Background(), []string{"next", "--repo", root, "--json", output.State.ID}, nil, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("next exit = %d, stderr=%s", code, stderr.String())
+	}
+	var nextFields map[string]json.RawMessage
+	if err := json.Unmarshal(stdout.Bytes(), &nextFields); err != nil {
+		t.Fatalf("decode next JSON: %v", err)
+	}
+	var nextStateFields map[string]json.RawMessage
+	if err := json.Unmarshal(nextFields["state"], &nextStateFields); err != nil {
+		t.Fatalf("decode next state JSON: %v", err)
+	}
+	for _, field := range []string{"bolts", "artifacts"} {
+		if _, ok := nextStateFields[field]; ok {
+			t.Errorf("next JSON included heavy field %q: %s", field, stdout.String())
+		}
 	}
 
 	stdout.Reset()
