@@ -57,6 +57,8 @@ type InstallOptions struct {
 	SourceFS   fs.FS  // optional filesystem containing canonical assets (used when SourceDir is empty)
 	TargetDir  string // destination root (e.g. ~/.gemini/config/plugins/my-agents or ~/.codex)
 	BinaryPath string // optional explicit path to mya binary
+	Profile    string // optional delegation profile: "standard" | "lean"
+	Budget     string // optional reasoning budget tier: "economy" | "balanced" | "max"
 	DryRun     bool
 }
 
@@ -80,6 +82,10 @@ func Install(opts InstallOptions) (InstallReport, error) {
 	}
 	if strings.TrimSpace(opts.TargetDir) == "" {
 		return InstallReport{}, fmt.Errorf("%w: target directory is required", ErrInvalidInstallOptions)
+	}
+	profileCfg, err := ResolveRuntimeProfile(runtime, opts.Profile, opts.Budget)
+	if err != nil {
+		return InstallReport{}, err
 	}
 
 	var srcFS fs.FS
@@ -133,7 +139,7 @@ func Install(opts InstallOptions) (InstallReport, error) {
 			return InstallReport{}, err
 		}
 	case "codex":
-		if err := installCodex(srcFS, targetDir, binaryPath, opts.DryRun, &report); err != nil {
+		if err := installCodex(srcFS, targetDir, binaryPath, profileCfg, opts.DryRun, &report); err != nil {
 			return InstallReport{}, err
 		}
 	}
@@ -224,7 +230,7 @@ func hasAGYHandlers(group map[string]any) bool {
 	return false
 }
 
-func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report *InstallReport) error {
+func installCodex(srcFS fs.FS, targetDir, binaryPath string, profile RuntimeProfileConfig, dryRun bool, report *InstallReport) error {
 	const srcHooksPath = "adapters/codex/hooks.json"
 	srcDoc, err := readJSONObjectFromFS(srcFS, srcHooksPath)
 	if err != nil {
@@ -329,7 +335,7 @@ func installCodex(srcFS fs.FS, targetDir, binaryPath string, dryRun bool, report
 		return err
 	}
 	report.UpdatedFiles = append(report.UpdatedFiles, agentFiles...)
-	codexAgentFiles, err := copyCodexAgentFiles(srcFS, targetDir, dryRun)
+	codexAgentFiles, err := copyCodexAgentFiles(srcFS, targetDir, dryRun, profile)
 	if err != nil {
 		return err
 	}
@@ -654,6 +660,8 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	sourceFlag := fs.String("source", "", "Repository root directory (default: embedded assets)")
 	targetFlag := fs.String("target", "", "Destination directory (default: ~/.gemini/config/plugins/my-agents for agy, ~/.codex for codex)")
 	binaryFlag := fs.String("binary", "", "Optional explicit path to the mya binary")
+	profileFlag := fs.String("profile", "", "Delegation profile (standard, lean)")
+	budgetFlag := fs.String("budget", "", "Reasoning budget tier (economy, balanced, max)")
 	cleanDuplicates := fs.Bool("clean-duplicates", false, "Remove duplicate mya/aidd binaries found outside ~/.local/bin/mya")
 	dryRun := fs.Bool("dry-run", false, "Preview installation without writing files")
 	asJSON := fs.Bool("json", false, "Emit structured JSON report")
@@ -675,9 +683,11 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 	sourceDir := strings.TrimSpace(*sourceFlag)
 	targetDir := strings.TrimSpace(*targetFlag)
 	runtimeValue := strings.TrimSpace(*runtimeFlag)
+	profileValue := strings.TrimSpace(*profileFlag)
+	budgetValue := strings.TrimSpace(*budgetFlag)
 	defaultGlobalInstall := targetDir == "" && sourceDir == "" && defaultSourceFS != nil
 	if defaultGlobalInstall && runtimeValue == "" {
-		return runGlobalAutoInstall(*binaryFlag, *cleanDuplicates, *dryRun, *asJSON, stdout, stderr)
+		return runGlobalAutoInstall(*binaryFlag, profileValue, budgetValue, *cleanDuplicates, *dryRun, *asJSON, stdout, stderr)
 	}
 	if defaultGlobalInstall {
 		resolvedTarget, err := DefaultTargetDir(runtimeValue)
@@ -692,6 +702,8 @@ func RunCLI(_ context.Context, args []string, _ io.Reader, stdout, stderr io.Wri
 		SourceDir:  sourceDir,
 		TargetDir:  targetDir,
 		BinaryPath: *binaryFlag,
+		Profile:    profileValue,
+		Budget:     budgetValue,
 		DryRun:     *dryRun,
 	}
 	if defaultGlobalInstall {
@@ -812,7 +824,7 @@ func installFailure(err error, asJSON bool, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON bool, stdout, stderr io.Writer) int {
+func runGlobalAutoInstall(binaryFlag, profileFlag, budgetFlag string, cleanDuplicates, dryRun, asJSON bool, stdout, stderr io.Writer) int {
 	fail := func(err error) int { return installFailure(err, asJSON, stdout, stderr) }
 	var runtimes []string
 	if cfgPath, err := InstallConfigPath(); err == nil {
@@ -841,7 +853,7 @@ func runGlobalAutoInstall(binaryFlag string, cleanDuplicates, dryRun, asJSON boo
 		if err != nil {
 			return fail(err)
 		}
-		opts := InstallOptions{Runtime: rt, TargetDir: target, BinaryPath: binaryFlag, DryRun: dryRun}
+		opts := InstallOptions{Runtime: rt, TargetDir: target, BinaryPath: binaryFlag, Profile: profileFlag, Budget: budgetFlag, DryRun: dryRun}
 		if !dryRun {
 			preview := opts
 			preview.DryRun = true

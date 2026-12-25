@@ -16,7 +16,7 @@ func TestCopyCodexAgentFilesProjectsSubagentsFromMarkdown(t *testing.T) {
 		"agents/legacy/agent.md":      &fstest.MapFile{Data: []byte("---\nname: legacy\ndescription: Legacy role.\nhidden: true\n---\nLegacy body.\n")},
 	}
 	target := t.TempDir()
-	updated, err := copyCodexAgentFiles(source, target, false)
+	updated, err := copyCodexAgentFiles(source, target, false, RuntimeProfileConfig{Profile: DelegationProfileStandard, Budget: BudgetTierBalanced})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,10 +27,19 @@ func TestCopyCodexAgentFilesProjectsSubagentsFromMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`name = "implementer"`, `description = "Writes one approved Bolt."`, `developer_instructions = "# Implementer\n\nFollow the approved contract."`} {
+	for _, want := range []string{
+		`name = "implementer"`,
+		`description = "Writes one approved Bolt."`,
+		`sandbox_mode = "workspace-write"`,
+		`model_reasoning_effort = "medium"`,
+		`developer_instructions = "# Implementer\n\nFollow the approved contract."`,
+	} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("projection missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(string(got), "\nmodel = ") {
+		t.Errorf("unexpected model field by default:\n%s", got)
 	}
 	if _, err := os.Stat(filepath.Join(target, "agents", "legacy.toml")); !os.IsNotExist(err) {
 		t.Fatalf("legacy agent was projected: err=%v", err)
@@ -86,7 +95,7 @@ func TestCanonicalAgentInventoryMatchesAGYAndCodex(t *testing.T) {
 	}
 
 	codexTarget := t.TempDir()
-	codexUpdated, err := copyCodexAgentFiles(repoFS, codexTarget, false)
+	codexUpdated, err := copyCodexAgentFiles(repoFS, codexTarget, false, RuntimeProfileConfig{Profile: DelegationProfileStandard, Budget: BudgetTierBalanced})
 	if err != nil {
 		t.Fatalf("copyCodexAgentFiles() error = %v", err)
 	}
@@ -105,6 +114,94 @@ func TestCanonicalAgentInventoryMatchesAGYAndCodex(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(codexTarget, "agents", legacy+".toml")); !os.IsNotExist(err) {
 			t.Errorf("legacy agent %q should not be projected for Codex", legacy)
+		}
+	}
+}
+
+func TestCopyCodexAgentFilesLeanProfileAndCustomPreservation(t *testing.T) {
+	repoFS := os.DirFS(filepath.Join("..", ".."))
+	target := t.TempDir()
+
+	// First install standard so all 6 managed TOMLs exist.
+	if _, err := copyCodexAgentFiles(repoFS, target, false, RuntimeProfileConfig{
+		Profile: DelegationProfileStandard,
+		Budget:  BudgetTierBalanced,
+	}); err != nil {
+		t.Fatalf("standard projection failed: %v", err)
+	}
+
+	// Add a user-authored custom TOML that must never be removed.
+	customPath := filepath.Join(target, "agents", "my-custom-agent.toml")
+	if err := os.WriteFile(customPath, []byte("name = \"my-custom-agent\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run lean must not remove stale TOMLs.
+	dryUpdated, err := copyCodexAgentFiles(repoFS, target, true, RuntimeProfileConfig{
+		Profile: DelegationProfileLean,
+		Budget:  BudgetTierEconomy,
+	})
+	if err != nil {
+		t.Fatalf("lean dry-run failed: %v", err)
+	}
+	sort.Strings(dryUpdated)
+	wantLean := []string{"agents/implementer.toml", "agents/reviewer.toml"}
+	if !reflect.DeepEqual(dryUpdated, wantLean) {
+		t.Fatalf("lean dry-run updated = %v, want %v", dryUpdated, wantLean)
+	}
+	if _, err := os.Stat(filepath.Join(target, "agents", "researcher.toml")); err != nil {
+		t.Fatalf("lean dry-run should not remove researcher.toml: %v", err)
+	}
+
+	// Real lean install projects only implementer & reviewer, removes stale managed TOMLs, preserves custom TOML.
+	updated, err := copyCodexAgentFiles(repoFS, target, false, RuntimeProfileConfig{
+		Profile:      DelegationProfileLean,
+		Budget:       BudgetTierEconomy,
+		DefaultModel: "custom-default-model",
+		AgentModels:  map[string]string{"implementer": "custom-impl-model"},
+	})
+	if err != nil {
+		t.Fatalf("lean projection failed: %v", err)
+	}
+	sort.Strings(updated)
+	if !reflect.DeepEqual(updated, wantLean) {
+		t.Fatalf("lean updated = %v, want %v", updated, wantLean)
+	}
+
+	for _, removed := range []string{"planner.toml", "quality-engineer.toml", "researcher.toml", "software-architect.toml"} {
+		if _, err := os.Stat(filepath.Join(target, "agents", removed)); !os.IsNotExist(err) {
+			t.Errorf("expected stale managed %q to be removed in lean profile, err=%v", removed, err)
+		}
+	}
+	if _, err := os.Stat(customPath); err != nil {
+		t.Fatalf("custom agent TOML was removed: %v", err)
+	}
+
+	implTOML, err := os.ReadFile(filepath.Join(target, "agents", "implementer.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`sandbox_mode = "workspace-write"`,
+		`model_reasoning_effort = "medium"`,
+		`model = "custom-impl-model"`,
+	} {
+		if !strings.Contains(string(implTOML), want) {
+			t.Errorf("implementer.toml missing %q:\n%s", want, implTOML)
+		}
+	}
+
+	revTOML, err := os.ReadFile(filepath.Join(target, "agents", "reviewer.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`sandbox_mode = "read-only"`,
+		`model_reasoning_effort = "low"`,
+		`model = "custom-default-model"`,
+	} {
+		if !strings.Contains(string(revTOML), want) {
+			t.Errorf("reviewer.toml missing %q:\n%s", want, revTOML)
 		}
 	}
 }

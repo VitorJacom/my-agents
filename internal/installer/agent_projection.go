@@ -11,9 +11,25 @@ import (
 	"strings"
 )
 
+// managedNonEssentialCodexAgents lists the mya-managed Codex agent TOMLs
+// removed when projecting under the "lean" delegation profile.
+var managedNonEssentialCodexAgents = []string{
+	"planner.toml",
+	"quality-engineer.toml",
+	"researcher.toml",
+	"software-architect.toml",
+}
+
 // copyCodexAgentFiles projects canonical Markdown agent definitions into the
 // TOML format consumed by Codex. Markdown remains the source of truth.
-func copyCodexAgentFiles(srcFS fs.FS, targetDir string, dryRun bool) ([]string, error) {
+func copyCodexAgentFiles(srcFS fs.FS, targetDir string, dryRun bool, profiles ...RuntimeProfileConfig) ([]string, error) {
+	profile := RuntimeProfileConfig{
+		Profile: DelegationProfileStandard,
+		Budget:  BudgetTierBalanced,
+	}
+	if len(profiles) > 0 {
+		profile = profiles[0]
+	}
 	entries, err := fs.ReadDir(srcFS, "agents")
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -56,28 +72,44 @@ func copyCodexAgentFiles(srcFS fs.FS, targetDir string, dryRun bool) ([]string, 
 			return nil, fmt.Errorf("installer: agent %q is defined by both %q and %q", id, previous, source)
 		}
 		seen[id] = source
-		content := "name = " + strconv.Quote(id) + "\n" +
-			"description = " + strconv.Quote(description) + "\n" +
-			"developer_instructions = " + strconv.Quote(strings.TrimSpace(body)) + "\n"
-		// Codex inherits sandbox and approval settings from the parent session.
+		if !profile.ShouldProjectAgent(id) {
+			continue
+		}
+		var sb strings.Builder
+		sb.WriteString("name = " + strconv.Quote(id) + "\n")
+		sb.WriteString("description = " + strconv.Quote(description) + "\n")
+		sb.WriteString("sandbox_mode = " + strconv.Quote(profile.SandboxModeFor(id)) + "\n")
+		sb.WriteString("model_reasoning_effort = " + strconv.Quote(profile.ReasoningEffortFor(id)) + "\n")
+		if model := profile.ModelFor(id); model != "" {
+			sb.WriteString("model = " + strconv.Quote(model) + "\n")
+		}
+		sb.WriteString("developer_instructions = " + strconv.Quote(strings.TrimSpace(body)) + "\n")
 		switch id {
 		case "planner", "researcher", "reviewer", "software-architect":
-			content += "\n[features]\n" +
+			sb.WriteString("\n[features]\n" +
 				"shell_tool = false\n" +
 				"apps = false\n" +
 				"plugins = false\n" +
-				"request_permissions_tool = false\n"
+				"request_permissions_tool = false\n")
 		}
 		destination := filepath.Join(targetDir, "agents", id+".toml")
 		if !dryRun {
 			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 				return nil, fmt.Errorf("installer: create directory for %q: %w", destination, err)
 			}
-			if err := os.WriteFile(destination, []byte(content), 0o644); err != nil {
+			if err := os.WriteFile(destination, []byte(sb.String()), 0o644); err != nil {
 				return nil, fmt.Errorf("installer: write %q: %w", destination, err)
 			}
 		}
 		updated = append(updated, filepath.ToSlash(filepath.Join("agents", id+".toml")))
+	}
+	if profile.Profile == DelegationProfileLean && !dryRun {
+		for _, stale := range managedNonEssentialCodexAgents {
+			stalePath := filepath.Join(targetDir, "agents", stale)
+			if err := os.Remove(stalePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("installer: remove stale lean agent %q: %w", stalePath, err)
+			}
+		}
 	}
 	return updated, nil
 }

@@ -18,7 +18,8 @@ const (
 
 func TestInstallCodexManagedRules(t *testing.T) {
 	const oldBlock = testRulesBegin + "\r\nold rules\r\n" + testRulesEnd
-	const newBlock = testRulesBegin + "\r\n# Harness Rules\r\n" + testRulesEnd
+	codexBody := strings.ReplaceAll(strings.TrimRight(projectedRulesBody("codex", "# Harness Rules\n"), "\n"), "\n", "\r\n")
+	newBlock := testRulesBegin + "\r\n" + codexBody + "\r\n" + testRulesEnd
 	const prefix = "Instruções pessoais  \r\n\r\n"
 	const suffix = "\r\n\r\nFinal sem quebra"
 	for _, tc := range []struct{ name, original, expected string }{
@@ -217,7 +218,8 @@ func TestInstallCodexRulesTargetPrecedence(t *testing.T) {
 		if code := RunCLI(context.Background(), args, nil, io.Discard, &stderr); code != 0 {
 			t.Fatalf("install returned %d, stderr %q", code, stderr.String())
 		}
-		if got := readFileString(t, filepath.Join(target, "AGENTS.md")); !strings.Contains(got, testRulesBegin+"\n# Harness Rules\n"+testRulesEnd) {
+		wantBlock := testRulesBegin + "\n" + strings.TrimRight(projectedRulesBody("codex", "# Harness Rules\n"), "\n") + "\n" + testRulesEnd
+		if got := readFileString(t, filepath.Join(target, "AGENTS.md")); !strings.Contains(got, wantBlock) {
 			t.Fatalf("unexpected rules in %q: %q", target, got)
 		}
 		if target == project {
@@ -272,7 +274,8 @@ func TestInstallAGYWorkspaceRulesCRLF(t *testing.T) {
 	if _, err := Install(opts); err != nil {
 		t.Fatalf("expected CRLF managed workspace rules to be accepted, got: %v", err)
 	}
-	const want = "---\r\ntrigger: always_on\r\n---\r\n" + testRulesBegin + "\r\n# Harness Rules\r\n" + testRulesEnd + "\r\n"
+	agyBody := strings.ReplaceAll(strings.TrimRight(projectedRulesBody("agy", "# Harness Rules\n"), "\n"), "\n", "\r\n")
+	want := "---\r\ntrigger: always_on\r\n---\r\n" + testRulesBegin + "\r\n" + agyBody + "\r\n" + testRulesEnd + "\r\n"
 	if got := readFileString(t, dst); got != want {
 		t.Fatalf("workspace rules = %q, want %q", got, want)
 	}
