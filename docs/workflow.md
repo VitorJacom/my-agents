@@ -101,6 +101,10 @@ mya sandbox clean --repo . bolt-parser
 
 `IntegrateSerial` rejeita nomes reservados (`main`, `master`) em `--target` com `ErrReservedTargetName` (pois `--target` cria `sandbox/<name>`). `ErrIntegrationStaleBase` ocorre quando uma worktree de integração reutilizada não contém o commit-base atual; `ErrIntegrationDirty` diagnostica `.mya/` ou `.mya.json` residuais. Um conflito retorna `ErrIntegrationConflict` com `ConflictFiles` ordenados; o merge corrente é abortado e merges anteriores e worktrees de origem ficam intactos. `RollbackIntegration` aborta merge em curso e reseta a worktree de integração ao commit informado, recusando worktrees sujas fora de um merge ativo e sem alterar checkout principal nem sandboxes de origem.
 
+### Worktree Hygiene
+
+Antes de remover uma worktree antiga em `.worktrees/`, confira `mya workflow list` e `git worktree list` para identificar sandboxes ainda associados a workflows ativos. Remova somente worktrees comprovadamente obsoletas, usando `mya sandbox clean <sandbox>` ou `git worktree remove <caminho>`; depois, `git worktree prune` limpa referências já ausentes. Nunca remova nem altere a worktree principal (`main`), sandboxes de workflows ativos ou `.mya.json`.
+
 
 ## Instalação, gate, E2E e superfície do plugin
 
