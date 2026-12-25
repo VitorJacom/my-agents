@@ -9,7 +9,7 @@ Use depois da implementação e dos checks, ou quando o usuário pedir revisão 
 
 ## Revisão
 
-Antes de delegar, entregue ao reviewer o estado Git, o diff completo, a lista de alvos, os relatórios dos checks e o contexto dos arquivos relacionados. Use uma sessão de leitura com política de aprovação que impeça elevação e conectores sem efeitos externos. No Codex, confira essas condições na sessão pai. Se o isolamento estiver indisponível, registre a limitação e use uma sessão separada de leitura. Se faltar evidência, solicite o trecho ao orquestrador e indique a lacuna no parecer.
+Antes de delegar, entregue estado Git, diff, alvos, checks e contexto relacionado. Limite o handoff a diff relevante e resumos; não despeje arquivos completos sem relação. Use sessão read-only sem elevação nem conectores com efeitos externos. No Codex, confira isso na sessão pai. Se isolamento faltar, registre e use sessão separada de leitura. Se faltar evidência, solicite o trecho e indique a lacuna.
 
 1. Leia a intenção aprovada, critérios de aceite, casos de borda, arquitetura e plano de teste. Inspecione o estado Git e o diff completo da unidade revisada.
 2. Confira comportamento, erros, segurança, compatibilidade, limites do Bolt, arquivos tocados e aderência aos critérios. Procure casos ausentes e regressões concretas; não faça comentário de estilo sem risco prático.
