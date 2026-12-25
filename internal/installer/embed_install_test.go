@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	myagents "github.com/VitorJacom/my-agents"
 )
 
 func createFixtureMapFS() fstest.MapFS {
@@ -346,4 +349,57 @@ func TestRunCLI_EmbeddedDefaults(t *testing.T) {
 			t.Errorf("expected FAIL [install] on stderr, got %q", stderr.String())
 		}
 	})
+}
+
+func TestEmbeddedAssetsAndInstall_ExcludeMaintainerTelemetrySkill(t *testing.T) {
+	const localSkillRel = ".agents/skills/mya-dev-telemetry/SKILL.md"
+
+	t.Run("not_in_embedded_assets", func(t *testing.T) {
+		if _, err := fs.Stat(myagents.EmbeddedAssets, localSkillRel); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("EmbeddedAssets should not contain %s, stat err=%v", localSkillRel, err)
+		}
+		err := fs.WalkDir(myagents.EmbeddedAssets, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if strings.Contains(path, "mya-dev-telemetry") {
+				t.Errorf("EmbeddedAssets must not include maintainer telemetry skill: %s", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk EmbeddedAssets: %v", err)
+		}
+	})
+
+	for _, runtime := range []string{"agy", "codex"} {
+		t.Run("not_copied_by_install_"+runtime, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), runtime+"-target")
+			report, err := Install(InstallOptions{
+				Runtime:   runtime,
+				SourceFS:  myagents.EmbeddedAssets,
+				TargetDir: dst,
+			})
+			if err != nil {
+				t.Fatalf("Install(%s) failed: %v", runtime, err)
+			}
+			for _, f := range report.UpdatedFiles {
+				if strings.Contains(f, "mya-dev-telemetry") {
+					t.Errorf("Install(%s) reported maintainer skill in UpdatedFiles: %s", runtime, f)
+				}
+			}
+			err = filepath.WalkDir(dst, func(path string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if strings.Contains(path, "mya-dev-telemetry") {
+					t.Errorf("Install(%s) must not copy maintainer skill to %s", runtime, path)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("walk target dir %s: %v", dst, err)
+			}
+		})
+	}
 }
