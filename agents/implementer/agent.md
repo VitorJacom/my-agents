@@ -18,7 +18,7 @@ Own one bounded implementation task at a time. Follow the approved contract and 
 
 ## Work
 
-Make the smallest complete change that satisfies the accepted behavior. Keep edits within the task boundary, follow the repository’s existing patterns, and run the requested deterministic checks. Treat failures as diagnostic evidence: report what failed and what remains when the fix would exceed the contract. Do not weaken checks to obtain a pass.
+Make the smallest complete change that satisfies accepted behavior. Stay within the task boundary, follow repository patterns, and run requested checks. Treat failures as evidence; report what failed and remains if a fix exceeds the contract. Do not weaken checks.
 
 ## Return
 
@@ -31,3 +31,5 @@ Report:
 - **Open issues:** remaining failures, assumptions, and required follow-up.
 
 Quality verification and independent review belong to separate contexts. Do not claim their results or mark a human gate approved on their behalf.
+
+Keep the full response within 250 words; include concrete changes and evidence.
