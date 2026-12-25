@@ -61,6 +61,7 @@ func (o *cliOutput) UnmarshalJSON(data []byte) error {
 	o.State = &WorkflowState{
 		ID: summary.ID, OwnerSession: summary.OwnerSession, Intent: summary.Intent, Scope: summary.Scope,
 		RunIdeation: summary.RunIdeation, TwoDecisions: summary.TwoDecisions,
+		Runtime: summary.Runtime, DelegationProfile: summary.DelegationProfile,
 		Phase: summary.Phase, Stage: summary.Stage, Status: summary.Status,
 		Sequence: summary.Sequence, BoltIndex: summary.BoltIndex, PendingApproval: summary.PendingApproval,
 	}
@@ -68,24 +69,27 @@ func (o *cliOutput) UnmarshalJSON(data []byte) error {
 }
 
 type compactStateSummary struct {
-	ID              string           `json:"id"`
-	OwnerSession    string           `json:"owner_session,omitempty"`
-	Intent          string           `json:"intent"`
-	Scope           Scope            `json:"scope"`
-	RunIdeation     bool             `json:"run_ideation,omitempty"`
-	TwoDecisions    bool             `json:"two_decisions,omitempty"`
-	Phase           Phase            `json:"phase"`
-	Stage           Stage            `json:"stage"`
-	Status          WorkflowStatus   `json:"status"`
-	Sequence        uint64           `json:"sequence"`
-	BoltIndex       int              `json:"bolt_index,omitempty"`
-	PendingApproval *ApprovalRequest `json:"pending_approval,omitempty"`
+	ID                string            `json:"id"`
+	OwnerSession      string            `json:"owner_session,omitempty"`
+	Intent            string            `json:"intent"`
+	Scope             Scope             `json:"scope"`
+	RunIdeation       bool              `json:"run_ideation,omitempty"`
+	TwoDecisions      bool              `json:"two_decisions,omitempty"`
+	Runtime           string            `json:"runtime,omitempty"`
+	DelegationProfile DelegationProfile `json:"delegation_profile,omitempty"`
+	Phase             Phase             `json:"phase"`
+	Stage             Stage             `json:"stage"`
+	Status            WorkflowStatus    `json:"status"`
+	Sequence          uint64            `json:"sequence"`
+	BoltIndex         int               `json:"bolt_index,omitempty"`
+	PendingApproval   *ApprovalRequest  `json:"pending_approval,omitempty"`
 }
 
 func compactSummary(state WorkflowState) *compactStateSummary {
 	return &compactStateSummary{
 		ID: state.ID, OwnerSession: state.OwnerSession, Intent: state.Intent, Scope: state.Scope,
 		RunIdeation: state.RunIdeation, TwoDecisions: state.TwoDecisions,
+		Runtime: state.Runtime, DelegationProfile: state.DelegationProfile,
 		Phase: state.Phase, Stage: state.Stage, Status: state.Status,
 		Sequence: state.Sequence, BoltIndex: state.BoltIndex, PendingApproval: state.PendingApproval,
 	}
@@ -130,6 +134,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	runIdeation := fs.Bool("ideation", false, "Run an explicit Ideation stage")
 	twoDecisions := fs.Bool("two-decisions", false, "Use one plan and one final approval for quick/feature workflows without ideation")
 	runtimeFlag := fs.String("runtime", "", "Target runtime for global defaults (e.g. codex, agy)")
+	delegationFlag := fs.String("delegation", "", "Delegation profile: standard or lean")
 	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
@@ -157,13 +162,20 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	}
 	positionals := fs.Args()
 	twoDecisionsSet := false
+	delegationSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "two-decisions" {
+		switch f.Name {
+		case "two-decisions":
 			twoDecisionsSet = true
+		case "delegation":
+			delegationSet = true
 		}
 	})
 	if *twoDecisions && action != "start" {
 		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
+	}
+	if delegationSet && action != "start" {
+		return workflowCLIError(stderr, action, errors.New("--delegation requires workflow start"))
 	}
 
 	engine, err := Open(*repoDir)
@@ -178,19 +190,32 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			recordWorkflowAudit(*repoDir, action, "", "", false, "start does not accept a workflow id", started)
 			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
 		}
+		resolvedRuntime := detectRuntime(*runtimeFlag)
 		resolvedTwoDecisions := *twoDecisions
 		if !twoDecisionsSet {
 			parsedScope := Scope(*scope)
 			if (parsedScope == ScopeQuick || parsedScope == ScopeFeature) && !*runIdeation {
-				resolvedTwoDecisions = loadRuntimeTwoDecisionsDefault(detectRuntime(*runtimeFlag))
+				resolvedTwoDecisions = loadRuntimeTwoDecisionsDefault(resolvedRuntime)
 			}
 		}
+		resolvedDelegation := DelegationProfile(strings.ToLower(strings.TrimSpace(*delegationFlag)))
+		if delegationSet {
+			if resolvedDelegation == "" {
+				err := fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
+				recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
+				return workflowCLIError(stderr, action, err)
+			}
+		} else {
+			resolvedDelegation = loadRuntimeDelegationDefault(resolvedRuntime)
+		}
 		state, directive, err := engine.Start(StartRequest{
-			Intent:       *intent,
-			Scope:        Scope(*scope),
-			RunIdeation:  *runIdeation,
-			TwoDecisions: resolvedTwoDecisions,
-			OwnerSession: *owner,
+			Intent:            *intent,
+			Scope:             Scope(*scope),
+			RunIdeation:       *runIdeation,
+			TwoDecisions:      resolvedTwoDecisions,
+			Runtime:           resolvedRuntime,
+			DelegationProfile: resolvedDelegation,
+			OwnerSession:      *owner,
 		}, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)

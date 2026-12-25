@@ -181,4 +181,74 @@ func TestRuntimeDefaultsMissingOrCorruptConfigFailsSafe(t *testing.T) {
 	if loadRuntimeTwoDecisionsDefault("codex") {
 		t.Fatalf("expected corrupt config.json to fail safe to false")
 	}
+	if got := loadRuntimeDelegationDefault("codex"); got != DelegationStandard {
+		t.Fatalf("expected corrupt config.json delegation default to fail safe to standard, got %q", got)
+	}
+}
+
+func TestRuntimeDefaultsDelegationProfileLoadingAndPrecedence(t *testing.T) {
+	clearRuntimeEnv(t)
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeGlobalConfig(t, xdg, `{
+  "runtime_defaults": {
+    "codex": {
+      "two_decisions": true,
+      "delegation_profile": "lean"
+    },
+    "agy": {
+      "two_decisions": false,
+      "delegation_profile": "standard"
+    },
+    "broken": {
+      "delegation_profile": "ultra-fast"
+    }
+  }
+}`)
+
+	if got := loadRuntimeDelegationDefault("codex"); got != DelegationLean {
+		t.Fatalf("expected codex delegation default lean, got %q", got)
+	}
+	if got := loadRuntimeDelegationDefault("agy"); got != DelegationStandard {
+		t.Fatalf("expected agy delegation default standard, got %q", got)
+	}
+	if got := loadRuntimeDelegationDefault("broken"); got != DelegationStandard {
+		t.Fatalf("expected unknown delegation default to fail safe to standard, got %q", got)
+	}
+	if got := loadRuntimeDelegationDefault(""); got != DelegationStandard {
+		t.Fatalf("expected empty runtime delegation default to be standard, got %q", got)
+	}
+
+	repo := t.TempDir()
+
+	// Codex env heuristic picks up runtime=codex and delegation_profile=lean.
+	t.Setenv("CODEX_THREAD_ID", "thread-lean")
+	rc, out, stderr := runStartCLI(t, repo, "--scope", "quick")
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stderr=%s", rc, stderr)
+	}
+	if out.State.Runtime != "codex" {
+		t.Fatalf("expected runtime=codex, got %q", out.State.Runtime)
+	}
+	if out.State.DelegationProfile != DelegationLean {
+		t.Fatalf("expected delegation_profile=lean from codex default, got %q", out.State.DelegationProfile)
+	}
+
+	// Explicit --delegation=standard overrides global codex default.
+	rc, out, stderr = runStartCLI(t, repo, "--scope", "quick", "--delegation", "standard")
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stderr=%s", rc, stderr)
+	}
+	if out.State.DelegationProfile != DelegationStandard {
+		t.Fatalf("expected explicit --delegation=standard to override global default, got %q", out.State.DelegationProfile)
+	}
+
+	// Explicit --runtime=agy overrides CODEX_THREAD_ID.
+	rc, out, stderr = runStartCLI(t, repo, "--scope", "quick", "--runtime", "agy")
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stderr=%s", rc, stderr)
+	}
+	if out.State.Runtime != "agy" || out.State.DelegationProfile != DelegationStandard {
+		t.Fatalf("expected runtime=agy and delegation_profile=standard, got runtime=%q delegation=%q", out.State.Runtime, out.State.DelegationProfile)
+	}
 }

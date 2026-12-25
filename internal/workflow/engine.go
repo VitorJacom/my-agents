@@ -51,6 +51,14 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 
 	req.Intent = strings.TrimSpace(req.Intent)
 	req.OwnerSession = strings.TrimSpace(req.OwnerSession)
+	req.Runtime = strings.ToLower(strings.TrimSpace(req.Runtime))
+	req.DelegationProfile = DelegationProfile(strings.ToLower(strings.TrimSpace(string(req.DelegationProfile))))
+	if req.DelegationProfile == "" {
+		req.DelegationProfile = DelegationStandard
+	}
+	if !validDelegationProfile(req.DelegationProfile) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
+	}
 	if req.Intent == "" || !validScope(req.Scope) {
 		return WorkflowState{}, Directive{}, fmt.Errorf("%w: intent and scope (quick|feature|deep) are required", ErrInvalidRequest)
 	}
@@ -65,18 +73,20 @@ func (e *Engine) Start(req StartRequest, now time.Time) (WorkflowState, Directiv
 		return WorkflowState{}, Directive{}, err
 	}
 	state := WorkflowState{
-		SchemaVersion: CurrentSchemaVersion,
-		ID:            id,
-		OwnerSession:  req.OwnerSession,
-		Intent:        req.Intent,
-		Scope:         req.Scope,
-		RunIdeation:   req.RunIdeation || req.Scope == ScopeDeep,
-		TwoDecisions:  req.TwoDecisions,
-		Phase:         PhaseInitialization,
-		Stage:         StageInitialize,
-		Status:        StatusActive,
-		CreatedAt:     now.UTC(),
-		UpdatedAt:     now.UTC(),
+		SchemaVersion:     CurrentSchemaVersion,
+		ID:                id,
+		OwnerSession:      req.OwnerSession,
+		Intent:            req.Intent,
+		Scope:             req.Scope,
+		RunIdeation:       req.RunIdeation || req.Scope == ScopeDeep,
+		TwoDecisions:      req.TwoDecisions,
+		Runtime:           req.Runtime,
+		DelegationProfile: req.DelegationProfile,
+		Phase:             PhaseInitialization,
+		Stage:             StageInitialize,
+		Status:            StatusActive,
+		CreatedAt:         now.UTC(),
+		UpdatedAt:         now.UTC(),
 	}
 	if err := e.store.Commit(state, "workflow_started", now.UTC()); err != nil {
 		return WorkflowState{}, Directive{}, err
@@ -391,9 +401,24 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			return Directive{}, err
 		}
 		bolt.ImplementationFingerprint = implementationFingerprint
+		if state.DelegationProfile == DelegationLean {
+			// Lean mode skips StageVerify; clear prior Bolt evidence so retries require a fresh gate run.
+			boltID := bolt.ID
+			kept := make([]Evidence, 0, len(state.Evidence))
+			for _, item := range state.Evidence {
+				if item.BoltID != boltID {
+					kept = append(kept, item)
+				}
+			}
+			state.Evidence = kept
+		}
 		setWorkerState(&state, bolt.ID, "implementer", result.ContextID, bolt.SandboxPath, WorkerReported, false, now.UTC())
 		if waveAllImplemented(state) {
-			state.Stage = StageVerify
+			if state.DelegationProfile == DelegationLean {
+				state.Stage = StageReview
+			} else {
+				state.Stage = StageVerify
+			}
 		}
 	case StageVerify:
 		bolt := &state.Bolts[targetBoltIdx]
@@ -463,7 +488,17 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			if state.BoltIndex+1 < len(state.Bolts) {
 				state.BoltIndex++
 				state.Phase = PhaseConstruction
-				if strings.TrimSpace(state.Bolts[state.BoltIndex].SandboxPath) != "" {
+				next := state.Bolts[state.BoltIndex]
+				worker, ok := workerRecordFor(state, next.ID)
+				if ok && worker.Role == "quality-engineer" && worker.Status == WorkerReported && validSHA256(next.ImplementationFingerprint) && strings.TrimSpace(next.SandboxPath) != "" && hasReportedPassingEvidenceForBolt(state, state.BoltIndex) {
+					state.Stage = StageReview
+				} else if ok && worker.Status == WorkerReported && validSHA256(next.ImplementationFingerprint) && strings.TrimSpace(next.SandboxPath) != "" {
+					if state.DelegationProfile == DelegationLean {
+						state.Stage = StageReview
+					} else {
+						state.Stage = StageVerify
+					}
+				} else if strings.TrimSpace(next.SandboxPath) != "" {
 					state.Stage = StageImplement
 				} else {
 					state.Stage = StagePrepareSandbox
@@ -472,6 +507,11 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 				state.Phase, state.Stage = PhaseOperation, StageOperationSummary
 			}
 			break
+		}
+		if state.DelegationProfile == DelegationLean {
+			if err := e.verifyLeanBoltGateEvidence(state, state.BoltIndex); err != nil {
+				return Directive{}, err
+			}
 		}
 		if err := e.requestApproval(&state, GateBoltResult, StageReview, "Approve the reviewed Bolt result", now.UTC()); err != nil {
 			return Directive{}, err
@@ -631,7 +671,11 @@ func (e *Engine) Approve(id string, decision HumanDecision, now time.Time) (Dire
 				nextBolt := state.Bolts[state.BoltIndex]
 				worker, ok := workerRecordFor(state, nextBolt.ID)
 				if ok && worker.Status == WorkerReported && validSHA256(nextBolt.ImplementationFingerprint) && strings.TrimSpace(nextBolt.SandboxPath) != "" {
-					state.Phase, state.Stage = PhaseConstruction, StageVerify
+					if state.DelegationProfile == DelegationLean {
+						state.Phase, state.Stage = PhaseConstruction, StageReview
+					} else {
+						state.Phase, state.Stage = PhaseConstruction, StageVerify
+					}
 				} else {
 					state.Phase, state.Stage = PhaseConstruction, StageApproveBolt
 					if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, "Approve the next Bolt plan", now.UTC()); err != nil {
@@ -1614,6 +1658,48 @@ func cloneState(state WorkflowState) (WorkflowState, error) {
 		return WorkflowState{}, fmt.Errorf("workflow: clone state: %w", err)
 	}
 	return clone, nil
+}
+
+func (e *Engine) verifyLeanBoltGateEvidence(state WorkflowState, boltIndex int) error {
+	if boltIndex < 0 || boltIndex >= len(state.Bolts) {
+		return ErrApprovalMismatch
+	}
+	bolt := &state.Bolts[boltIndex]
+	actual, err := e.implementationFingerprintForBolt(state, boltIndex)
+	if err != nil {
+		return err
+	}
+	if actual != bolt.ImplementationFingerprint {
+		return ErrStaleEvidence
+	}
+	for _, item := range state.Evidence {
+		if item.BoltID != bolt.ID || item.Fingerprint != actual || item.Gate != "contract-integration" || item.VerificationStatus != "verified" {
+			continue
+		}
+		if item.Verdict != "PASS" || len(item.Checks) == 0 {
+			return ErrMissingEvidence
+		}
+		for _, check := range item.Checks {
+			if check.ExitCode != 0 {
+				return ErrMissingEvidence
+			}
+		}
+		if item.MinimumCoverage != nil && (item.Coverage == nil || *item.Coverage < *item.MinimumCoverage) {
+			return ErrMissingEvidence
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		sandbox := filepath.Join(filepath.Dir(filepath.Dir(e.store.root)), filepath.FromSlash(bolt.SandboxPath))
+		head, err := runGit(ctx, sandbox, "rev-parse", "HEAD")
+		if err != nil {
+			return fmt.Errorf("workflow: verify gate commit: %w", err)
+		}
+		if strings.TrimSpace(head) != item.Commit {
+			return ErrStaleEvidence
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: lean delegation requires a verified passing contract-integration gate", ErrMissingEvidence)
 }
 
 func randomID(prefix string) (string, error) {

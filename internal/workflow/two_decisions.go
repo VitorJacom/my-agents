@@ -12,7 +12,17 @@ import (
 // later Bolt in that wave still needs the original, current specification.
 func hasApprovedPlan(state WorkflowState) bool {
 	if state.TwoDecisions {
-		return hasCurrentApproval(state, GateInception) || hasCurrentApproval(state, GateBoltPlan)
+		if hasCurrentApproval(state, GateInception) {
+			return true
+		}
+		for i := range state.Bolts {
+			s := state
+			s.BoltIndex = i
+			if hasCurrentApproval(s, GateBoltPlan) {
+				return true
+			}
+		}
+		return false
 	}
 	if !hasCurrentApproval(state, GateInception) {
 		return false
