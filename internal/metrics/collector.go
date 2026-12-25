@@ -383,7 +383,8 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&markdown, "markdown", false, "Render report as GitHub-Flavored Markdown")
 	fs.StringVar(&brainDir, "brain-dir", "", "Antigravity CLI brain directory (required unless MYA_BRAIN_DIR is set)")
 	workflowID := fs.String("workflow", "", "Workflow ID for a local efficiency report")
-	repo := fs.String("repo", ".", "Repository root for --workflow")
+	allWorkflows := fs.Bool("all", false, "Aggregate quality report across all workflows in --repo")
+	repo := fs.String("repo", ".", "Repository root for --workflow or --all")
 	jsonOutput := fs.Bool("json", false, "Render the workflow report as JSON")
 	auditPath := fs.String("audit", "", "Project audit JSONL file (requires --labels)")
 	labelsPath := fs.String("labels", "", "Project labels JSONL file (requires --audit)")
@@ -396,18 +397,53 @@ func RunCLI(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var agentMode, workflowMode, emptyFlag bool
+	var agentMode, workflowMode, allMode, sharedWorkflowFlag, allConflict, emptyFlag bool
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "agents", "task", "issue", "brain-dir", "markdown":
 			agentMode = true
+			allConflict = true
+		case "all":
+			allMode = true
+		case "repo", "json":
+			sharedWorkflowFlag = true
+			emptyFlag = emptyFlag || strings.TrimSpace(f.Value.String()) == ""
 		default:
 			workflowMode = true
+			allConflict = true
 			emptyFlag = emptyFlag || strings.TrimSpace(f.Value.String()) == ""
 		}
 	})
+	if allMode {
+		if fs.NArg() != 0 || allConflict || emptyFlag {
+			fmt.Fprintln(stderr, "Use --all apenas com --repo e --json (não combine com --workflow, --agents, --audit, --labels, --token-map, --brain-dir, --task, --issue ou --markdown)")
+			return 1
+		}
+		if !*allWorkflows {
+			fmt.Fprintln(stderr, "Informe --all para gerar o relatório agregado de qualidade")
+			return 1
+		}
+		report, err := QualityReport(*repo)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if *jsonOutput {
+			err = json.NewEncoder(stdout).Encode(report)
+		} else {
+			_, err = fmt.Fprint(stdout, RenderQualityReport(report))
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if sharedWorkflowFlag {
+		workflowMode = true
+	}
 	if fs.NArg() != 0 || (workflowMode && agentMode) || emptyFlag {
-		fmt.Fprintln(stderr, "Use --workflow ID ou --agents JSON com as opções correspondentes")
+		fmt.Fprintln(stderr, "Use --all, --workflow ID ou --agents JSON com as opções correspondentes")
 		return 1
 	}
 	if workflowMode {
