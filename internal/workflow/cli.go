@@ -154,7 +154,17 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fs.PrintDefaults()
 		}
 	}
-	if err := fs.Parse(rest); err != nil {
+	type boolFlagger interface {
+		IsBoolFlag() bool
+	}
+	valueFlags := make(map[string]bool)
+	fs.VisitAll(func(f *flag.Flag) {
+		if bf, ok := f.Value.(boolFlagger); ok && bf.IsBoolFlag() {
+			return
+		}
+		valueFlags[f.Name] = true
+	})
+	if err := fs.Parse(reorderInterspersedFlags(rest, valueFlags)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
@@ -171,7 +181,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			delegationSet = true
 		}
 	})
-	if *twoDecisions && action != "start" {
+	if twoDecisionsSet && action != "start" {
 		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
 	}
 	if delegationSet && action != "start" {
@@ -352,6 +362,80 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	return 1
 }
 
+// reorderInterspersedFlags moves flag tokens placed after positional arguments
+// ahead of them so Go's flag.FlagSet accepts forms like "report wf-123 --json".
+// Reordering stops at the "--" flag terminator.
+func reorderInterspersedFlags(args []string, valueFlags map[string]bool) []string {
+	var flags []string
+	var positionals []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			out := make([]string, 0, len(args))
+			out = append(out, flags...)
+			out = append(out, "--")
+			out = append(out, positionals...)
+			out = append(out, args[i+1:]...)
+			return out
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			flags = append(flags, arg)
+			if !strings.Contains(arg, "=") {
+				name := arg[1:]
+				if strings.HasPrefix(arg, "--") {
+					name = arg[2:]
+				}
+				if valueFlags[name] && i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	out := make([]string, 0, len(args))
+	out = append(out, flags...)
+	out = append(out, positionals...)
+	return out
+}
+
+var unknownFieldHints = map[string]string{
+	"phase":      `did you mean "stage"?`,
+	"summary":    `did you mean "findings"?`,
+	"notes":      `did you mean "findings"?`,
+	"message":    `did you mean "findings"?`,
+	"status":     `did you mean "outcome"?`,
+	"result":     `did you mean "outcome"?`,
+	"bolt":       `did you mean "bolt_id"?`,
+	"sandbox":    `did you mean "sandbox_path"?`,
+	"context":    `did you mean "context_id"?`,
+	"checks":     `did you mean "evidence"?`,
+	"depends_on": `did you mean "dependencies"?`,
+	"name":       `did you mean "command" (for EvidenceCheck)?`,
+}
+
+func unknownFieldSuggestion(err error) string {
+	if err == nil {
+		return ""
+	}
+	const prefix = `json: unknown field "`
+	msg := err.Error()
+	idx := strings.Index(msg, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := msg[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	if hint, ok := unknownFieldHints[rest[:end]]; ok {
+		return hint
+	}
+	return ""
+}
+
 func decodeWorkflowInput(r io.Reader, target any) error {
 	if r == nil {
 		return fmt.Errorf("JSON input is required on stdin (valid outcomes: complete, needs-revision, failed; example: %s)", reportJSONExample)
@@ -359,6 +443,9 @@ func decodeWorkflowInput(r io.Reader, target any) error {
 	decoder := json.NewDecoder(io.LimitReader(r, maxWorkflowInputBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
+		if hint := unknownFieldSuggestion(err); hint != "" {
+			return fmt.Errorf("invalid JSON input: %w (%s; valid outcomes: complete, needs-revision, failed; example: %s)", err, hint, reportJSONExample)
+		}
 		return fmt.Errorf("invalid JSON input: %w (valid outcomes: complete, needs-revision, failed; example: %s)", err, reportJSONExample)
 	}
 	var trailing any
@@ -395,6 +482,27 @@ func emitWorkflowOutput(stdout, stderr io.Writer, asJSON bool, action string, va
 		fmt.Fprintln(stdout)
 		if value.Directive.EventID != "" {
 			fmt.Fprintf(stdout, "Approval event: %s (%s)\n", value.Directive.EventID, value.Directive.Fingerprint)
+		}
+	}
+	if action == "status" {
+		hasAmendments := false
+		for _, bolt := range state.Bolts {
+			if len(bolt.TargetAmendments) > 0 {
+				hasAmendments = true
+				break
+			}
+		}
+		if hasAmendments {
+			fmt.Fprintln(stdout, "Target amendments:")
+			for _, bolt := range state.Bolts {
+				for _, am := range bolt.TargetAmendments {
+					if am.Reason != "" {
+						fmt.Fprintf(stdout, "  - %s: +%s (%s)\n", bolt.ID, strings.Join(am.Paths, ", "), am.Reason)
+					} else {
+						fmt.Fprintf(stdout, "  - %s: +%s\n", bolt.ID, strings.Join(am.Paths, ", "))
+					}
+				}
+			}
 		}
 	}
 	return 0

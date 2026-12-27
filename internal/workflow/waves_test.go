@@ -81,6 +81,9 @@ func TestBuildExecutionWavesRejectsInvalidBolts(t *testing.T) {
 		{name: "duplicate id", bolts: []Bolt{{ID: "same", TargetFiles: []string{"a.go"}}, {ID: "same", TargetFiles: []string{"b.go"}}}},
 		{name: "empty target", bolts: []Bolt{{ID: "empty-target"}}},
 		{name: "unsafe target", bolts: []Bolt{{ID: "unsafe", TargetFiles: []string{"../outside.go"}}}},
+		{name: "reserved git target", bolts: []Bolt{{ID: "reserved-git", TargetFiles: []string{".git/config"}}}},
+		{name: "reserved mya json", bolts: []Bolt{{ID: "reserved-cfg", TargetFiles: []string{".mya.json"}}}},
+		{name: "arbitrary glob", bolts: []Bolt{{ID: "glob", TargetFiles: []string{"internal/*.go"}}}},
 		{name: "unknown dependency", bolts: []Bolt{{ID: "dependent", Dependencies: []string{"missing"}, TargetFiles: []string{"a.go"}}}},
 		{name: "dependency cycle", bolts: []Bolt{{ID: "one", Dependencies: []string{"two"}, TargetFiles: []string{"a.go"}}, {ID: "two", Dependencies: []string{"one"}, TargetFiles: []string{"b.go"}}}},
 	}
@@ -90,5 +93,21 @@ func TestBuildExecutionWavesRejectsInvalidBolts(t *testing.T) {
 				t.Fatal("BuildExecutionWaves() expected an error")
 			}
 		})
+	}
+}
+
+func TestBuildExecutionWavesDetectsDirectoryAndGlobOverlap(t *testing.T) {
+	bolts := []Bolt{
+		{ID: "dir-glob", TargetFiles: []string{"src/core/**"}},
+		{ID: "child-file", TargetFiles: []string{"src/core/file.go"}},
+		{ID: "sibling-dir", TargetFiles: []string{"src/core2/file.go"}},
+	}
+	waves, err := BuildExecutionWaves(bolts, 3)
+	if err != nil {
+		t.Fatalf("BuildExecutionWaves() error = %v", err)
+	}
+	want := [][]string{{"dir-glob", "sibling-dir"}, {"child-file"}}
+	if !reflect.DeepEqual(waves, want) {
+		t.Fatalf("waves = %#v, want %#v", waves, want)
 	}
 }

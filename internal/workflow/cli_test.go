@@ -287,3 +287,174 @@ func TestRunCLIUsageAndErrorPaths(t *testing.T) {
 type errorWriter struct{}
 
 func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestReorderInterspersedFlags(t *testing.T) {
+	valueFlags := map[string]bool{"repo": true, "comment": true}
+
+	cases := []struct {
+		name string
+		in   []string
+		want []string
+	}{
+		{
+			name: "bool flag after positional",
+			in:   []string{"wf-123", "--json"},
+			want: []string{"--json", "wf-123"},
+		},
+		{
+			name: "value and bool flags after positional",
+			in:   []string{"wf-123", "--repo", "/path/to/repo", "--json"},
+			want: []string{"--repo", "/path/to/repo", "--json", "wf-123"},
+		},
+		{
+			name: "equals value flag after positional",
+			in:   []string{"wf-123", "--repo=/path", "--json"},
+			want: []string{"--repo=/path", "--json", "wf-123"},
+		},
+		{
+			name: "value flag taking dash-prefixed value",
+			in:   []string{"wf-123", "--comment", "-not-a-flag", "--json"},
+			want: []string{"--comment", "-not-a-flag", "--json", "wf-123"},
+		},
+		{
+			name: "stops reordering at double-dash terminator",
+			in:   []string{"wf-123", "--", "--json"},
+			want: []string{"--", "wf-123", "--json"},
+		},
+		{
+			name: "flags before terminator preserved and after untouched",
+			in:   []string{"--repo", "/path", "--", "-weird-id", "--json"},
+			want: []string{"--repo", "/path", "--", "-weird-id", "--json"},
+		},
+		{
+			name: "bare dash is positional",
+			in:   []string{"-", "--json"},
+			want: []string{"--json", "-"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reorderInterspersedFlags(tc.in, valueFlags)
+			if len(got) != len(tc.want) {
+				t.Fatalf("reorderInterspersedFlags(%v) = %v, want %v", tc.in, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("reorderInterspersedFlags(%v) = %v, want %v", tc.in, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestRunCLIInterspersedFlagsAndTerminator(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{Intent: "interspersed flags", Scope: ScopeQuick}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// status <id> --repo <root> --json
+	var stdout, stderr bytes.Buffer
+	rc := RunCLI(context.Background(), []string{"status", state.ID, "--repo", root, "--json"}, nil, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("status interspersed rc=%d stderr=%s", rc, stderr.String())
+	}
+	var statusOut cliOutput
+	if err := json.Unmarshal(stdout.Bytes(), &statusOut); err != nil || statusOut.State == nil || statusOut.State.ID != state.ID {
+		t.Fatalf("unexpected interspersed status JSON: err=%v out=%+v raw=%s", err, statusOut, stdout.String())
+	}
+
+	// report <id> --repo <root> --json
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunCLI(context.Background(), []string{"report", state.ID, "--repo", root, "--json"}, strings.NewReader(`{"stage":"initialize","outcome":"complete"}`), &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("report interspersed rc=%d stderr=%s", rc, stderr.String())
+	}
+	var reportOut cliOutput
+	if err := json.Unmarshal(stdout.Bytes(), &reportOut); err != nil || reportOut.State == nil || reportOut.State.Stage != StageSpecify {
+		t.Fatalf("unexpected interspersed report JSON: err=%v out=%+v raw=%s", err, reportOut, stdout.String())
+	}
+
+	// -- terminator prevents --json from being parsed as a flag (becomes extra positional).
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunCLI(context.Background(), []string{"status", "--repo", root, state.ID, "--", "--json"}, nil, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatalf("expected non-zero exit when --json follows -- terminator, got stdout=%s", stdout.String())
+	}
+}
+
+func TestDecodeWorkflowInputUnknownFieldSuggestions(t *testing.T) {
+	cases := []struct {
+		payload string
+		want    string
+	}{
+		{`{"phase":"initialize","outcome":"complete"}`, `did you mean "stage"?`},
+		{`{"stage":"review","outcome":"complete","summary":["ok"]}`, `did you mean "findings"?`},
+		{`{"stage":"review","outcome":"complete","notes":["ok"]}`, `did you mean "findings"?`},
+		{`{"stage":"review","outcome":"complete","message":"ok"}`, `did you mean "findings"?`},
+		{`{"stage":"initialize","status":"complete"}`, `did you mean "outcome"?`},
+		{`{"stage":"initialize","result":"complete"}`, `did you mean "outcome"?`},
+		{`{"stage":"implement","outcome":"complete","bolt":"bolt-1"}`, `did you mean "bolt_id"?`},
+		{`{"stage":"prepare_sandbox","outcome":"complete","sandbox":".worktrees/b1"}`, `did you mean "sandbox_path"?`},
+		{`{"stage":"implement","outcome":"complete","context":"ctx-1"}`, `did you mean "context_id"?`},
+		{`{"stage":"verify","outcome":"complete","checks":[]}`, `did you mean "evidence"?`},
+		{`{"stage":"specify","outcome":"complete","bolts":[{"id":"b1","depends_on":["b0"]}]}`, `did you mean "dependencies"?`},
+		{`{"stage":"verify","outcome":"complete","evidence":[{"gate":"unit","verdict":"PASS","checks":[{"name":"go test","exit_code":0}]}]}`, `did you mean "command" (for EvidenceCheck)?`},
+	}
+
+	for _, tc := range cases {
+		var result StageResult
+		err := decodeWorkflowInput(strings.NewReader(tc.payload), &result)
+		if err == nil {
+			t.Fatalf("payload %s: expected error", tc.payload)
+		}
+		if !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("payload %s: error %q missing suggestion %q", tc.payload, err.Error(), tc.want)
+		}
+	}
+
+	// Unmapped unknown field does not emit a false suggestion.
+	var result StageResult
+	err := decodeWorkflowInput(strings.NewReader(`{"stage":"initialize","outcome":"complete","totally_bogus":1}`), &result)
+	if err == nil || strings.Contains(err.Error(), "did you mean") {
+		t.Fatalf("unmapped field: got err=%v", err)
+	}
+}
+
+func TestCLIStatusPrintsTargetAmendments(t *testing.T) {
+	root, engine, state, _ := setupLeanBoltAtImplement(t, true, DelegationLean)
+	now := time.Now().UTC()
+
+	// Before any amendment, text status omits Target amendments section.
+	var stdout, stderr bytes.Buffer
+	rc := RunCLI(context.Background(), []string{"status", state.ID, "--repo", root}, nil, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("status before amend rc=%d stderr=%s", rc, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Target amendments:") {
+		t.Fatalf("unexpected Target amendments section before any amendment: %s", stdout.String())
+	}
+
+	// Amend targets mid-flight.
+	if _, err := engine.AmendBoltTargets(state.ID, "bolt-1", []string{"internal/extra.go", "internal/extra_test.go"}, "cover edge case", now); err != nil {
+		t.Fatalf("AmendBoltTargets error = %v", err)
+	}
+
+	// Text status now displays Bolt ID, added paths, and reason.
+	stdout.Reset()
+	stderr.Reset()
+	rc = RunCLI(context.Background(), []string{"status", state.ID, "--repo", root}, nil, &stdout, &stderr)
+	if rc != 0 {
+		t.Fatalf("status after amend rc=%d stderr=%s", rc, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"Target amendments:", "bolt-1", "internal/extra.go, internal/extra_test.go", "cover edge case"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+}

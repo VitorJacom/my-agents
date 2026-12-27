@@ -36,7 +36,9 @@ O AI-DLC usa ciclos curtos chamados **Bolts**. Aqui, o trabalho passa por cinco 
 | **4. Construction** | Implementar Bolts em worktrees isoladas e verificar cada resultado | `implement-change`, `mya sandbox`, `mya guard` e `mya gate` sustentam execução e QA |
 | **5. Operation** | Revisar o diff, evidências e riscos para decidir a entrega | `review-change` prepara a decisão; merge, PR e deploy seguem sob comando humano |
 
-Para um único Bolt, use `mya workflow start --scope quick --two-decisions --intent "resultado desejado"`. Aprove o plano completo em Inception e, após revisão e resumo, o resultado verificado no sandbox. Alterações no plano ou no resultado exigem nova aprovação. Sem a opção, valem os gates habituais.
+Nos escopos `quick` e `feature` sem Ideation, o modo `--two-decisions` vem ativado por padrão (`mya workflow start --scope quick --intent "resultado desejado"`): aprove o plano completo em Inception e, após revisão e resumo, o resultado verificado no sandbox. Sem `--runtime` e `MYA_RUNTIME`, `mya workflow start` detecta automaticamente os runtimes Codex e AGY (`ANTIGRAVITY_*` / `AGY_*`). Para desativar o modo, use `--two-decisions=false` ou defina `runtime_defaults.<runtime>.two_decisions: false` em `~/.config/mya/config.json`.
+
+Em `--two-decisions`, ajustes de escopo no meio da execução com `amend-targets --comment` não bloqueiam o fluxo e expõem os arquivos adicionados e os motivos em `workflow status`, na revisão e no gate final de Operation. Demais alterações no plano ou no resultado exigem nova aprovação; com `--two-decisions=false` (ou em `deep` / com Ideation), valem os gates habituais.
 
 A camada semântica mantém as instruções curtas e construtivas. A camada determinística em Go aplica os limites observáveis: estado de workflow, escopo das worktrees, comandos autorizados, Golden Rule e gates.
 

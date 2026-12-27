@@ -1,11 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ErrWorkflowWriteBlocked means a file write is outside every active workflow's
@@ -67,6 +69,9 @@ func (e *Engine) AuthorizeWrite(targetPath string) error {
 			if err := e.verifyArtifacts(state); err != nil {
 				return fmt.Errorf("workflow: approved specification is no longer valid: %w", err)
 			}
+		}
+		if matchingMergeConflictBolt(repoRoot, target, state) != nil {
+			return nil
 		}
 		if state.Status == StatusActive && state.Stage == StageVerify && state.PendingApproval == nil {
 			return fmt.Errorf("%w: verification may add new protected test files only", ErrWorkflowVerificationWriteBlocked)
@@ -245,31 +250,19 @@ func isWorkflowArtifactTarget(repoRoot, target string, state WorkflowState) bool
 }
 
 func isWorkflowSandboxTarget(repoRoot, target string, state WorkflowState) bool {
-	seen := make(map[int]struct{})
-	check := func(idx int) bool {
-		if idx < 0 || idx >= len(state.Bolts) {
-			return false
-		}
-		if _, ok := seen[idx]; ok {
-			return false
-		}
-		seen[idx] = struct{}{}
-		bolt := state.Bolts[idx]
+	for _, bolt := range state.Bolts {
 		if strings.TrimSpace(bolt.SandboxPath) == "" {
-			return false
+			continue
 		}
 		sandbox, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath)))
 		if err != nil {
-			return false
+			continue
 		}
-		return insideDirectory(target, sandbox)
-	}
-	for _, idx := range activeWaveBoltIndices(state) {
-		if check(idx) {
+		if insideDirectory(target, sandbox) {
 			return true
 		}
 	}
-	return check(state.BoltIndex)
+	return false
 }
 
 func authorizedArtifactWrite(repoRoot, target string, state WorkflowState) bool {
@@ -294,15 +287,25 @@ func authorizedBoltWrite(repoRoot, target string, state WorkflowState) bool {
 }
 
 func matchingAuthorizedBolt(repoRoot, target string, state WorkflowState) *Bolt {
-	if state.Status != StatusActive || state.PendingApproval != nil || (state.Stage != StageImplement && state.Stage != StageVerify) {
+	if state.Status != StatusActive || state.PendingApproval != nil {
 		return nil
 	}
 	if !hasApprovedPlan(state) {
 		return nil
 	}
+	if bolt := matchingMergeConflictBolt(repoRoot, target, state); bolt != nil {
+		return bolt
+	}
+	if state.Stage != StageImplement && state.Stage != StageVerify {
+		return nil
+	}
 	if state.Stage == StageImplement {
+		activeSandboxes := ActiveConstructionBoltSandboxes(state)
 		for _, idx := range activeWaveBoltIndices(state) {
 			bolt := state.Bolts[idx]
+			if !activeSandboxes[cleanRelativePath(bolt.SandboxPath)] {
+				continue
+			}
 			if worker, ok := workerRecordFor(state, bolt.ID); ok && worker.Status == WorkerReported && validSHA256(bolt.ImplementationFingerprint) {
 				continue
 			}
@@ -323,6 +326,85 @@ func matchingAuthorizedBolt(repoRoot, target string, state WorkflowState) *Bolt 
 	return nil
 }
 
+func matchingMergeConflictBolt(repoRoot, target string, state WorkflowState) *Bolt {
+	if state.Status != StatusActive || state.PendingApproval != nil || !hasApprovedPlan(state) {
+		return nil
+	}
+	if state.Phase != PhaseConstruction && state.Stage != StageOperationSummary {
+		return nil
+	}
+	for idx := range state.Bolts {
+		if authorizedMergeConflictWriteAtIndex(repoRoot, target, state, idx) {
+			b := state.Bolts[idx]
+			return &b
+		}
+	}
+	return nil
+}
+
+func authorizedMergeConflictWriteAtIndex(repoRoot, target string, state WorkflowState, idx int) bool {
+	if idx < 0 || idx >= len(state.Bolts) {
+		return false
+	}
+	bolt := state.Bolts[idx]
+	if strings.TrimSpace(bolt.SandboxPath) == "" || strings.TrimSpace(bolt.BaseCommit) == "" {
+		return false
+	}
+	sandbox, err := canonicalPath(filepath.Join(repoRoot, filepath.FromSlash(bolt.SandboxPath)))
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(sandbox, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	rel = normalizePolicyPath(rel)
+	if isReservedTargetPath(rel) {
+		return false
+	}
+	conflicts, active := activeMergeConflictFiles(sandbox)
+	if !active || len(conflicts) == 0 {
+		return false
+	}
+	for _, conflictFile := range conflicts {
+		if rel == conflictFile {
+			candidate := filepath.Join(sandbox, filepath.FromSlash(rel))
+			if info, statErr := os.Lstat(candidate); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
+				return false
+			}
+			canonicalCandidate, canonErr := canonicalPath(candidate)
+			return canonErr == nil && canonicalCandidate == target && insideDirectory(canonicalCandidate, sandbox)
+		}
+	}
+	return false
+}
+
+func activeMergeConflictFiles(sandboxDir string) ([]string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := runGit(ctx, sandboxDir, "rev-parse", "--verify", "-q", "MERGE_HEAD"); err != nil {
+		return nil, false
+	}
+	out, err := runGit(ctx, sandboxDir, "diff", "--name-only", "--diff-filter=U")
+	if err != nil {
+		return nil, true
+	}
+	lines := strings.Split(out, "\n")
+	files := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		cleaned := cleanRelativePath(trimmed)
+		if !safeRelativePath(trimmed) || cleaned == "" || cleaned == "." || isReservedTargetPath(cleaned) {
+			continue
+		}
+		files = append(files, cleaned)
+	}
+	return files, true
+}
+
 func authorizedBoltWriteAtIndex(repoRoot, target string, state WorkflowState, idx int) bool {
 	if idx < 0 || idx >= len(state.Bolts) {
 		return false
@@ -341,11 +423,25 @@ func authorizedBoltWriteAtIndex(repoRoot, target string, state WorkflowState, id
 		return false
 	}
 	rel = normalizePolicyPath(rel)
+	if isReservedTargetPath(rel) {
+		return false
+	}
 	for _, allowed := range bolt.TargetFiles {
-		normalized := normalizePolicyPath(allowed)
-		if rel == normalized || isAllowedDirectoryTarget(sandbox, allowed, normalized, rel) {
+		normAllowed, normErr := normalizeTargetPath(allowed)
+		if normErr != nil {
+			normAllowed = normalizePolicyPath(allowed)
+		}
+		isExplicitDir := strings.HasSuffix(normAllowed, "/")
+		dirPrefix := strings.TrimSuffix(normAllowed, "/")
+		if !isExplicitDir && rel == dirPrefix {
 			return true
 		}
+		if isAllowedDirectoryTarget(sandbox, normAllowed, dirPrefix, rel) {
+			return true
+		}
+	}
+	if state.Status == StatusActive && state.PendingApproval == nil && (state.Phase == PhaseConstruction || state.Stage == StageOperationSummary) {
+		return authorizedMergeConflictWriteAtIndex(repoRoot, target, state, idx)
 	}
 	return false
 }

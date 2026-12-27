@@ -527,6 +527,12 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			return Directive{}, fmt.Errorf("%w: operation_summary artifact is required", ErrMissingArtifacts)
 		}
 		if state.TwoDecisions {
+			verified := VerifiedBoltSandboxes(state)
+			for _, bolt := range state.Bolts {
+				if !verified[cleanRelativePath(bolt.SandboxPath)] {
+					return Directive{}, fmt.Errorf("%w: Bolt %q sandbox is not verified", ErrMissingEvidence, bolt.ID)
+				}
+			}
 			if err := e.verifyQuickResult(state); err != nil {
 				return Directive{}, err
 			}
@@ -825,6 +831,67 @@ func ActiveWaveBoltIndices(state WorkflowState) []int {
 	return activeWaveBoltIndices(state)
 }
 
+// ActiveConstructionBoltSandboxes returns the set of Bolt sandbox names and
+// clean relative paths for active-wave Bolts currently in Construction
+// (implement, verify, or review).
+func ActiveConstructionBoltSandboxes(state WorkflowState) map[string]bool {
+	active := make(map[string]bool)
+	if state.Status != StatusActive || state.PendingApproval != nil || state.Phase != PhaseConstruction {
+		return active
+	}
+	if state.Stage != StageImplement && state.Stage != StageVerify && state.Stage != StageReview {
+		return active
+	}
+	for _, idx := range activeWaveBoltIndices(state) {
+		if idx < state.BoltIndex || idx < 0 || idx >= len(state.Bolts) {
+			continue
+		}
+		addSandboxEntries(active, state.Bolts[idx].SandboxPath)
+	}
+	return active
+}
+
+// VerifiedBoltSandboxes returns the set of Bolt sandbox names and clean
+// relative paths that have completed technical verification and review.
+// In two-decisions mode, this includes Bolts with index < state.BoltIndex or
+// all Bolts in PhaseOperation/StatusComplete. In legacy mode, it delegates to
+// ApprovedBoltSandboxes.
+func VerifiedBoltSandboxes(state WorkflowState) map[string]bool {
+	if !state.TwoDecisions {
+		return ApprovedBoltSandboxes(state)
+	}
+	verified := make(map[string]bool)
+	if state.Status == StatusRejected || state.Status == StatusCanceled {
+		return verified
+	}
+	limit := 0
+	switch state.Phase {
+	case PhaseConstruction:
+		limit = state.BoltIndex
+	case PhaseOperation:
+		limit = len(state.Bolts)
+	}
+	if state.Status == StatusComplete {
+		limit = len(state.Bolts)
+	}
+	if limit > len(state.Bolts) {
+		limit = len(state.Bolts)
+	}
+	for i := 0; i < limit; i++ {
+		addSandboxEntries(verified, state.Bolts[i].SandboxPath)
+	}
+	return verified
+}
+
+func addSandboxEntries(dst map[string]bool, rawPath string) {
+	sandbox := cleanRelativePath(rawPath)
+	if sandbox == "" || sandbox == "." || !strings.HasPrefix(sandbox, ".worktrees/") {
+		return
+	}
+	dst[sandbox] = true
+	dst[filepath.Base(filepath.FromSlash(sandbox))] = true
+}
+
 // ApprovedBoltSandboxes returns the set of Bolt sandbox names and clean
 // relative paths whose result has already been approved.
 func ApprovedBoltSandboxes(state WorkflowState) map[string]bool {
@@ -938,44 +1005,129 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 	if boltIdx < 0 {
 		return Directive{}, fmt.Errorf("%w: unknown Bolt %q", ErrInvalidRequest, boltID)
 	}
+	inActiveWave := false
+	for _, idx := range activeWaveBoltIndices(state) {
+		if idx == boltIdx {
+			inActiveWave = true
+			break
+		}
+	}
+	if !inActiveWave {
+		return Directive{}, fmt.Errorf("%w: Bolt %q is not in the active construction wave", ErrInvalidTransition, boltID)
+	}
 	if len(addTargets) == 0 {
 		return Directive{}, fmt.Errorf("%w: at least one target path is required", ErrInvalidRequest)
 	}
 
 	existing := make(map[string]struct{}, len(state.Bolts[boltIdx].TargetFiles))
 	for _, p := range state.Bolts[boltIdx].TargetFiles {
-		existing[cleanRelativePath(p)] = struct{}{}
+		if norm, normErr := normalizeTargetPath(p); normErr == nil {
+			existing[norm] = struct{}{}
+		} else {
+			existing[cleanRelativePath(p)] = struct{}{}
+		}
 	}
 	added := make([]string, 0, len(addTargets))
 	for _, raw := range addTargets {
-		cleaned := cleanRelativePath(raw)
-		if err := validateAmendTargetPath(raw, cleaned); err != nil {
-			return Directive{}, err
+		normalized, normErr := normalizeTargetPath(raw)
+		if normErr != nil {
+			return Directive{}, normErr
 		}
-		if _, dup := existing[cleaned]; dup {
+		if _, dup := existing[normalized]; dup {
 			continue
 		}
-		existing[cleaned] = struct{}{}
-		added = append(added, cleaned)
+		existing[normalized] = struct{}{}
+		added = append(added, normalized)
 	}
 	if len(added) == 0 {
 		return Directive{}, fmt.Errorf("%w: no new target paths to add", ErrInvalidRequest)
+	}
+	reason := strings.TrimSpace(comment)
+	if state.TwoDecisions && reason == "" {
+		return Directive{}, fmt.Errorf("%w: amend-targets in two-decisions mode requires a non-empty reason (--comment)", ErrInvalidRequest)
+	}
+	if len(state.ExecutionWaves) > 0 {
+		for _, wave := range state.ExecutionWaves {
+			inWave := false
+			for _, id := range wave {
+				if id == boltID {
+					inWave = true
+					break
+				}
+			}
+			if !inWave {
+				continue
+			}
+			for _, siblingID := range wave {
+				if siblingID == boltID {
+					continue
+				}
+				for _, other := range state.Bolts {
+					if other.ID != siblingID {
+						continue
+					}
+					for _, p := range added {
+						for _, otherPath := range other.TargetFiles {
+							if pathsOverlap(p, otherPath) {
+								return Directive{}, fmt.Errorf("%w: target path %q overlaps Bolt %q in the same wave", ErrInvalidRequest, p, other.ID)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	state, err = cloneState(state)
 	if err != nil {
 		return Directive{}, err
 	}
-	state.Bolts[boltIdx].TargetFiles = cleanPaths(append(state.Bolts[boltIdx].TargetFiles, added...))
-	state.Bolts[boltIdx].ImplementationFingerprint = ""
-	if state.Bolts[boltIdx].SandboxPath != "" {
-		setWorkerState(&state, state.Bolts[boltIdx].ID, "implementer", "", state.Bolts[boltIdx].SandboxPath, WorkerActive, false, now.UTC())
+	bolt := &state.Bolts[boltIdx]
+	if state.TwoDecisions && len(bolt.OriginalTargetFiles) == 0 {
+		bolt.OriginalTargetFiles = append([]string(nil), bolt.TargetFiles...)
 	}
-	state.BoltIndex = boltIdx
+	bolt.TargetFiles = cleanTargetPaths(append(bolt.TargetFiles, added...))
+	if len(state.ExecutionWaves) > 0 {
+		waves, waveErr := BuildExecutionWaves(state.Bolts, defaultMaxConcurrentBolts)
+		if waveErr != nil || !equalExecutionWaves(waves, state.ExecutionWaves) {
+			return Directive{}, fmt.Errorf("%w: target amendment conflicts with execution wave plan", ErrInvalidRequest)
+		}
+	}
+	if state.TwoDecisions {
+		bolt.TargetAmendments = append(bolt.TargetAmendments, TargetAmendment{
+			Paths:  append([]string(nil), added...),
+			Reason: reason,
+			Stage:  state.Stage,
+			At:     now.UTC(),
+		})
+		bolt.ImplementationFingerprint = ""
+		if bolt.SandboxPath != "" {
+			setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerActive, false, now.UTC())
+		}
+		if boltIdx < state.BoltIndex {
+			state.BoltIndex = boltIdx
+		}
+		state.Stage = StageImplement
+		state.Status = StatusActive
+		state.PendingApproval = nil
+		state.UpdatedAt = now.UTC()
+		if err := e.store.Commit(state, "bolt_targets_amended", now.UTC()); err != nil {
+			return Directive{}, err
+		}
+		return e.directiveFor(state)
+	}
+
+	bolt.ImplementationFingerprint = ""
+	if bolt.SandboxPath != "" {
+		setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerActive, false, now.UTC())
+	}
+	if boltIdx < state.BoltIndex {
+		state.BoltIndex = boltIdx
+	}
 	state.Stage = StageApproveBolt
 	subject := fmt.Sprintf("Approve amended target_files for Bolt %s: %s", boltID, strings.Join(added, ", "))
-	if trimmed := strings.TrimSpace(comment); trimmed != "" {
-		subject += " (" + trimmed + ")"
+	if reason != "" {
+		subject += " (" + reason + ")"
 	}
 	if err := e.requestApproval(&state, GateBoltPlan, StageApproveBolt, subject, now.UTC()); err != nil {
 		return Directive{}, err
@@ -985,18 +1137,6 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 		return Directive{}, err
 	}
 	return e.directiveFor(state)
-}
-
-func validateAmendTargetPath(raw, cleaned string) error {
-	if !safeRelativePath(raw) || cleaned == "" || cleaned == "." {
-		return fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
-	}
-	if cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") ||
-		cleaned == ".mya" || strings.HasPrefix(cleaned, ".mya/") ||
-		cleaned == ".worktrees" || strings.HasPrefix(cleaned, ".worktrees/") {
-		return fmt.Errorf("%w: target path %q is in a reserved directory", ErrInvalidRequest, raw)
-	}
-	return nil
 }
 
 func (e *Engine) requestApproval(state *WorkflowState, gate ApprovalGate, stage Stage, subject string, now time.Time) error {
@@ -1031,7 +1171,11 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		if state.PendingApproval == nil {
 			return Directive{}, fmt.Errorf("%w: approval state has no pending gate", ErrCorruptState)
 		}
-		return Directive{Kind: DirectiveAskHuman, Phase: state.Phase, Stage: state.Stage, Task: state.PendingApproval.Subject, EventID: state.PendingApproval.EventID, Fingerprint: state.PendingApproval.Fingerprint}, nil
+		dir := Directive{Kind: DirectiveAskHuman, Phase: state.Phase, Stage: state.Stage, Task: state.PendingApproval.Subject, EventID: state.PendingApproval.EventID, Fingerprint: state.PendingApproval.Fingerprint}
+		if state.PendingApproval.Gate == GateOperation {
+			dir.Amendments = allAmendmentSummaries(state)
+		}
+		return dir, nil
 	case StatusActive:
 	default:
 		return Directive{}, fmt.Errorf("%w: unknown workflow status %q", ErrCorruptState, state.Status)
@@ -1043,7 +1187,11 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 	}
 	switch state.Stage {
 	case StageInitialize, StageIdeate, StageSpecify, StageOperationSummary:
-		return Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}, nil
+		dir := Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}
+		if state.Stage == StageOperationSummary {
+			dir.Amendments = allAmendmentSummaries(state)
+		}
+		return dir, nil
 	case StagePrepareSandbox:
 		dir := Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Tasks: buildWaveSandboxTasks(state), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}
 		if overlaps, err := e.OverlappingWorkflowTargets(state.ID); err == nil && len(overlaps) > 0 {
@@ -1075,12 +1223,41 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		dir.Tasks = buildWaveVerifyTasks(state)
 		return dir, nil
 	case StageReview:
-		return dispatchDirective(state, "reviewer", "Review the Bolt diff and evidence in an independent context"), nil
+		dir := dispatchDirective(state, "reviewer", "Review the Bolt diff and evidence in an independent context")
+		if bolt := currentBolt(state); bolt != nil {
+			dir.Amendments = amendmentSummariesForBolt(*bolt)
+		}
+		return dir, nil
 	case StageApproveBolt:
 		return Directive{}, fmt.Errorf("%w: Bolt approval has no pending approval event", ErrCorruptState)
 	default:
 		return Directive{}, fmt.Errorf("%w: unknown stage %q", ErrCorruptState, state.Stage)
 	}
+}
+
+func amendmentSummariesForBolt(bolt Bolt) []BoltAmendmentSummary {
+	if len(bolt.TargetAmendments) == 0 {
+		return nil
+	}
+	out := make([]BoltAmendmentSummary, 0, len(bolt.TargetAmendments))
+	for _, a := range bolt.TargetAmendments {
+		out = append(out, BoltAmendmentSummary{
+			BoltID: bolt.ID,
+			Paths:  append([]string(nil), a.Paths...),
+			Reason: a.Reason,
+			Stage:  a.Stage,
+			At:     a.At,
+		})
+	}
+	return out
+}
+
+func allAmendmentSummaries(state WorkflowState) []BoltAmendmentSummary {
+	var out []BoltAmendmentSummary
+	for _, bolt := range state.Bolts {
+		out = append(out, amendmentSummariesForBolt(bolt)...)
+	}
+	return out
 }
 
 func dispatchDirective(state WorkflowState, role, task string) Directive {
@@ -1383,7 +1560,18 @@ func validateBolts(bolts []Bolt) error {
 		b.AcceptanceCriteria = cleanStrings(b.AcceptanceCriteria)
 		b.EdgeCases = cleanStrings(b.EdgeCases)
 		b.Dependencies = cleanStrings(b.Dependencies)
-		b.TargetFiles = cleanPaths(b.TargetFiles)
+		normalizedTargets := make([]string, 0, len(b.TargetFiles))
+		for _, rawTarget := range b.TargetFiles {
+			if strings.TrimSpace(rawTarget) == "" {
+				continue
+			}
+			norm, err := normalizeTargetPath(rawTarget)
+			if err != nil {
+				return fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, b.ID, rawTarget)
+			}
+			normalizedTargets = append(normalizedTargets, norm)
+		}
+		b.TargetFiles = cleanTargetPaths(normalizedTargets)
 		b.TestEvidence = cleanStrings(b.TestEvidence)
 		b.DefinitionOfDone = cleanStrings(b.DefinitionOfDone)
 		if b.ID == "" || b.Goal == "" || len(b.AcceptanceCriteria) == 0 || len(b.EdgeCases) == 0 || len(b.TargetFiles) == 0 || len(b.TestEvidence) == 0 || len(b.DefinitionOfDone) == 0 {
@@ -1393,11 +1581,6 @@ func validateBolts(bolts []Bolt) error {
 			return fmt.Errorf("%w: duplicate Bolt ID %q", ErrInvalidRequest, b.ID)
 		}
 		ids[b.ID] = struct{}{}
-		for _, target := range b.TargetFiles {
-			if !safeRelativePath(target) {
-				return fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, b.ID, target)
-			}
-		}
 	}
 	for _, bolt := range bolts {
 		for _, dep := range bolt.Dependencies {
