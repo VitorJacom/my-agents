@@ -1285,25 +1285,7 @@ func runRuntimeGuard(
 		return ExitCodeBlocked
 	}
 
-	var rawPayload []byte
-	decodeReader := stdin
-	var readErr error
-	if stdin != nil {
-		var data []byte
-		data, readErr = io.ReadAll(stdin)
-		if readErr == nil {
-			rawPayload = data
-			decodeReader = bytes.NewReader(data)
-		}
-	}
-	meta := adapter.ExtractSessionMeta(rawPayload)
-
-	var input adapter.PreToolUseInput
-	if readErr != nil {
-		err = fmt.Errorf("read hook payload: %w", readErr)
-	} else {
-		input, err = adp.DecodePreToolUse(decodeReader)
-	}
+	input, meta, err := adapter.DecodePreToolUseWithMeta(adp, stdin)
 	if err != nil {
 		res := Result{Allowed: false, Rule: "hook-input", Reason: err.Error()}
 		fmt.Fprintf(stderr, "FAIL [guard/hook-input]: %v\n", err)
@@ -1318,12 +1300,6 @@ func runRuntimeGuard(
 			return ExitCodeBlocked
 		}
 		return exitCode
-	}
-	if strings.TrimSpace(input.SessionID) != "" {
-		meta.SessionID = strings.TrimSpace(input.SessionID)
-	}
-	if strings.TrimSpace(input.TurnID) != "" {
-		meta.TurnID = strings.TrimSpace(input.TurnID)
 	}
 
 	workDir := repoDir
