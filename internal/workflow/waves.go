@@ -33,14 +33,20 @@ func BuildExecutionWaves(bolts []Bolt, maxConcurrent int) ([][]string, error) {
 		}
 		ids[id] = i
 
-		cleaned := cleanPaths(bolt.TargetFiles)
+		normalized := make([]string, 0, len(bolt.TargetFiles))
+		for _, rawTarget := range bolt.TargetFiles {
+			if strings.TrimSpace(rawTarget) == "" {
+				continue
+			}
+			target, err := normalizeTargetPath(rawTarget)
+			if err != nil {
+				return nil, fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, id, rawTarget)
+			}
+			normalized = append(normalized, target)
+		}
+		cleaned := cleanTargetPaths(normalized)
 		if len(cleaned) == 0 {
 			return nil, fmt.Errorf("%w: Bolt %q requires at least one target file", ErrInvalidRequest, id)
-		}
-		for _, target := range cleaned {
-			if !safeRelativePath(target) {
-				return nil, fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, id, target)
-			}
 		}
 		targets[i] = cleaned
 	}

@@ -249,8 +249,127 @@ func TestTwoDecisionsBindsEvidenceAndTargets(t *testing.T) {
 	}
 }
 
-func TestTwoDecisionsAmendRequiresNewApproval(t *testing.T) {
+func TestTwoDecisionsAmendNonBlockingAndAudited(t *testing.T) {
 	root, engine, state := startTwoDecisionsImplementation(t, "yes")
+	bolt := state.Bolts[0]
+	sandbox := filepath.Join(root, bolt.SandboxPath)
+	target := filepath.Join(sandbox, "extra.go")
+
+	// Blank reason must fail closed in two-decisions mode.
+	if _, err := engine.AmendBoltTargets(state.ID, bolt.ID, []string{"extra.go"}, "   ", time.Now()); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("blank reason error = %v, want ErrInvalidRequest", err)
+	}
+
+	// First amendment: non-blocking, snapshots OriginalTargetFiles, keeps GateInception valid.
+	dir, err := engine.AmendBoltTargets(state.ID, bolt.ID, []string{"extra.go"}, "needed helper file", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir.Kind != DirectiveDispatch || dir.Stage != StageImplement {
+		t.Fatalf("amend directive = %+v, want dispatch implement", dir)
+	}
+	updated := loadTestState(t, engine, state.ID)
+	if updated.Status != StatusActive || updated.PendingApproval != nil || updated.Stage != StageImplement || len(updated.Decisions) != 1 {
+		t.Fatalf("expected non-blocking amend without new approval: %+v", updated)
+	}
+	if !hasCurrentApproval(updated, GateInception) {
+		t.Fatal("GateInception should remain valid after non-blocking two-decisions amendment")
+	}
+	if len(updated.Bolts[0].OriginalTargetFiles) != 1 || updated.Bolts[0].OriginalTargetFiles[0] != "README.md" {
+		t.Fatalf("OriginalTargetFiles = %v, want [README.md]", updated.Bolts[0].OriginalTargetFiles)
+	}
+	if len(updated.Bolts[0].TargetAmendments) != 1 || updated.Bolts[0].TargetAmendments[0].Reason != "needed helper file" || updated.Bolts[0].TargetAmendments[0].Stage != StageImplement {
+		t.Fatalf("TargetAmendments = %+v", updated.Bolts[0].TargetAmendments)
+	}
+	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox); err != nil {
+		t.Fatalf("amended target should be immediately writable: %v", err)
+	}
+
+	// Second amendment with directory glob: OriginalTargetFiles must remain unchanged.
+	if _, err := engine.AmendBoltTargets(state.ID, bolt.ID, []string{"src/helpers/**"}, "add helper package", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	updated = loadTestState(t, engine, state.ID)
+	if len(updated.Bolts[0].OriginalTargetFiles) != 1 || updated.Bolts[0].OriginalTargetFiles[0] != "README.md" {
+		t.Fatalf("OriginalTargetFiles mutated on 2nd amend: %v", updated.Bolts[0].OriginalTargetFiles)
+	}
+	if len(updated.Bolts[0].TargetAmendments) != 2 || updated.Bolts[0].TargetAmendments[1].Paths[0] != "src/helpers/" {
+		t.Fatalf("2nd TargetAmendment = %+v", updated.Bolts[0].TargetAmendments)
+	}
+	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, filepath.Join(sandbox, "src", "helpers", "util.go"), sandbox); err != nil {
+		t.Fatalf("amended directory target should be writable: %v", err)
+	}
+
+	// Implement, commit, and reach StageVerify, then amend during verify -> resets to StageImplement.
+	if err := os.WriteFile(filepath.Join(sandbox, "README.md"), []byte("updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, sandbox, "add", "--", "README.md")
+	runGitTest(t, sandbox, "commit", "-m", "feat: update README", "--", "README.md")
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageImplement, ContextID: "impl-1"})
+	if _, err := engine.AmendBoltTargets(state.ID, bolt.ID, []string{"docs/notes.md"}, "add verification note", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	updated = loadTestState(t, engine, state.ID)
+	if updated.Stage != StageImplement || updated.Bolts[0].ImplementationFingerprint != "" {
+		t.Fatalf("amend during verify did not reset to implement: stage=%s fp=%q", updated.Stage, updated.Bolts[0].ImplementationFingerprint)
+	}
+	if got := updated.Bolts[0].TargetAmendments[2].Stage; got != StageVerify {
+		t.Fatalf("amendment stage = %s, want %s", got, StageVerify)
+	}
+
+	// Re-implement, verify, record gate evidence, and check StageReview + StageOperationSummary directives surface amendments.
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageImplement, ContextID: "impl-2"})
+	checks := []EvidenceCheck{{Command: "go test ./...", ExitCode: 0}}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{
+		Stage: StageVerify, ContextID: "qa-1",
+		Evidence: []Evidence{{Gate: "unit-tests", Verdict: "PASS", Checks: checks}},
+	})
+	reviewDir, err := engine.Next(state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reviewDir.Stage != StageReview || len(reviewDir.Amendments) != 3 {
+		t.Fatalf("StageReview directive amendments = %+v, want 3", reviewDir.Amendments)
+	}
+	updated = loadTestState(t, engine, state.ID)
+	commit, err := runGit(context.Background(), sandbox, "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.RecordGateEvidence(state.ID, updated.Bolts[0].ImplementationFingerprint, strings.TrimSpace(commit), "PASS", checks, floatPointer(90), floatPointer(85), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageReview, ContextID: "rev-1"})
+	opDir, err := engine.Next(state.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opDir.Stage != StageOperationSummary || len(opDir.Amendments) != 3 {
+		t.Fatalf("StageOperationSummary directive amendments = %+v, want 3", opDir.Amendments)
+	}
+	summary := writeTestArtifact(t, engine, state.ID, "operation_summary", "operation.md", "summary\n")
+	gateDir, err := engine.Report(state.ID, StageResult{Stage: StageOperationSummary, Outcome: ResultComplete, Artifacts: []Artifact{summary}}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateDir.Kind != DirectiveAskHuman || len(gateDir.Amendments) != 3 {
+		t.Fatalf("GateOperation directive amendments = %+v, want 3", gateDir.Amendments)
+	}
+
+	// GateOperation must bind TargetAmendments: tampering invalidates state.
+	tampered, err := cloneState(loadTestState(t, engine, state.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered.Bolts[0].TargetAmendments[0].Reason = "tampered reason"
+	if err := validateState(tampered); err == nil {
+		t.Fatal("GateOperation accepted tampered TargetAmendments")
+	}
+}
+
+func TestLegacyAmendRequiresHumanBoltPlanApproval(t *testing.T) {
+	root, engine, state := startAtImplementStage(t)
 	bolt := state.Bolts[0]
 	sandbox := filepath.Join(root, bolt.SandboxPath)
 	target := filepath.Join(sandbox, "extra.go")
@@ -258,15 +377,94 @@ func TestTwoDecisionsAmendRequiresNewApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox); err == nil {
-		t.Fatal("allowed amended target before approval")
+		t.Fatal("legacy mode allowed amended target before human approval")
+	}
+	pending := loadTestState(t, engine, state.ID)
+	if pending.Status != StatusAwaitingApproval || pending.PendingApproval == nil || pending.PendingApproval.Gate != GateBoltPlan {
+		t.Fatalf("legacy amend should pause at GateBoltPlan: %+v", pending)
 	}
 	approveTestGate(t, engine, state.ID)
-	updated := loadTestState(t, engine, state.ID)
-	if len(updated.Decisions) != 2 || updated.Decisions[1].Gate != GateBoltPlan || updated.Stage != StageImplement {
-		t.Fatalf("amendment decisions: %+v", updated)
-	}
 	if err := engine.AuthorizeWriteForBolt(state.ID, bolt.ID, target, sandbox); err != nil {
-		t.Fatalf("approved amended target: %v", err)
+		t.Fatalf("approved legacy amended target: %v", err)
+	}
+}
+
+func TestSandboxTiersAcrossLifecycle(t *testing.T) {
+	// Two-decisions multi-bolt state progression.
+	tdState := WorkflowState{
+		TwoDecisions: true,
+		Phase:        PhaseConstruction,
+		Stage:        StageImplement,
+		Status:       StatusActive,
+		BoltIndex:    0,
+		ExecutionWaves: [][]string{
+			{"b1", "b2"},
+			{"b3"},
+		},
+		Bolts: []Bolt{
+			{ID: "b1", SandboxPath: ".worktrees/b1"},
+			{ID: "b2", SandboxPath: ".worktrees/b2"},
+			{ID: "b3", SandboxPath: ".worktrees/b3"},
+		},
+	}
+	active := ActiveConstructionBoltSandboxes(tdState)
+	if !active["b1"] || !active[".worktrees/b1"] || !active["b2"] || active["b3"] {
+		t.Fatalf("wave 1 active sandboxes = %+v", active)
+	}
+	if verified := VerifiedBoltSandboxes(tdState); len(verified) != 0 {
+		t.Fatalf("expected no verified sandboxes yet: %+v", verified)
+	}
+	if approved := ApprovedBoltSandboxes(tdState); len(approved) != 0 {
+		t.Fatalf("expected no approved sandboxes yet: %+v", approved)
+	}
+
+	// After b1 finishes review and BoltIndex advances to 1 (b2 in StageVerify):
+	tdState.BoltIndex = 1
+	tdState.Stage = StageVerify
+	active = ActiveConstructionBoltSandboxes(tdState)
+	if active["b1"] || !active["b2"] || active["b3"] {
+		t.Fatalf("active after b1 verified = %+v", active)
+	}
+	verified := VerifiedBoltSandboxes(tdState)
+	if !verified["b1"] || !verified[".worktrees/b1"] || verified["b2"] || verified["b3"] {
+		t.Fatalf("verified after b1 = %+v", verified)
+	}
+	if approved := ApprovedBoltSandboxes(tdState); len(approved) != 0 {
+		t.Fatalf("two-decisions approved must remain empty before GateOperation: %+v", approved)
+	}
+
+	// In PhaseOperation / StageOperationSummary: all Bolts verified, none active, none approved yet.
+	tdState.Phase = PhaseOperation
+	tdState.Stage = StageOperationSummary
+	tdState.BoltIndex = 2
+	if active := ActiveConstructionBoltSandboxes(tdState); len(active) != 0 {
+		t.Fatalf("active in PhaseOperation = %+v, want empty", active)
+	}
+	verified = VerifiedBoltSandboxes(tdState)
+	if !verified["b1"] || !verified["b2"] || !verified["b3"] {
+		t.Fatalf("verified in PhaseOperation = %+v, want all 3", verified)
+	}
+
+	// Legacy mode: VerifiedBoltSandboxes delegates to ApprovedBoltSandboxes.
+	legacyState := WorkflowState{
+		TwoDecisions: false,
+		Phase:        PhaseConstruction,
+		Stage:        StageImplement,
+		Status:       StatusActive,
+		BoltIndex:    1,
+		ExecutionWaves: [][]string{
+			{"b1"},
+			{"b2"},
+		},
+		Bolts: []Bolt{
+			{ID: "b1", SandboxPath: ".worktrees/b1"},
+			{ID: "b2", SandboxPath: ".worktrees/b2"},
+		},
+	}
+	legacyVerified := VerifiedBoltSandboxes(legacyState)
+	legacyApproved := ApprovedBoltSandboxes(legacyState)
+	if !legacyVerified["b1"] || legacyVerified["b2"] || len(legacyVerified) != len(legacyApproved) {
+		t.Fatalf("legacy verified = %+v, approved = %+v", legacyVerified, legacyApproved)
 	}
 }
 

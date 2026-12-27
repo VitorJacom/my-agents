@@ -391,15 +391,14 @@ func TestTwoDecisionsMultiBoltAmendTargetsAdvancesToNextBolt(t *testing.T) {
 		t.Fatalf("report prepare sandbox bolt 0: %v", err)
 	}
 
-	// Amend targets on Bolt 0, making GateInception stale and recording GateBoltPlan for Bolt 0 only.
+	// Amend targets on Bolt 0: non-blocking in two_decisions, preserving GateInception via OriginalTargetFiles.
 	if _, err := engine.AmendBoltTargets(id, "bolt-1", []string{"extra.go"}, "need extra file", now); err != nil {
 		t.Fatalf("amend targets on bolt 0: %v", err)
 	}
-	approveTestGate(t, engine, id)
 
 	state = loadTestState(t, engine, id)
-	if state.BoltIndex != 0 || state.Stage != StageImplement {
-		t.Fatalf("expected Bolt 0 at StageImplement after amend approval, got bolt=%d stage=%q", state.BoltIndex, state.Stage)
+	if state.BoltIndex != 0 || state.Stage != StageImplement || state.Status != StatusActive || state.PendingApproval != nil {
+		t.Fatalf("expected Bolt 0 at active StageImplement after non-blocking amend, got bolt=%d stage=%q status=%q pending=%+v", state.BoltIndex, state.Stage, state.Status, state.PendingApproval)
 	}
 
 	commit := commitSandboxChange(t, sb1, "extra.go", "package main\n", "feat: add extra.go")

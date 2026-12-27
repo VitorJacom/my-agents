@@ -118,21 +118,38 @@ type Artifact struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+type TargetAmendment struct {
+	Paths  []string  `json:"paths"`
+	Reason string    `json:"reason"`
+	Stage  Stage     `json:"stage"`
+	At     time.Time `json:"at"`
+}
+
+type BoltAmendmentSummary struct {
+	BoltID string    `json:"bolt_id"`
+	Paths  []string  `json:"paths"`
+	Reason string    `json:"reason"`
+	Stage  Stage     `json:"stage"`
+	At     time.Time `json:"at"`
+}
+
 // Bolt is a small, reviewable vertical slice. Operational values such as its
 // sandbox path are excluded from the specification fingerprint.
 type Bolt struct {
-	ID                        string   `json:"id"`
-	Goal                      string   `json:"goal"`
-	DomainRule                string   `json:"domain_rule,omitempty"`
-	AcceptanceCriteria        []string `json:"acceptance_criteria"`
-	EdgeCases                 []string `json:"edge_cases"`
-	Dependencies              []string `json:"dependencies,omitempty"`
-	TargetFiles               []string `json:"target_files"`
-	TestEvidence              []string `json:"test_evidence"`
-	DefinitionOfDone          []string `json:"definition_of_done"`
-	SandboxPath               string   `json:"sandbox_path,omitempty"`
-	BaseCommit                string   `json:"base_commit,omitempty"`
-	ImplementationFingerprint string   `json:"implementation_fingerprint,omitempty"`
+	ID                        string            `json:"id"`
+	Goal                      string            `json:"goal"`
+	DomainRule                string            `json:"domain_rule,omitempty"`
+	AcceptanceCriteria        []string          `json:"acceptance_criteria"`
+	EdgeCases                 []string          `json:"edge_cases"`
+	Dependencies              []string          `json:"dependencies,omitempty"`
+	TargetFiles               []string          `json:"target_files"`
+	OriginalTargetFiles       []string          `json:"original_target_files,omitempty"`
+	TargetAmendments          []TargetAmendment `json:"target_amendments,omitempty"`
+	TestEvidence              []string          `json:"test_evidence"`
+	DefinitionOfDone          []string          `json:"definition_of_done"`
+	SandboxPath               string            `json:"sandbox_path,omitempty"`
+	BaseCommit                string            `json:"base_commit,omitempty"`
+	ImplementationFingerprint string            `json:"implementation_fingerprint,omitempty"`
 }
 
 type EvidenceCheck struct {
@@ -257,17 +274,18 @@ type StageFailure struct {
 }
 
 type Directive struct {
-	Kind        DirectiveKind  `json:"kind"`
-	Phase       Phase          `json:"phase,omitempty"`
-	Stage       Stage          `json:"stage,omitempty"`
-	Role        string         `json:"role,omitempty"`
-	Task        string         `json:"task,omitempty"`
-	Tasks       []TaskContract `json:"tasks,omitempty"`
-	EventID     string         `json:"event_id,omitempty"`
-	Fingerprint string         `json:"fingerprint,omitempty"`
-	Inputs      []string       `json:"inputs,omitempty"`
-	Outputs     []string       `json:"outputs,omitempty"`
-	Findings    []string       `json:"findings,omitempty"`
+	Kind        DirectiveKind          `json:"kind"`
+	Phase       Phase                  `json:"phase,omitempty"`
+	Stage       Stage                  `json:"stage,omitempty"`
+	Role        string                 `json:"role,omitempty"`
+	Task        string                 `json:"task,omitempty"`
+	Tasks       []TaskContract         `json:"tasks,omitempty"`
+	EventID     string                 `json:"event_id,omitempty"`
+	Fingerprint string                 `json:"fingerprint,omitempty"`
+	Inputs      []string               `json:"inputs,omitempty"`
+	Outputs     []string               `json:"outputs,omitempty"`
+	Findings    []string               `json:"findings,omitempty"`
+	Amendments  []BoltAmendmentSummary `json:"amendments,omitempty"`
 }
 
 type Event struct {
@@ -316,15 +334,16 @@ func fingerprint(v any) (string, error) {
 }
 
 type boltFingerprintInput struct {
-	ID                 string   `json:"id"`
-	Goal               string   `json:"goal"`
-	DomainRule         string   `json:"domain_rule,omitempty"`
-	AcceptanceCriteria []string `json:"acceptance_criteria"`
-	EdgeCases          []string `json:"edge_cases"`
-	Dependencies       []string `json:"dependencies,omitempty"`
-	TargetFiles        []string `json:"target_files"`
-	TestEvidence       []string `json:"test_evidence"`
-	DefinitionOfDone   []string `json:"definition_of_done"`
+	ID                 string            `json:"id"`
+	Goal               string            `json:"goal"`
+	DomainRule         string            `json:"domain_rule,omitempty"`
+	AcceptanceCriteria []string          `json:"acceptance_criteria"`
+	EdgeCases          []string          `json:"edge_cases"`
+	Dependencies       []string          `json:"dependencies,omitempty"`
+	TargetFiles        []string          `json:"target_files"`
+	TargetAmendments   []TargetAmendment `json:"target_amendments,omitempty"`
+	TestEvidence       []string          `json:"test_evidence"`
+	DefinitionOfDone   []string          `json:"definition_of_done"`
 }
 
 type specFingerprintInput struct {
@@ -343,10 +362,14 @@ func specFingerprint(state WorkflowState) (string, error) {
 	sort.Slice(artifacts, func(i, j int) bool { return artifacts[i].Key < artifacts[j].Key })
 	bolts := make([]Bolt, len(state.Bolts))
 	for i, bolt := range state.Bolts {
+		targetFiles := bolt.OriginalTargetFiles
+		if len(targetFiles) == 0 {
+			targetFiles = bolt.TargetFiles
+		}
 		bolts[i] = Bolt{
 			ID: bolt.ID, Goal: bolt.Goal, DomainRule: bolt.DomainRule,
 			AcceptanceCriteria: cleanStrings(bolt.AcceptanceCriteria), EdgeCases: cleanStrings(bolt.EdgeCases),
-			Dependencies: cleanStrings(bolt.Dependencies), TargetFiles: cleanPaths(bolt.TargetFiles),
+			Dependencies: cleanStrings(bolt.Dependencies), TargetFiles: cleanTargetPaths(targetFiles),
 			TestEvidence: cleanStrings(bolt.TestEvidence), DefinitionOfDone: cleanStrings(bolt.DefinitionOfDone),
 		}
 	}
@@ -365,13 +388,83 @@ func boltFingerprint(state WorkflowState, index int) (string, error) {
 	input := boltFingerprintInput{
 		ID: b.ID, Goal: b.Goal, DomainRule: b.DomainRule,
 		AcceptanceCriteria: cleanStrings(b.AcceptanceCriteria), EdgeCases: cleanStrings(b.EdgeCases),
-		Dependencies: cleanStrings(b.Dependencies), TargetFiles: cleanPaths(b.TargetFiles),
-		TestEvidence: cleanStrings(b.TestEvidence), DefinitionOfDone: cleanStrings(b.DefinitionOfDone),
+		Dependencies: cleanStrings(b.Dependencies), TargetFiles: cleanTargetPaths(b.TargetFiles),
+		TargetAmendments: b.TargetAmendments,
+		TestEvidence:     cleanStrings(b.TestEvidence), DefinitionOfDone: cleanStrings(b.DefinitionOfDone),
 	}
 	return fingerprint(struct {
 		Specification string               `json:"specification"`
 		Bolt          boltFingerprintInput `json:"bolt"`
 	}{Specification: spec, Bolt: input})
+}
+
+func normalizeTargetPath(raw string) (string, error) {
+	portable := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
+	if portable == "" {
+		return "", fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+	}
+	if strings.HasPrefix(portable, "/") {
+		return "", fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+	}
+	if len(portable) >= 2 && ((portable[0] >= 'A' && portable[0] <= 'Z') || (portable[0] >= 'a' && portable[0] <= 'z')) && portable[1] == ':' {
+		return "", fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+	}
+	isDir := false
+	switch {
+	case strings.HasSuffix(portable, "/**/*"):
+		portable = strings.TrimSuffix(portable, "/**/*")
+		isDir = true
+	case strings.HasSuffix(portable, "/**"):
+		portable = strings.TrimSuffix(portable, "/**")
+		isDir = true
+	case strings.HasSuffix(portable, "/"):
+		isDir = true
+	}
+	if strings.ContainsAny(portable, "*?[]") {
+		return "", fmt.Errorf("%w: invalid target path %q: arbitrary globs are not supported", ErrInvalidRequest, raw)
+	}
+	for _, seg := range strings.Split(portable, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+		}
+	}
+	cleaned := pathpkg.Clean(portable)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("%w: invalid target path %q", ErrInvalidRequest, raw)
+	}
+	if isReservedTargetPath(cleaned) {
+		return "", fmt.Errorf("%w: target path %q is in a reserved path", ErrInvalidRequest, raw)
+	}
+	if isDir {
+		return cleaned + "/", nil
+	}
+	return cleaned, nil
+}
+
+func isReservedTargetPath(cleaned string) bool {
+	base := strings.TrimSuffix(cleaned, "/")
+	return base == ".git" || strings.HasPrefix(base, ".git/") ||
+		base == ".mya" || strings.HasPrefix(base, ".mya/") ||
+		base == ".worktrees" || strings.HasPrefix(base, ".worktrees/") ||
+		base == ".mya.json" || strings.HasPrefix(base, ".mya.json/")
+}
+
+func cleanTargetPaths(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		normalized, err := normalizeTargetPath(value)
+		if err != nil {
+			continue
+		}
+		if _, dup := seen[normalized]; dup {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		cleaned = append(cleaned, normalized)
+	}
+	sort.Strings(cleaned)
+	return cleaned
 }
 
 func cleanPaths(values []string) []string {
