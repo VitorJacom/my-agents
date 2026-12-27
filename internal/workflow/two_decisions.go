@@ -36,6 +36,26 @@ func hasApprovedPlan(state WorkflowState) bool {
 	return false
 }
 
+// HasApprovedPlan reports whether the workflow has an approved execution plan
+// in construction or operation. It returns false in initialization, ideation,
+// and inception (including after revising back to specify).
+func (s WorkflowState) HasApprovedPlan() bool {
+	if s.Phase == PhaseInitialization || s.Phase == PhaseIdeation || s.Phase == PhaseInception {
+		return false
+	}
+	if hasApprovedPlan(s) {
+		return true
+	}
+	if s.Phase == PhaseConstruction || s.Phase == PhaseOperation {
+		for _, decision := range s.Decisions {
+			if decision.Kind == DecisionApprove && (decision.Gate == GateInception || decision.Gate == GateBoltPlan) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func validateTwoDecisions(state WorkflowState) error {
 	if (state.Scope != ScopeQuick && state.Scope != ScopeFeature) || state.RunIdeation {
 		return fmt.Errorf("%w: two decisions require quick or feature scope without ideation", ErrCorruptState)
@@ -149,7 +169,7 @@ func (e *Engine) verifyTwoDecisionsBoltResult(state WorkflowState, boltIndex int
 }
 
 func (e *Engine) verifyQuickResult(state WorkflowState) error {
-	if len(state.Bolts) < 1 || !hasApprovedPlan(state) {
+	if len(state.Bolts) < 1 || !state.HasApprovedPlan() || !hasApprovedPlan(state) {
 		return ErrApprovalMismatch
 	}
 	for i := range state.Bolts {

@@ -119,7 +119,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|cancel|amend-targets|status|list> [flags] [id]")
+		fmt.Fprintln(stderr, "Usage: mya workflow <start|next|report|approve|cancel|handoff|amend-targets|status|list> [flags] [id]")
 		return 1
 	}
 
@@ -136,6 +136,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	runtimeFlag := fs.String("runtime", "", "Target runtime for global defaults (e.g. codex, agy)")
 	delegationFlag := fs.String("delegation", "", "Delegation profile: standard or lean")
 	owner := fs.String("owner", callerSession, "Owner session ID binding this workflow")
+	releaseFlag := fs.Bool("release", false, "Release workflow ownership for cross-session handoff")
+	claimFlag := fs.Bool("claim", false, "Claim workflow ownership for the detected session")
 	approveYes := fs.Bool("yes", false, "Approve the pending human gate without JSON input")
 	approveYesShort := fs.Bool("y", false, "Shorthand for --yes")
 	approveRevise := fs.Bool("revise", false, "Request revision on the pending human gate without JSON input")
@@ -173,19 +175,25 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 	positionals := fs.Args()
 	twoDecisionsSet := false
 	delegationSet := false
+	ownerSet := false
+	runtimeSet := false
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "two-decisions":
 			twoDecisionsSet = true
 		case "delegation":
 			delegationSet = true
+		case "owner":
+			ownerSet = true
+		case "runtime":
+			runtimeSet = true
 		}
 	})
 	if twoDecisionsSet && action != "start" {
 		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
 	}
-	if delegationSet && action != "start" {
-		return workflowCLIError(stderr, action, errors.New("--delegation requires workflow start"))
+	if delegationSet && action != "start" && action != "handoff" {
+		return workflowCLIError(stderr, action, errors.New("--delegation requires workflow start or handoff"))
 	}
 
 	engine, err := Open(*repoDir)
@@ -313,6 +321,63 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
+	case "handoff":
+		started := time.Now()
+		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
+			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
+			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+		}
+		id := strings.TrimSpace(positionals[0])
+		handoffCaller := detectSessionID()
+		if *claimFlag && (*releaseFlag || ownerSet) {
+			err := fmt.Errorf("%w: --claim cannot be combined with --release or --owner", ErrInvalidRequest)
+			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+			return workflowCLIError(stderr, action, err)
+		}
+		req := HandoffRequest{
+			ReleaseOwner: *releaseFlag,
+			Comment:      *approveComment,
+		}
+		if *claimFlag {
+			if handoffCaller == "" {
+				err := fmt.Errorf("%w: --claim requires a detected session ID (MYA_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_SESSION_ID, or AGY_SESSION_ID)", ErrInvalidRequest)
+				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+				return workflowCLIError(stderr, action, err)
+			}
+			req.OwnerSession = handoffCaller
+		} else if ownerSet {
+			req.OwnerSession = strings.TrimSpace(*owner)
+		}
+		if runtimeSet {
+			rt := strings.ToLower(strings.TrimSpace(*runtimeFlag))
+			req.Runtime = rt
+			if !delegationSet && validRuntime(rt) {
+				req.DelegationProfile = loadRuntimeDelegationDefault(rt)
+			}
+		}
+		if delegationSet {
+			req.DelegationProfile = DelegationProfile(strings.ToLower(strings.TrimSpace(*delegationFlag)))
+			if req.DelegationProfile == "" {
+				err := fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
+				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+				return workflowCLIError(stderr, action, err)
+			}
+		}
+		var (
+			state     WorkflowState
+			directive Directive
+		)
+		if handoffCaller == "" {
+			state, directive, err = engine.Handoff(id, req, time.Now().UTC())
+		} else {
+			state, directive, err = engine.HandoffAs(id, req, handoffCaller, time.Now().UTC())
+		}
+		if err != nil {
+			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
+			return workflowCLIError(stderr, action, err)
+		}
+		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
+		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 	case "amend-targets":
 		started := time.Now()
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
@@ -356,7 +421,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		return 0
 	default:
-		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, amend-targets, status, list)\n", action)
+		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, handoff, amend-targets, status, list)\n", action)
 		return 1
 	}
 	return 1
@@ -460,7 +525,7 @@ func decodeWorkflowInput(r io.Reader, target any) error {
 
 func emitWorkflowOutput(stdout, stderr io.Writer, asJSON bool, action string, value cliOutput) int {
 	if asJSON {
-		if action == "start" || action == "next" || action == "report" || action == "amend-targets" {
+		if action == "start" || action == "next" || action == "report" || action == "amend-targets" || action == "handoff" {
 			value.State = nil
 		}
 		return encodeWorkflowJSON(stdout, stderr, value)
