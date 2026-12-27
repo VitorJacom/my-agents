@@ -167,13 +167,15 @@ func TestWaveGuardRootCWDIsolationAndVerificationCommands(t *testing.T) {
 		{"go test -C " + sbB + " ./...", root},
 		{"make -C " + sbB + " vet", root},
 		{"go test ./...", sbB},
-		{"mya workflow cancel " + state.ID, root},
 		{"mya workflow amend-targets " + state.ID + " --bolt bolt-b --add internal/b2.go", root},
 	} {
 		res := authorizeWorkflowCommand(engine, tc.command, tc.cwd, root, active)
 		if !res.Allowed {
 			t.Errorf("expected command %q from %q to be allowed, got denied: %s", tc.command, tc.cwd, res.Reason)
 		}
+	}
+	if res := authorizeWorkflowCommand(engine, "mya workflow cancel "+state.ID, root, root, active); res.Allowed || res.Rule != "workflow-cancel" {
+		t.Errorf("expected post-approval cancel to be denied with rule workflow-cancel, got allowed=%v rule=%q reason=%q", res.Allowed, res.Rule, res.Reason)
 	}
 
 	// Active/unapproved Bolts and unknown sandboxes MUST remain blocked for integrate/clean.

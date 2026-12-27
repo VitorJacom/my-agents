@@ -166,6 +166,27 @@ func CheckCommandInDir(command, workDir string) Result {
 	if !res.Allowed && res.Rule == "destructive-state" && isTempWorkDir(workDir) {
 		return Result{Allowed: true, Rule: "command-safety"}
 	}
+	if !res.Allowed {
+		return res
+	}
+	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err == nil && len(chain) == 1 && len(chain[0]) == 1 {
+		norm := normalizeMYACommand(chain[0][0], workDir)
+		if len(norm) >= 3 && filepath.Base(norm[0]) == "mya" && norm[1] == "lock" && norm[2] == "run" {
+			_, innerArgs, _, ok, errMsg := parseMYALockRunArgs(norm, workDir)
+			if !ok || errMsg != "" {
+				return Result{
+					Allowed: false,
+					Rule:    "lock-command",
+					Reason:  errMsg,
+					Hint:    "use 'mya lock run [flags] <name> -- <command...>' without nesting 'mya lock'",
+				}
+			}
+			innerCmd := quoteShellArgs(innerArgs)
+			if innerRes := CheckCommandInDir(innerCmd, workDir); !innerRes.Allowed {
+				return innerRes
+			}
+		}
+	}
 	return res
 }
 
@@ -1354,6 +1375,12 @@ func runRuntimeGuard(
 
 	if workflowPolicy {
 		workflowInput := input
+		if strings.TrimSpace(workflowInput.SessionID) == "" {
+			workflowInput.SessionID = strings.TrimSpace(meta.SessionID)
+		}
+		if strings.TrimSpace(workflowInput.TurnID) == "" {
+			workflowInput.TurnID = strings.TrimSpace(meta.TurnID)
+		}
 		if strings.TrimSpace(commandFlag) != "" {
 			workflowInput.Command = commandFlag
 		}
