@@ -116,6 +116,7 @@ func (c *CodexAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		TargetPath:  targetPath,
 		TargetPaths: targetPathList,
 		CWD:         strings.TrimSpace(payload.CWD),
+		SessionID:   strings.TrimSpace(payload.SessionID),
 	}, nil
 }
 

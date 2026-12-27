@@ -33,19 +33,24 @@ type Snapshot struct {
 	Branch          string            `json:"branch"`
 	LastCommit      string            `json:"last_commit"`
 	GitStatus       string            `json:"git_status"`
+	SessionID       string            `json:"session_id,omitempty"`
+	Runtime         string            `json:"runtime,omitempty"`
 	ActiveWorkflows []WorkflowSummary `json:"active_workflows,omitempty"`
 }
 
 // WorkflowSummary is the small resumable slice shown at SessionStart.
 type WorkflowSummary struct {
-	ID             string `json:"id"`
-	Intent         string `json:"intent"`
-	Phase          string `json:"phase"`
-	Stage          string `json:"stage"`
-	Status         string `json:"status"`
-	NextAction     string `json:"next_action"`
-	PendingGate    string `json:"pending_gate,omitempty"`
-	PendingSubject string `json:"pending_subject,omitempty"`
+	ID                string `json:"id"`
+	Intent            string `json:"intent"`
+	Phase             string `json:"phase"`
+	Stage             string `json:"stage"`
+	Status            string `json:"status"`
+	NextAction        string `json:"next_action"`
+	PendingGate       string `json:"pending_gate,omitempty"`
+	PendingSubject    string `json:"pending_subject,omitempty"`
+	Runtime           string `json:"runtime,omitempty"`
+	DelegationProfile string `json:"delegation_profile,omitempty"`
+	OwnerSession      string `json:"owner_session,omitempty"`
 }
 
 // Collect reads PROJECT_CONTEXT.md (if present) and volatile git metadata from repoDir.
@@ -101,9 +106,15 @@ func collect(ctx context.Context, repoDir string, timeout time.Duration, include
 			continue
 		}
 		summary := WorkflowSummary{
-			ID: state.ID, Intent: summarizeIntent(state.Intent), Phase: string(state.Phase),
-			Stage: string(state.Stage), Status: string(state.Status),
-			NextAction: string(state.Stage),
+			ID:                state.ID,
+			Intent:            summarizeIntent(state.Intent),
+			Phase:             string(state.Phase),
+			Stage:             string(state.Stage),
+			Status:            string(state.Status),
+			NextAction:        string(state.Stage),
+			Runtime:           strings.TrimSpace(state.Runtime),
+			DelegationProfile: strings.TrimSpace(string(state.DelegationProfile)),
+			OwnerSession:      strings.TrimSpace(state.OwnerSession),
 		}
 		if state.PendingApproval != nil {
 			summary.NextAction = "human approval: " + string(state.PendingApproval.Gate)
@@ -145,12 +156,32 @@ func Render(snap Snapshot) string {
 	fmt.Fprintf(&b, "- Branch: %s\n", snap.Branch)
 	fmt.Fprintf(&b, "- Last Commit: %s\n", snap.LastCommit)
 	fmt.Fprintf(&b, "- Working Tree: %s\n", snap.GitStatus)
+	if sessionID := strings.TrimSpace(snap.SessionID); sessionID != "" {
+		if runtimeName := strings.TrimSpace(snap.Runtime); runtimeName != "" {
+			fmt.Fprintf(&b, "- Session: %s (%s)\n", sessionID, runtimeName)
+		} else {
+			fmt.Fprintf(&b, "- Session: %s\n", sessionID)
+		}
+	}
 	if len(snap.ActiveWorkflows) > 0 {
 		b.WriteString("\n## Active MYA Workflows\n")
 		for _, item := range snap.ActiveWorkflows {
 			fmt.Fprintf(&b, "- %s (%s/%s, %s): %s — next: %s", item.ID, item.Phase, item.Stage, item.Status, item.Intent, item.NextAction)
 			if item.PendingSubject != "" {
 				fmt.Fprintf(&b, " — pending: %s", item.PendingSubject)
+			}
+			var metaParts []string
+			if v := strings.TrimSpace(item.Runtime); v != "" {
+				metaParts = append(metaParts, "runtime="+v)
+			}
+			if v := strings.TrimSpace(item.DelegationProfile); v != "" {
+				metaParts = append(metaParts, "profile="+v)
+			}
+			if v := strings.TrimSpace(item.OwnerSession); v != "" {
+				metaParts = append(metaParts, "owner="+v)
+			}
+			if len(metaParts) > 0 {
+				fmt.Fprintf(&b, " [%s]", strings.Join(metaParts, ", "))
 			}
 			b.WriteByte('\n')
 		}
@@ -193,7 +224,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			return 1
 		}
 
-		input, err := adp.DecodeSessionStart(stdin)
+		input, meta, err := adapter.DecodeSessionStartWithMeta(adp, stdin)
 		if err != nil {
 			fmt.Fprintf(stderr, "FAIL [context/hook-input]: %v\n", err)
 			return 1
@@ -218,6 +249,8 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			fmt.Fprintf(stderr, "FAIL [context]: %v\n", err)
 			return 1
 		}
+		snap.SessionID = meta.SessionID
+		snap.Runtime = adp.Name()
 
 		rendered := Render(snap)
 		exitCode, err := adp.EncodeSessionStart(stdout, adapter.ContextInjection{Content: rendered})
