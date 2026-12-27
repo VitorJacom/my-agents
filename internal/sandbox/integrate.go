@@ -50,6 +50,12 @@ type IntegrateReport struct {
 // failing merge is aborted cleanly, prior merged commits and all source sandboxes
 // remain intact, and ErrIntegrationConflict is returned alongside the report.
 func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef string, sourceSandboxes []string) (IntegrateReport, error) {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return IntegrateReport{}, err
+	}
+	defer release()
+
 	targetName, err := SanitizeName(integrationName)
 	if err != nil {
 		return IntegrateReport{}, err
@@ -94,7 +100,7 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 		sources = append(sources, name)
 	}
 
-	targetInfo, err := m.Create(ctx, targetName, baseRef)
+	targetInfo, err := m.createUnlocked(ctx, targetName, baseRef)
 	if err != nil {
 		return IntegrateReport{}, err
 	}
@@ -167,6 +173,12 @@ func (m *Manager) IntegrateSerial(ctx context.Context, integrationName, baseRef 
 // commit (such as IntegrateReport.InitialCommit) after a post-merge gate failure.
 // Source worker sandboxes and the main checkout are never touched.
 func (m *Manager) RollbackIntegration(ctx context.Context, integrationName, targetCommit string) error {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	name, err := SanitizeName(integrationName)
 	if err != nil {
 		return err
