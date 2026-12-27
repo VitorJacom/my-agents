@@ -300,8 +300,12 @@ func matchingAuthorizedBolt(repoRoot, target string, state WorkflowState) *Bolt 
 		return nil
 	}
 	if state.Stage == StageImplement {
+		activeSandboxes := ActiveConstructionBoltSandboxes(state)
 		for _, idx := range activeWaveBoltIndices(state) {
 			bolt := state.Bolts[idx]
+			if !activeSandboxes[cleanRelativePath(bolt.SandboxPath)] {
+				continue
+			}
 			if worker, ok := workerRecordFor(state, bolt.ID); ok && worker.Status == WorkerReported && validSHA256(bolt.ImplementationFingerprint) {
 				continue
 			}

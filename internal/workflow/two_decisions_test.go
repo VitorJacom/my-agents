@@ -551,3 +551,56 @@ func TestTwoDecisionsLegacyWaveSecondBoltRevision(t *testing.T) {
 		t.Fatalf("revision lost first Bolt approval: %+v", after)
 	}
 }
+
+func TestAmendBoltTargetsRejectsSameWaveOverlap(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{
+		Intent:       "parallel wave amend overlap",
+		Scope:        ScopeFeature,
+		TwoDecisions: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageInitialize})
+
+	boltA := validTestBoltWithID("bolt-a")
+	boltA.TargetFiles = []string{"internal/a.go"}
+	boltB := validTestBoltWithID("bolt-b")
+	boltB.TargetFiles = []string{"internal/b.go"}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{
+		Stage:     StageSpecify,
+		Artifacts: requiredTestArtifacts(t, engine, state.ID),
+		Bolts:     []Bolt{boltA, boltB},
+	})
+	approveTestGate(t, engine, state.ID)
+
+	createWaveTestWorktree(t, root, ".worktrees/bolt-a", "sandbox/bolt-a")
+	createWaveTestWorktree(t, root, ".worktrees/bolt-b", "sandbox/bolt-b")
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{
+		Stage: StagePrepareSandbox,
+		SandboxPaths: map[string]string{
+			"bolt-a": ".worktrees/bolt-a",
+			"bolt-b": ".worktrees/bolt-b",
+		},
+	})
+
+	before := loadTestState(t, engine, state.ID)
+	if len(before.ExecutionWaves) != 1 || len(before.ExecutionWaves[0]) != 2 {
+		t.Fatalf("expected 2 bolts in wave 0, got %+v", before.ExecutionWaves)
+	}
+
+	for _, overlapTarget := range []string{"internal/b.go", "internal/"} {
+		_, err := engine.AmendBoltTargets(state.ID, "bolt-a", []string{overlapTarget}, "conflicts with sibling", time.Now())
+		if !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("amend %q error = %v, want ErrInvalidRequest", overlapTarget, err)
+		}
+		if errors.Is(err, ErrCorruptState) {
+			t.Fatalf("amend %q returned ErrCorruptState: %v", overlapTarget, err)
+		}
+		after := loadTestState(t, engine, state.ID)
+		if after.Sequence != before.Sequence || len(after.Bolts[0].TargetFiles) != 1 || after.Bolts[0].TargetFiles[0] != "internal/a.go" || len(after.Bolts[0].TargetAmendments) != 0 {
+			t.Fatalf("failed amend %q mutated state: before=%+v after=%+v", overlapTarget, before, after)
+		}
+	}
+}

@@ -527,6 +527,12 @@ func (e *Engine) reportOnce(id string, result StageResult, callerSession string,
 			return Directive{}, fmt.Errorf("%w: operation_summary artifact is required", ErrMissingArtifacts)
 		}
 		if state.TwoDecisions {
+			verified := VerifiedBoltSandboxes(state)
+			for _, bolt := range state.Bolts {
+				if !verified[cleanRelativePath(bolt.SandboxPath)] {
+					return Directive{}, fmt.Errorf("%w: Bolt %q sandbox is not verified", ErrMissingEvidence, bolt.ID)
+				}
+			}
 			if err := e.verifyQuickResult(state); err != nil {
 				return Directive{}, err
 			}
@@ -1030,17 +1036,54 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 	if state.TwoDecisions && reason == "" {
 		return Directive{}, fmt.Errorf("%w: amend-targets in two-decisions mode requires a non-empty reason (--comment)", ErrInvalidRequest)
 	}
+	if len(state.ExecutionWaves) > 0 {
+		for _, wave := range state.ExecutionWaves {
+			inWave := false
+			for _, id := range wave {
+				if id == boltID {
+					inWave = true
+					break
+				}
+			}
+			if !inWave {
+				continue
+			}
+			for _, siblingID := range wave {
+				if siblingID == boltID {
+					continue
+				}
+				for _, other := range state.Bolts {
+					if other.ID != siblingID {
+						continue
+					}
+					for _, p := range added {
+						for _, otherPath := range other.TargetFiles {
+							if pathsOverlap(p, otherPath) {
+								return Directive{}, fmt.Errorf("%w: target path %q overlaps Bolt %q in the same wave", ErrInvalidRequest, p, other.ID)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 
 	state, err = cloneState(state)
 	if err != nil {
 		return Directive{}, err
 	}
 	bolt := &state.Bolts[boltIdx]
-	if state.TwoDecisions {
-		if len(bolt.OriginalTargetFiles) == 0 {
-			bolt.OriginalTargetFiles = append([]string(nil), bolt.TargetFiles...)
+	if state.TwoDecisions && len(bolt.OriginalTargetFiles) == 0 {
+		bolt.OriginalTargetFiles = append([]string(nil), bolt.TargetFiles...)
+	}
+	bolt.TargetFiles = cleanTargetPaths(append(bolt.TargetFiles, added...))
+	if len(state.ExecutionWaves) > 0 {
+		waves, waveErr := BuildExecutionWaves(state.Bolts, defaultMaxConcurrentBolts)
+		if waveErr != nil || !equalExecutionWaves(waves, state.ExecutionWaves) {
+			return Directive{}, fmt.Errorf("%w: target amendment conflicts with execution wave plan", ErrInvalidRequest)
 		}
-		bolt.TargetFiles = cleanTargetPaths(append(bolt.TargetFiles, added...))
+	}
+	if state.TwoDecisions {
 		bolt.TargetAmendments = append(bolt.TargetAmendments, TargetAmendment{
 			Paths:  append([]string(nil), added...),
 			Reason: reason,
@@ -1062,7 +1105,6 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 		return e.directiveFor(state)
 	}
 
-	bolt.TargetFiles = cleanTargetPaths(append(bolt.TargetFiles, added...))
 	bolt.ImplementationFingerprint = ""
 	if bolt.SandboxPath != "" {
 		setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerActive, false, now.UTC())
