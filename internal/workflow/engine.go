@@ -1005,6 +1005,16 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 	if boltIdx < 0 {
 		return Directive{}, fmt.Errorf("%w: unknown Bolt %q", ErrInvalidRequest, boltID)
 	}
+	inActiveWave := false
+	for _, idx := range activeWaveBoltIndices(state) {
+		if idx == boltIdx {
+			inActiveWave = true
+			break
+		}
+	}
+	if !inActiveWave {
+		return Directive{}, fmt.Errorf("%w: Bolt %q is not in the active construction wave", ErrInvalidTransition, boltID)
+	}
 	if len(addTargets) == 0 {
 		return Directive{}, fmt.Errorf("%w: at least one target path is required", ErrInvalidRequest)
 	}
@@ -1094,7 +1104,9 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 		if bolt.SandboxPath != "" {
 			setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerActive, false, now.UTC())
 		}
-		state.BoltIndex = boltIdx
+		if boltIdx < state.BoltIndex {
+			state.BoltIndex = boltIdx
+		}
 		state.Stage = StageImplement
 		state.Status = StatusActive
 		state.PendingApproval = nil
@@ -1109,7 +1121,9 @@ func (e *Engine) AmendBoltTargetsAs(id, boltID string, addTargets []string, comm
 	if bolt.SandboxPath != "" {
 		setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerActive, false, now.UTC())
 	}
-	state.BoltIndex = boltIdx
+	if boltIdx < state.BoltIndex {
+		state.BoltIndex = boltIdx
+	}
 	state.Stage = StageApproveBolt
 	subject := fmt.Sprintf("Approve amended target_files for Bolt %s: %s", boltID, strings.Join(added, ", "))
 	if reason != "" {

@@ -604,3 +604,195 @@ func TestAmendBoltTargetsRejectsSameWaveOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestAmendBoltTargetsRejectsBoltOutsideActiveWave(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{
+		Intent:       "multi-wave amend guard",
+		Scope:        ScopeFeature,
+		TwoDecisions: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{Stage: StageInitialize})
+
+	bolt0 := validTestBoltWithID("b0")
+	bolt0.TargetFiles = []string{"internal/a.go"}
+	bolt1 := validTestBoltWithID("b1")
+	bolt1.TargetFiles = []string{"internal/b.go"}
+	bolt1.Dependencies = []string{"b0"}
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{
+		Stage:     StageSpecify,
+		Artifacts: requiredTestArtifacts(t, engine, state.ID),
+		Bolts:     []Bolt{bolt0, bolt1},
+	})
+	approveTestGate(t, engine, state.ID)
+
+	createWaveTestWorktree(t, root, ".worktrees/b0", "sandbox/b0")
+	reportTwoDecisionsStage(t, engine, state.ID, StageResult{
+		Stage:       StagePrepareSandbox,
+		BoltID:      "b0",
+		SandboxPath: ".worktrees/b0",
+	})
+
+	before := loadTestState(t, engine, state.ID)
+	if len(before.ExecutionWaves) != 2 || before.Bolts[1].SandboxPath != "" {
+		t.Fatalf("expected 2 waves with unprepared b1, got waves=%+v b1=%+v", before.ExecutionWaves, before.Bolts[1])
+	}
+
+	_, err = engine.AmendBoltTargets(state.ID, "b1", []string{"internal/extra.go"}, "future wave", time.Now())
+	if !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("amend future-wave Bolt error = %v, want ErrInvalidTransition", err)
+	}
+	if errors.Is(err, ErrCorruptState) {
+		t.Fatalf("amend future-wave Bolt returned ErrCorruptState: %v", err)
+	}
+	after := loadTestState(t, engine, state.ID)
+	if after.Sequence != before.Sequence || len(after.Bolts[1].TargetFiles) != 1 || after.Bolts[1].TargetFiles[0] != "internal/b.go" {
+		t.Fatalf("failed future-wave amend mutated state: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestTwoDecisionsAmendHigherIndexSiblingPreservesUnreviewedBolt(t *testing.T) {
+	root, engine := newWorkflowTestEngine(t)
+	state, _, err := engine.Start(StartRequest{
+		Intent:       "parallel wave sibling amend at review",
+		Scope:        ScopeFeature,
+		TwoDecisions: true,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := state.ID
+	reportTwoDecisionsStage(t, engine, id, StageResult{Stage: StageInitialize})
+
+	bolt0 := validTestBoltWithID("b0")
+	bolt0.TargetFiles = []string{"internal/a.go"}
+	bolt1 := validTestBoltWithID("b1")
+	bolt1.TargetFiles = []string{"internal/b.go"}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage:     StageSpecify,
+		Artifacts: requiredTestArtifacts(t, engine, id),
+		Bolts:     []Bolt{bolt0, bolt1},
+	})
+	approveTestGate(t, engine, id)
+
+	sb0 := createWaveTestWorktree(t, root, ".worktrees/b0", "sandbox/b0")
+	sb1 := createWaveTestWorktree(t, root, ".worktrees/b1", "sandbox/b1")
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage: StagePrepareSandbox,
+		SandboxPaths: map[string]string{
+			"b0": ".worktrees/b0",
+			"b1": ".worktrees/b1",
+		},
+	})
+
+	for _, entry := range []struct {
+		boltID, dir, rel, content string
+	}{
+		{"b0", sb0, "internal/a.go", "package internal\n"},
+		{"b1", sb1, "internal/b.go", "package internal\n"},
+	} {
+		full := filepath.Join(entry.dir, filepath.FromSlash(entry.rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(entry.content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, entry.dir, "add", "--", entry.rel)
+		runGitTest(t, entry.dir, "commit", "-m", "feat: "+entry.boltID, "--", entry.rel)
+		reportTwoDecisionsStage(t, engine, id, StageResult{
+			Stage:     StageImplement,
+			BoltID:    entry.boltID,
+			ContextID: "impl-" + entry.boltID,
+		})
+	}
+
+	checks := []EvidenceCheck{{Command: "go test ./...", ExitCode: 0}}
+	for _, boltID := range []string{"b0", "b1"} {
+		reportTwoDecisionsStage(t, engine, id, StageResult{
+			Stage:     StageVerify,
+			BoltID:    boltID,
+			ContextID: "qa-" + boltID,
+			Evidence:  []Evidence{{Gate: "unit-tests", Verdict: "PASS", Checks: checks}},
+		})
+	}
+
+	atReview := loadTestState(t, engine, id)
+	if atReview.Stage != StageReview || atReview.BoltIndex != 0 {
+		t.Fatalf("expected StageReview at BoltIndex 0, got stage=%s boltIndex=%d", atReview.Stage, atReview.BoltIndex)
+	}
+
+	// Amend higher-index sibling b1 while b0 is unreviewed.
+	if _, err := engine.AmendBoltTargets(id, "b1", []string{"internal/b_extra.go"}, "need extra helper", time.Now()); err != nil {
+		t.Fatalf("amend b1: %v", err)
+	}
+
+	afterAmend := loadTestState(t, engine, id)
+	if afterAmend.Stage != StageImplement || afterAmend.BoltIndex != 0 {
+		t.Fatalf("expected StageImplement with BoltIndex=0, got stage=%s boltIndex=%d", afterAmend.Stage, afterAmend.BoltIndex)
+	}
+	if verified := VerifiedBoltSandboxes(afterAmend); verified["b0"] || verified[".worktrees/b0"] {
+		t.Fatalf("unreviewed b0 must not be in VerifiedBoltSandboxes: %+v", verified)
+	}
+	nextDir, err := engine.Next(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextDir.Stage != StageImplement || len(nextDir.Tasks) != 1 || nextDir.Tasks[0].BoltID != "b1" {
+		t.Fatalf("expected next directive to dispatch only b1, got %+v", nextDir)
+	}
+
+	// Re-implement and re-verify b1.
+	extraPath := filepath.Join(sb1, "internal", "b_extra.go")
+	if err := os.WriteFile(extraPath, []byte("package internal\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, sb1, "add", "--", "internal/b_extra.go")
+	runGitTest(t, sb1, "commit", "-m", "feat: b1 extra", "--", "internal/b_extra.go")
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage:     StageImplement,
+		BoltID:    "b1",
+		ContextID: "impl-b1-retry",
+	})
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage:     StageVerify,
+		BoltID:    "b1",
+		ContextID: "qa-b1-retry",
+		Evidence:  []Evidence{{Gate: "unit-tests", Verdict: "PASS", Checks: checks}},
+	})
+
+	// Both b0 and b1 must be reviewed before StageOperationSummary.
+	backAtReview := loadTestState(t, engine, id)
+	if backAtReview.Stage != StageReview || backAtReview.BoltIndex != 0 {
+		t.Fatalf("expected return to StageReview at BoltIndex 0 for b0, got stage=%s boltIndex=%d", backAtReview.Stage, backAtReview.BoltIndex)
+	}
+	if _, err := engine.RecordGateEvidence(id, backAtReview.Bolts[0].ImplementationFingerprint, testHeadCommit(t, sb0), "PASS", checks, floatPointer(90), floatPointer(85), time.Now()); err != nil {
+		t.Fatalf("record gate evidence b0: %v", err)
+	}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage:     StageReview,
+		BoltID:    "b0",
+		ContextID: "rev-b0",
+	})
+
+	reviewB1 := loadTestState(t, engine, id)
+	if reviewB1.Stage != StageReview || reviewB1.BoltIndex != 1 {
+		t.Fatalf("expected StageReview at BoltIndex 1 for b1 after b0 review, got stage=%s boltIndex=%d", reviewB1.Stage, reviewB1.BoltIndex)
+	}
+	if _, err := engine.RecordGateEvidence(id, reviewB1.Bolts[1].ImplementationFingerprint, testHeadCommit(t, sb1), "PASS", checks, floatPointer(90), floatPointer(85), time.Now()); err != nil {
+		t.Fatalf("record gate evidence b1: %v", err)
+	}
+	reportTwoDecisionsStage(t, engine, id, StageResult{
+		Stage:     StageReview,
+		BoltID:    "b1",
+		ContextID: "rev-b1",
+	})
+
+	finalReview := loadTestState(t, engine, id)
+	if finalReview.Stage != StageOperationSummary {
+		t.Fatalf("expected StageOperationSummary after both b0 and b1 reviews, got stage=%s", finalReview.Stage)
+	}
+}
