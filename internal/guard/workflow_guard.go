@@ -373,7 +373,7 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			}
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox creation is allowed only for an approved Bolt"}
 		}
-		if singleChainItem && isApprovedSandboxLifecycleCommand(norm, repoRoot, active) {
+		if singleChainItem && isApprovedSandboxLifecycleCommandWithEngine(engine, norm, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isActiveBoltSandboxGitCommand(engine, seg, virtualCWD, repoRoot, active) ||
@@ -1973,7 +1973,7 @@ func isReadOnlyGitCommand(args []string) bool {
 	command := args[0]
 	args = args[1:]
 	switch command {
-	case "status", "diff", "log", "show", "rev-parse":
+	case "status", "diff", "log", "show", "rev-parse", "merge-base":
 		for _, arg := range args {
 			if arg == "--output" || strings.HasPrefix(arg, "--output=") || strings.HasPrefix(arg, "-o") || arg == "--ext-diff" || arg == "--textconv" {
 				return false
@@ -2913,6 +2913,10 @@ func owningWaveBolt(repoRoot, target string, state workflow.WorkflowState) (work
 }
 
 func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []workflow.WorkflowState) bool {
+	return isApprovedSandboxLifecycleCommandWithEngine(nil, args, repoRoot, active)
+}
+
+func isApprovedSandboxLifecycleCommandWithEngine(engine *workflow.Engine, args []string, repoRoot string, active []workflow.WorkflowState) bool {
 	if len(args) < 4 || filepath.Base(args[0]) != "mya" || args[1] != "sandbox" {
 		return false
 	}
@@ -3030,6 +3034,15 @@ func isApprovedSandboxLifecycleCommand(args []string, repoRoot string, active []
 			mergeSandboxSet(allowed, workflow.ApprovedBoltSandboxes(state))
 		case "clean":
 			mergeSandboxSet(allowed, workflow.ApprovedBoltSandboxes(state))
+		}
+	}
+	if engine != nil {
+		if allStates, err := engine.List(); err == nil {
+			for _, state := range allStates {
+				if state.Status == workflow.StatusComplete {
+					mergeSandboxSet(allowed, workflow.ApprovedBoltSandboxes(state))
+				}
+			}
 		}
 	}
 	if len(allowed) == 0 {
