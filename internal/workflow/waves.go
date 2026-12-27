@@ -11,6 +11,10 @@ const defaultMaxConcurrentBolts = 2
 // Bolts. A wave contains only ready Bolts with disjoint target-file boundaries.
 // Conflicting or dependent work is placed in a later wave.
 func BuildExecutionWaves(bolts []Bolt, maxConcurrent int) ([][]string, error) {
+	return buildExecutionWaves(bolts, maxConcurrent, false)
+}
+
+func buildExecutionWaves(bolts []Bolt, maxConcurrent int, allowLegacyReserved bool) ([][]string, error) {
 	if len(bolts) == 0 {
 		return nil, fmt.Errorf("%w: execution wave requires at least one Bolt", ErrInvalidRequest)
 	}
@@ -40,11 +44,18 @@ func BuildExecutionWaves(bolts []Bolt, maxConcurrent int) ([][]string, error) {
 			}
 			target, err := normalizeTargetPath(rawTarget)
 			if err != nil {
+				if allowLegacyReserved && safeRelativePath(rawTarget) {
+					fallback := cleanRelativePath(rawTarget)
+					if isReservedTargetPath(fallback) {
+						normalized = append(normalized, fallback)
+						continue
+					}
+				}
 				return nil, fmt.Errorf("%w: Bolt %q has unsafe target file %q", ErrInvalidRequest, id, rawTarget)
 			}
 			normalized = append(normalized, target)
 		}
-		cleaned := cleanTargetPaths(normalized)
+		cleaned := fingerprintTargetPaths(normalized)
 		if len(cleaned) == 0 {
 			return nil, fmt.Errorf("%w: Bolt %q requires at least one target file", ErrInvalidRequest, id)
 		}

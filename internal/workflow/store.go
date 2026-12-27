@@ -594,7 +594,7 @@ func validateState(state WorkflowState) error {
 			return fmt.Errorf("%w: execution waves exist without Bolts", ErrCorruptState)
 		}
 	} else if len(state.ExecutionWaves) > 0 {
-		waves, err := BuildExecutionWaves(state.Bolts, defaultMaxConcurrentBolts)
+		waves, err := buildExecutionWaves(state.Bolts, defaultMaxConcurrentBolts, true)
 		if err != nil || !equalExecutionWaves(waves, state.ExecutionWaves) {
 			return fmt.Errorf("%w: execution wave plan is invalid", ErrCorruptState)
 		}

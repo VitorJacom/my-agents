@@ -369,7 +369,7 @@ func specFingerprint(state WorkflowState) (string, error) {
 		bolts[i] = Bolt{
 			ID: bolt.ID, Goal: bolt.Goal, DomainRule: bolt.DomainRule,
 			AcceptanceCriteria: cleanStrings(bolt.AcceptanceCriteria), EdgeCases: cleanStrings(bolt.EdgeCases),
-			Dependencies: cleanStrings(bolt.Dependencies), TargetFiles: cleanTargetPaths(targetFiles),
+			Dependencies: cleanStrings(bolt.Dependencies), TargetFiles: fingerprintTargetPaths(targetFiles),
 			TestEvidence: cleanStrings(bolt.TestEvidence), DefinitionOfDone: cleanStrings(bolt.DefinitionOfDone),
 		}
 	}
@@ -388,7 +388,7 @@ func boltFingerprint(state WorkflowState, index int) (string, error) {
 	input := boltFingerprintInput{
 		ID: b.ID, Goal: b.Goal, DomainRule: b.DomainRule,
 		AcceptanceCriteria: cleanStrings(b.AcceptanceCriteria), EdgeCases: cleanStrings(b.EdgeCases),
-		Dependencies: cleanStrings(b.Dependencies), TargetFiles: cleanTargetPaths(b.TargetFiles),
+		Dependencies: cleanStrings(b.Dependencies), TargetFiles: fingerprintTargetPaths(b.TargetFiles),
 		TargetAmendments: b.TargetAmendments,
 		TestEvidence:     cleanStrings(b.TestEvidence), DefinitionOfDone: cleanStrings(b.DefinitionOfDone),
 	}
@@ -456,6 +456,32 @@ func cleanTargetPaths(values []string) []string {
 		normalized, err := normalizeTargetPath(value)
 		if err != nil {
 			continue
+		}
+		if _, dup := seen[normalized]; dup {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		cleaned = append(cleaned, normalized)
+	}
+	sort.Strings(cleaned)
+	return cleaned
+}
+
+// fingerprintTargetPaths normalizes target paths for cryptographic
+// fingerprinting while preserving legacy persisted paths (such as .mya.json in
+// workflows created before reserved-path rejection) so historical event-log
+// replay remains backwards compatible.
+func fingerprintTargetPaths(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	cleaned := make([]string, 0, len(values))
+	for _, value := range values {
+		normalized, err := normalizeTargetPath(value)
+		if err != nil {
+			fallback := cleanRelativePath(value)
+			if fallback == "" || fallback == "." {
+				continue
+			}
+			normalized = fallback
 		}
 		if _, dup := seen[normalized]; dup {
 			continue
