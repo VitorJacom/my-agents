@@ -80,12 +80,13 @@ type JoinPointResult struct {
 }
 
 type workflowBinding struct {
-	id          string
-	boltID      string
-	commit      string
-	baseCommit  string
-	targetFiles []string
-	fingerprint string
+	id              string
+	boltID          string
+	commit          string
+	baseCommit      string
+	targetFiles     []string
+	trustedSyncRefs []string
+	fingerprint     string
 }
 
 type errorPayload struct {
@@ -517,10 +518,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 		}
 
 		hygieneReport, err := CheckHygiene(ctx, HygieneRequest{
-			RepoDir:       repoDir,
-			BaseRef:       baseRef,
-			Contract:      tc,
-			StrictOrphans: true,
+			RepoDir:         repoDir,
+			BaseRef:         baseRef,
+			TrustedSyncRefs: binding.trustedSyncRefs,
+			Contract:        tc,
+			StrictOrphans:   true,
 		})
 		if err != nil {
 			if jsonOutput {
@@ -821,8 +823,24 @@ func bindWorkflowEvidence(ctx context.Context, workflowRepo, sandboxRepo, workfl
 	if err != nil {
 		return workflowBinding{}, fmt.Errorf("resolve sandbox commit: %w", err)
 	}
+	var trustedSyncRefs []string
+	if len(bolt.Dependencies) > 0 {
+		depSet := make(map[string]struct{}, len(bolt.Dependencies))
+		for _, depID := range bolt.Dependencies {
+			depSet[strings.TrimSpace(depID)] = struct{}{}
+		}
+		for _, candidate := range state.Bolts {
+			if _, ok := depSet[candidate.ID]; !ok {
+				continue
+			}
+			if sandboxName := filepath.Base(filepath.FromSlash(strings.TrimSpace(candidate.SandboxPath))); sandboxName != "" && sandboxName != "." && sandboxName != string(filepath.Separator) {
+				trustedSyncRefs = append(trustedSyncRefs, "sandbox/"+sandboxName)
+			}
+		}
+	}
 	return workflowBinding{
 		id: state.ID, boltID: bolt.ID, commit: strings.TrimSpace(commit),
-		baseCommit: bolt.BaseCommit, targetFiles: append([]string(nil), bolt.TargetFiles...), fingerprint: fingerprint,
+		baseCommit: bolt.BaseCommit, targetFiles: append([]string(nil), bolt.TargetFiles...),
+		trustedSyncRefs: trustedSyncRefs, fingerprint: fingerprint,
 	}, nil
 }

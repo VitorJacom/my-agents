@@ -1656,7 +1656,7 @@ func gateFingerprint(state WorkflowState, gate ApprovalGate) (string, error) {
 	case GateIdeationDirection, GateInception:
 		return specFingerprint(state)
 	case GateBoltPlan:
-		return boltFingerprint(state, state.BoltIndex)
+		return boltPlanFingerprint(state, state.BoltIndex)
 	case GateBoltResult:
 		base, err := boltFingerprint(state, state.BoltIndex)
 		if err != nil {

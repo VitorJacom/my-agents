@@ -398,6 +398,41 @@ func boltFingerprint(state WorkflowState, index int) (string, error) {
 	}{Specification: spec, Bolt: input})
 }
 
+// boltPlanFingerprint computes the approved Bolt plan fingerprint.
+// In two-decisions mode, non-blocking target amendments preserve the originally
+// approved target_files in OriginalTargetFiles so an existing GateBoltPlan
+// approval (for example from a workflow that transitioned through GateBoltPlan
+// before non-blocking amendments) remains valid while GateBoltResult and
+// GateOperation continue to bind cryptographically to the amended TargetFiles
+// and TargetAmendments via boltFingerprint.
+func boltPlanFingerprint(state WorkflowState, index int) (string, error) {
+	if !state.TwoDecisions {
+		return boltFingerprint(state, index)
+	}
+	if index < 0 || index >= len(state.Bolts) {
+		return "", fmt.Errorf("%w: invalid bolt index", ErrInvalidTransition)
+	}
+	spec, err := specFingerprint(state)
+	if err != nil {
+		return "", err
+	}
+	b := state.Bolts[index]
+	targetFiles := b.OriginalTargetFiles
+	if len(targetFiles) == 0 {
+		targetFiles = b.TargetFiles
+	}
+	input := boltFingerprintInput{
+		ID: b.ID, Goal: b.Goal, DomainRule: b.DomainRule,
+		AcceptanceCriteria: cleanStrings(b.AcceptanceCriteria), EdgeCases: cleanStrings(b.EdgeCases),
+		Dependencies: cleanStrings(b.Dependencies), TargetFiles: fingerprintTargetPaths(targetFiles),
+		TestEvidence: cleanStrings(b.TestEvidence), DefinitionOfDone: cleanStrings(b.DefinitionOfDone),
+	}
+	return fingerprint(struct {
+		Specification string               `json:"specification"`
+		Bolt          boltFingerprintInput `json:"bolt"`
+	}{Specification: spec, Bolt: input})
+}
+
 func normalizeTargetPath(raw string) (string, error) {
 	portable := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
 	if portable == "" {
