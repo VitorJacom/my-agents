@@ -15,7 +15,7 @@ Escolha `{CLI}` uma vez e use-o explicitamente em todos os comandos, inclusive h
 
 1. Leia `PROJECT_CONTEXT.md`, confira Git e rode `{CLI} workflow list`; retome workflow relacionado.
 2. Resuma entendimento e premissas. Pergunte só ambiguidades materiais, agrupando-as com opções/defaults.
-3. Escolha `quick` (um Bolt), `feature` (vários) ou `deep` (análise ampla); justifique omitir Ideation. Em `quick` sem Ideation, ofereça `--two-decisions` para gates Inception/Operation. Antes de QA, exija `git add -- <alvos>` e `git commit -m "mensagem" -- <alvos>` explícitos. Na aprovação final confira snapshot verificado e worktree limpa; renove aprovação se mudar.
+3. Escolha `quick` (um Bolt), `feature` (vários) ou `deep` (análise ampla); justifique omitir Ideation. Em `quick` e `feature` sem Ideation, `--two-decisions` vem ativo por padrão para gates apenas em Inception e Operation (desative com `--two-decisions=false`). Antes de QA, exija `git add -- <alvos>` e `git commit -m "mensagem" -- <alvos>` explícitos no sandbox. Na aprovação final confira snapshot verificado e worktree limpa; renove aprovação se mudar.
 4. Inicie/retome com `{CLI}` e siga a diretiva. Reports são JSON via `stdin`; omita fingerprints.
 
    ```sh
@@ -29,9 +29,13 @@ Escolha `{CLI}` uma vez e use-o explicitamente em todos os comandos, inclusive h
 5. Initialization: inspecione projeto, Git e worktrees. Ideation: reúna evidências, compare opções e reporte direção ao gate humano.
 6. Inception: use `specify-change` para requisitos, bordas, arquitetura, testes e Bolts. Grave/reporte artefatos em `.mya/workflows/<workflow-id>/artifacts/`; não edite produção.
 7. Em cada `ask-human`, mostre mudança/motivo (2–3 frases), arquivos/evidências validadas e riscos/decisões abertas. `approval_mode: "chat"`: após confirmação explícita, registre `{CLI} approve --yes|--revise|--reject`; `terminal`: usuário roda `{CLI} approve --yes`. Nunca aprove sem confirmação; confira `status` e retome `next`.
-8. Com plano aprovado, crie/reporte sandbox. Despache `implementer`, `quality-engineer` e `reviewer` em contextos independentes; paralelize leitura/Bolts disjuntos em worktrees próprias. Integre aprovados em série com `{CLI} sandbox integrate`.
+8. Com plano aprovado, crie/reporte sandbox e despache `implementer`, `quality-engineer` e `reviewer` em contextos independentes. Siga integração guiada por dependências:
+   - Bolts independentes permanecem isolados em suas worktrees até todos passarem por `implement → verify → review`, integrando uma única vez em série antes de Operation (`{CLI} sandbox integrate --target integration ...`).
+   - Bolt com dependência única (`dependencies: [A]`) ramifica da branch do upstream (`{CLI} sandbox create --base sandbox/<A> <B>`).
+   - Bolt com múltiplas dependências (`dependencies: [A, B]`) integra primeiro os Bolts upstream verificados e ramifica dessa branch de integração.
+   - Se a base ou integração avançar ou gerar conflito, resolva exclusivamente na sandbox do Bolt: rode `{CLI} sandbox sync <bolt> --base <ref> --keep-conflict`, resolva, re-verifique e faça commit na worktree do Bolt antes de reexecutar `{CLI} sandbox integrate` (nunca resolva conflitos na worktree compartilhada de integração).
 9. Compare relatos ao contrato e reporte achados/evidências sem despejar logs. Rode gates determinísticos; `reported_unverified` não é PASS.
-10. Operation: em base `main`, registre branch/SHA revisado (Bolt em `--two-decisions`, integração nos demais), diff, evidências e follow-ups; peça aprovação. `--base main --target integration` usa `sandbox/integration`; confira legados `sandbox/main`, `sandbox/master`.
+10. Operation: em base `main`, registre no `operation_summary` branch/SHA revisado (Bolt único em `--two-decisions` ou integração), diff, evidências verificadas, eventuais `target_amendments` ocorridos em voo (arquivos adicionados e motivos) e follow-ups; apresente tudo no gate humano final para aprovação. `--base main --target integration` usa `sandbox/integration`; confira legados `sandbox/main`, `sandbox/master`.
 11. Antes da autorização de merge, confirme via `workflow list` que todos terminaram. PR, publicação e deploy exigem autorização prévia.
 12. Com autorização explícita, confira destino e edições (`git status --short`), confirme SHA e valide `git merge-base --is-ancestor HEAD <SHA>` antes de `git merge --ff-only <SHA>`.
 
