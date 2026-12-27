@@ -112,6 +112,14 @@ type StartRequest struct {
 	OwnerSession      string            `json:"owner_session,omitempty"`
 }
 
+type HandoffRequest struct {
+	OwnerSession      string            `json:"owner_session,omitempty"`
+	ReleaseOwner      bool              `json:"release_owner,omitempty"`
+	Runtime           string            `json:"runtime,omitempty"`
+	DelegationProfile DelegationProfile `json:"delegation_profile,omitempty"`
+	Comment           string            `json:"comment,omitempty"`
+}
+
 type Artifact struct {
 	Key         string `json:"key"`
 	Path        string `json:"path"`

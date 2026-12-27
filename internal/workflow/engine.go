@@ -970,6 +970,78 @@ func (e *Engine) CancelAs(id, comment, callerSession string, now time.Time) (Wor
 	return e.store.Load(id)
 }
 
+// Handoff updates workflow ownership, runtime, or delegation profile without
+// altering plan fingerprints, pending approvals, Bolts, or evidence.
+func (e *Engine) Handoff(id string, req HandoffRequest, now time.Time) (WorkflowState, Directive, error) {
+	return e.HandoffAs(id, req, "", now)
+}
+
+// HandoffAs updates workflow ownership, runtime, or delegation profile after
+// verifying callerSession ownership.
+func (e *Engine) HandoffAs(id string, req HandoffRequest, callerSession string, now time.Time) (WorkflowState, Directive, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	req.OwnerSession = strings.TrimSpace(req.OwnerSession)
+	req.Runtime = strings.ToLower(strings.TrimSpace(req.Runtime))
+	req.DelegationProfile = DelegationProfile(strings.ToLower(strings.TrimSpace(string(req.DelegationProfile))))
+	req.Comment = strings.TrimSpace(req.Comment)
+
+	if !req.ReleaseOwner && req.OwnerSession == "" && req.Runtime == "" && req.DelegationProfile == "" {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: handoff requires at least one of release_owner, owner_session, runtime, or delegation_profile", ErrInvalidRequest)
+	}
+	if req.ReleaseOwner && req.OwnerSession != "" {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: release_owner and owner_session cannot both be set", ErrInvalidRequest)
+	}
+	if req.Runtime != "" && !validRuntime(req.Runtime) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: runtime must be agy or codex", ErrInvalidRequest)
+	}
+	if req.DelegationProfile != "" && !validDelegationProfile(req.DelegationProfile) {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
+	}
+
+	state, err := e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	if err := checkStateOwner(state, callerSession); err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	if state.Status.IsTerminal() {
+		return WorkflowState{}, Directive{}, fmt.Errorf("%w: workflow %s is already terminal (%s)", ErrInvalidTransition, id, state.Status)
+	}
+
+	state, err = cloneState(state)
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	if req.ReleaseOwner {
+		state.OwnerSession = ""
+	} else if req.OwnerSession != "" {
+		state.OwnerSession = req.OwnerSession
+	}
+	if req.Runtime != "" {
+		state.Runtime = req.Runtime
+	}
+	if req.DelegationProfile != "" {
+		state.DelegationProfile = req.DelegationProfile
+	}
+	state.UpdatedAt = now.UTC()
+
+	if err := e.store.Commit(state, "workflow_handed_off", now.UTC()); err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	state, err = e.store.Load(id)
+	if err != nil {
+		return WorkflowState{}, Directive{}, err
+	}
+	directive, err := e.directiveFor(state)
+	return state, directive, err
+}
+
 // AmendBoltTargets adds validated target_files paths to an active Bolt and
 // requests a fresh human-gated GateBoltPlan approval before implementation resumes.
 func (e *Engine) AmendBoltTargets(id, boltID string, addTargets []string, comment string, now time.Time) (Directive, error) {

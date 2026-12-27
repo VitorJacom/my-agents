@@ -291,8 +291,8 @@ func (s *Store) List() ([]WorkflowState, error) {
 
 // ListActive returns all non-terminal workflows (excluding complete, rejected,
 // and canceled) sorted by ID. It reads state.json directly to avoid replaying
-// historical events.jsonl files on hot paths, falling back to Load when a
-// snapshot is missing or fails validation.
+// historical events.jsonl files on hot paths, falling back to a read-only WAL
+// load when a snapshot is missing or fails validation.
 func (s *Store) ListActive() ([]WorkflowState, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -315,7 +315,7 @@ func (s *Store) ListActive() ([]WorkflowState, error) {
 	for _, id := range ids {
 		state, err := s.loadSnapshotFast(id)
 		if err != nil {
-			state, err = s.loadUnlocked(id)
+			state, err = s.loadReadOnlyUnlocked(id)
 			if err != nil {
 				return nil, err
 			}
@@ -428,6 +428,29 @@ func (s *Store) loadUnlocked(id string) (WorkflowState, error) {
 	// independent store value to avoid recursively locking the same mutex.
 	copy := &Store{root: s.root}
 	return copy.Load(id)
+}
+
+func (s *Store) loadReadOnlyUnlocked(id string) (WorkflowState, error) {
+	if !workflowIDPattern.MatchString(id) {
+		return WorkflowState{}, fmt.Errorf("%w: invalid workflow identifier %q", ErrInvalidRequest, id)
+	}
+	dir := filepath.Join(s.root, id)
+	if _, err := os.Stat(dir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return WorkflowState{}, ErrWorkflowNotFound
+		}
+		return WorkflowState{}, fmt.Errorf("workflow: inspect state directory: %w", err)
+	}
+	lock, err := acquireWorkflowReadLock(dir)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	defer lock.Release()
+	state, _, _, err := s.readState(dir, id)
+	if err != nil {
+		return WorkflowState{}, err
+	}
+	return state, nil
 }
 
 func (s *Store) writeSnapshot(path string, state WorkflowState) error {

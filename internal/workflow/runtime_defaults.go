@@ -30,6 +30,32 @@ func resolveGlobalConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "mya", "config.json"), nil
 }
 
+// validRuntime reports whether runtime is a supported runtime identifier.
+func validRuntime(runtime string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtime)) {
+	case "agy", "codex":
+		return true
+	default:
+		return false
+	}
+}
+
+// detectSessionID resolves the active session identifier from environment variables.
+// Precedence: MYA_SESSION_ID > CODEX_THREAD_ID > ANTIGRAVITY_SESSION_ID > AGY_SESSION_ID > "".
+func detectSessionID() string {
+	for _, key := range []string{
+		"MYA_SESSION_ID",
+		"CODEX_THREAD_ID",
+		"ANTIGRAVITY_SESSION_ID",
+		"AGY_SESSION_ID",
+	} {
+		if id := strings.TrimSpace(os.Getenv(key)); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // detectRuntime resolves the active runtime name for global defaults lookup.
 // Precedence: explicit flag > MYA_RUNTIME > Codex env heuristic > AGY env heuristic > "".
 func detectRuntime(explicit string) string {
