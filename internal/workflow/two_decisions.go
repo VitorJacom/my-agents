@@ -169,7 +169,7 @@ func (e *Engine) verifyTwoDecisionsBoltResult(state WorkflowState, boltIndex int
 }
 
 func (e *Engine) verifyQuickResult(state WorkflowState) error {
-	if len(state.Bolts) < 1 || !hasApprovedPlan(state) {
+	if len(state.Bolts) < 1 || !state.HasApprovedPlan() || !hasApprovedPlan(state) {
 		return ErrApprovalMismatch
 	}
 	for i := range state.Bolts {

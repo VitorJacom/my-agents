@@ -363,7 +363,15 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 				return workflowCLIError(stderr, action, err)
 			}
 		}
-		state, directive, err := engine.HandoffAs(id, req, handoffCaller, time.Now().UTC())
+		var (
+			state     WorkflowState
+			directive Directive
+		)
+		if handoffCaller == "" {
+			state, directive, err = engine.Handoff(id, req, time.Now().UTC())
+		} else {
+			state, directive, err = engine.HandoffAs(id, req, handoffCaller, time.Now().UTC())
+		}
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
 			return workflowCLIError(stderr, action, err)
