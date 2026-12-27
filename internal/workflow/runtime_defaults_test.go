@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -328,5 +329,17 @@ func TestRuntimeDefaultsDelegationProfileLoadingAndPrecedence(t *testing.T) {
 	}
 	if out.State.Runtime != "agy" || out.State.DelegationProfile != DelegationStandard {
 		t.Fatalf("expected runtime=agy and delegation_profile=standard, got runtime=%q delegation=%q", out.State.Runtime, out.State.DelegationProfile)
+	}
+}
+
+func TestTwoDecisionsFlagRejectedOnNonStartAction(t *testing.T) {
+	repo := t.TempDir()
+	var stdout, stderr bytes.Buffer
+	rc := RunCLI(context.Background(), []string{"list", "--repo", repo, "--two-decisions=false"}, nil, &stdout, &stderr)
+	if rc == 0 {
+		t.Fatalf("expected --two-decisions=false on non-start action to fail closed")
+	}
+	if !strings.Contains(stderr.String(), "--two-decisions requires workflow start") {
+		t.Fatalf("expected --two-decisions requires workflow start error, got %q", stderr.String())
 	}
 }

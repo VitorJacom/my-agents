@@ -181,7 +181,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			delegationSet = true
 		}
 	})
-	if *twoDecisions && action != "start" {
+	if twoDecisionsSet && action != "start" {
 		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
 	}
 	if delegationSet && action != "start" {

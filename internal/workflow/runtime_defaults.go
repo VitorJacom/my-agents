@@ -39,19 +39,14 @@ func detectRuntime(explicit string) string {
 	if rt := strings.ToLower(strings.TrimSpace(os.Getenv("MYA_RUNTIME"))); rt != "" {
 		return rt
 	}
-	for _, key := range []string{"CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"} {
-		if strings.TrimSpace(os.Getenv(key)) != "" {
-			return "codex"
-		}
-	}
 	for _, key := range []string{
-		"ANTIGRAVITY_AGENT",
-		"ANTIGRAVITY_CLI_ALIAS",
-		"ANTIGRAVITY_SESSION_ID",
-		"AGY_SESSION_ID",
-		"AGY_RUNTIME",
+		"CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX",
+		"ANTIGRAVITY_AGENT", "ANTIGRAVITY_CLI_ALIAS", "ANTIGRAVITY_SESSION_ID", "AGY_SESSION_ID", "AGY_RUNTIME",
 	} {
 		if strings.TrimSpace(os.Getenv(key)) != "" {
+			if strings.HasPrefix(key, "CODEX_") {
+				return "codex"
+			}
 			return "agy"
 		}
 	}
