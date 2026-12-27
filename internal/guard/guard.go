@@ -169,21 +169,25 @@ func CheckCommandInDir(command, workDir string) Result {
 	if !res.Allowed {
 		return res
 	}
-	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err == nil && len(chain) == 1 && len(chain[0]) == 1 {
-		norm := normalizeMYACommand(chain[0][0], workDir)
-		if len(norm) >= 3 && filepath.Base(norm[0]) == "mya" && norm[1] == "lock" && norm[2] == "run" {
-			_, innerArgs, _, ok, errMsg := parseMYALockRunArgs(norm, workDir)
-			if !ok || errMsg != "" {
-				return Result{
-					Allowed: false,
-					Rule:    "lock-command",
-					Reason:  errMsg,
-					Hint:    "use 'mya lock run [flags] <name> -- <command...>' without nesting 'mya lock'",
+	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err == nil {
+		for _, segments := range chain {
+			for _, seg := range segments {
+				norm := normalizeMYACommand(seg, workDir)
+				if len(norm) >= 3 && filepath.Base(norm[0]) == "mya" && norm[1] == "lock" && norm[2] == "run" {
+					_, innerArgs, _, ok, errMsg := parseMYALockRunArgs(norm, workDir)
+					if !ok || errMsg != "" {
+						return Result{
+							Allowed: false,
+							Rule:    "lock-command",
+							Reason:  errMsg,
+							Hint:    "use 'mya lock run [flags] <name> -- <command...>' without nesting 'mya lock'",
+						}
+					}
+					innerCmd := quoteShellArgs(innerArgs)
+					if innerRes := CheckCommandInDir(innerCmd, workDir); !innerRes.Allowed {
+						return innerRes
+					}
 				}
-			}
-			innerCmd := quoteShellArgs(innerArgs)
-			if innerRes := CheckCommandInDir(innerCmd, workDir); !innerRes.Allowed {
-				return innerRes
 			}
 		}
 	}

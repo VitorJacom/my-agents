@@ -215,7 +215,8 @@ func TestRunRuntimeGuardForwardsSessionIDAndEnforcesOwnership(t *testing.T) {
 		"mya workflow cancel " + state.ID,
 		"mya workflow amend-targets " + state.ID + " --bolt B1 --add a.go",
 		"mya workflow handoff " + state.ID + " --release",
-		`printf '{"stage":"initialize","outcome":"complete"}' | mya workflow report ` + state.ID,
+		"mya workflow handoff -comment take --release " + state.ID,
+		`printf '{"stage":"initialize","outcome":"complete"}' | mya workflow report -repo ` + root + " " + state.ID,
 	}
 
 	for _, rt := range []struct {
@@ -319,6 +320,8 @@ func TestMYALockAllowlistAndUnwrapping(t *testing.T) {
 		"mya lock run bad -- rm -rf /",
 		"mya lock run bad -- mya audit clear",
 		"mya lock run bad -- git push --force origin main",
+		"true && mya lock run bad -- mya audit clear",
+		"true && mya lock run outer -- mya lock run inner -- echo hi",
 	} {
 		res := CheckCommandInDir(cmd, root)
 		if res.Allowed {

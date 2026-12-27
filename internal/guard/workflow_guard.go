@@ -957,17 +957,34 @@ func authorizeMYAWorkflowCommand(engine *workflow.Engine, normArgs []string, wor
 	return Result{Allowed: true, Rule: "workflow-command"}
 }
 
+func normalizeWorkflowFlagToken(arg string) (string, string, bool) {
+	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+		return "", "", false
+	}
+	trimmed := strings.TrimPrefix(arg, "--")
+	if trimmed == arg {
+		trimmed = strings.TrimPrefix(arg, "-")
+	}
+	if idx := strings.Index(trimmed, "="); idx >= 0 {
+		return "--" + trimmed[:idx], strings.TrimSpace(trimmed[idx+1:]), true
+	}
+	return "--" + trimmed, "", false
+}
+
 func extractWorkflowSubcommandRepoFlag(normArgs []string) string {
 	for i := 3; i < len(normArgs); i++ {
 		arg := normArgs[i]
 		if arg == "--" {
 			break
 		}
-		if strings.HasPrefix(arg, "--repo=") {
-			return strings.TrimSpace(strings.TrimPrefix(arg, "--repo="))
-		}
-		if arg == "--repo" && i+1 < len(normArgs) {
-			return strings.TrimSpace(normArgs[i+1])
+		name, val, hasEq := normalizeWorkflowFlagToken(arg)
+		if name == "--repo" {
+			if hasEq {
+				return val
+			}
+			if i+1 < len(normArgs) {
+				return strings.TrimSpace(normArgs[i+1])
+			}
 		}
 	}
 	return ""
@@ -1010,22 +1027,21 @@ func extractWorkflowSubcommandTargetID(normArgs []string) string {
 			afterDoubleDash = true
 			continue
 		}
-		if !afterDoubleDash {
-			if strings.HasPrefix(arg, "--id=") {
-				return strings.TrimSpace(strings.TrimPrefix(arg, "--id="))
-			}
-			if strings.HasPrefix(arg, "--workflow-id=") {
-				return strings.TrimSpace(strings.TrimPrefix(arg, "--workflow-id="))
-			}
-			if (arg == "--id" || arg == "--workflow-id") && i+1 < len(normArgs) {
-				return strings.TrimSpace(normArgs[i+1])
-			}
-			if strings.HasPrefix(arg, "-") {
-				if !strings.Contains(arg, "=") && workflowSubcommandValueFlags[arg] && i+1 < len(normArgs) {
-					i++
+		if !afterDoubleDash && strings.HasPrefix(arg, "-") {
+			name, val, hasEq := normalizeWorkflowFlagToken(arg)
+			if name == "--id" || name == "--workflow-id" {
+				if hasEq {
+					return val
+				}
+				if i+1 < len(normArgs) {
+					return strings.TrimSpace(normArgs[i+1])
 				}
 				continue
 			}
+			if !hasEq && workflowSubcommandValueFlags[name] && i+1 < len(normArgs) {
+				i++
+			}
+			continue
 		}
 		if positional == "" {
 			positional = strings.TrimSpace(arg)
