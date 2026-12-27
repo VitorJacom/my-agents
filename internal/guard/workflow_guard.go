@@ -2145,7 +2145,7 @@ func isCleanMYAHelpCommand(args []string) bool {
 
 func isNestedMYAHelpRoot(cmd string) bool {
 	switch cmd {
-	case "workflow", "sandbox", "audit", "verify", "guard", "context", "metrics", "trace":
+	case "workflow", "sandbox":
 		return true
 	default:
 		return false
