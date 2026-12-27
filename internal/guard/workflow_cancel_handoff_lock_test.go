@@ -322,6 +322,8 @@ func TestMYALockAllowlistAndUnwrapping(t *testing.T) {
 		"mya lock run bad -- git push --force origin main",
 		"true && mya lock run bad -- mya audit clear",
 		"true && mya lock run outer -- mya lock run inner -- echo hi",
+		"mya lock run bad -- mya audit clear || true",
+		"mya lock run bad -- mya audit clear > /dev/null",
 	} {
 		res := CheckCommandInDir(cmd, root)
 		if res.Allowed {

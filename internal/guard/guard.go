@@ -97,6 +97,7 @@ var (
 	deleteFromPattern         = regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
 	wherePattern              = regexp.MustCompile(`(?i)\bWHERE\b`)
 	sqliteAttachPattern       = regexp.MustCompile(`(?i)\battach\b`)
+	myaLockRunPattern         = regexp.MustCompile(`(?i)(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?(?:mya(?:\.exe)?|go\s+run\s+\./cmd/mya)\s+lock\s+run\b`)
 )
 
 // CheckCommand evaluates a shell command string against deterministic safety rules.
@@ -169,7 +170,16 @@ func CheckCommandInDir(command, workDir string) Result {
 	if !res.Allowed {
 		return res
 	}
-	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err == nil {
+	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err != nil {
+		if myaLockRunPattern.MatchString(command) {
+			return Result{
+				Allowed: false,
+				Rule:    "lock-command",
+				Reason:  "ambiguous shell syntax in mya lock run is not allowed",
+				Hint:    "use simple 'mya lock run [flags] <name> -- <command...>' without shell redirections, subshells, or || operators",
+			}
+		}
+	} else {
 		for _, segments := range chain {
 			for _, seg := range segments {
 				norm := normalizeMYACommand(seg, workDir)
