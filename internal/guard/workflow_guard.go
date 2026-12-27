@@ -313,15 +313,10 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if singleChainItem && isMYAWorkflowCommand(norm) {
-			if err := checkWorkflowOwnerMismatch(norm, repoRoot, sessionID); err != nil {
-				return Result{
-					Allowed: false,
-					Rule:    "workflow-owner",
-					Reason:  err.Error(),
-					Hint:    "only the owning session or a human terminal may mutate this workflow",
-				}
-			}
-			return Result{Allowed: true, Rule: "workflow-command"}
+			return authorizeMYAWorkflowCommand(engine, norm, virtualCWD, repoRoot, active, sessionID)
+		}
+		if singleChainItem && isMYALockCommand(norm) {
+			return authorizeMYALockCommand(engine, norm, virtualCWD, repoRoot, active, sessionID)
 		}
 		if isMYAApprovalCommand(norm) && !chatApprovalEnabled(repoRoot) {
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "workflow approval requires terminal execution unless approval_mode is chat"}
@@ -412,7 +407,8 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 	}
 	if len(segments) > 1 {
 		if singleChainItem && pipelineFeedsWorkflowWithRoot(segments, repoRoot) {
-			return Result{Allowed: true, Rule: "workflow-command"}
+			norm := normalizeMYACommand(segments[len(segments)-1], repoRoot)
+			return authorizeMYAWorkflowCommand(engine, norm, virtualCWD, repoRoot, active, sessionID)
 		}
 		allReadOnly := true
 		for _, seg := range segments {
@@ -944,50 +940,403 @@ func isSafeGateTestCmdChain(repoRoot, raw string) (bool, string) {
 	return true, ""
 }
 
+func authorizeMYAWorkflowCommand(engine *workflow.Engine, normArgs []string, workDir, repoRoot string, active []workflow.WorkflowState, sessionID string) Result {
+	if len(normArgs) >= 3 && normArgs[2] == "cancel" {
+		if res := checkWorkflowCancelAllowed(engine, normArgs, workDir, repoRoot, active); !res.Allowed {
+			return res
+		}
+	}
+	if err := checkWorkflowOwnerMismatchWithEngine(engine, normArgs, repoRoot, active, sessionID); err != nil {
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-owner",
+			Reason:  err.Error(),
+			Hint:    "ask the owning session to run 'mya workflow handoff <id> --release' to transfer ownership instead of canceling the workflow",
+		}
+	}
+	return Result{Allowed: true, Rule: "workflow-command"}
+}
+
+func normalizeWorkflowFlagToken(arg string) (string, string, bool) {
+	if !strings.HasPrefix(arg, "-") || arg == "-" || arg == "--" {
+		return "", "", false
+	}
+	trimmed := strings.TrimPrefix(arg, "--")
+	if trimmed == arg {
+		trimmed = strings.TrimPrefix(arg, "-")
+	}
+	if idx := strings.Index(trimmed, "="); idx >= 0 {
+		return "--" + trimmed[:idx], strings.TrimSpace(trimmed[idx+1:]), true
+	}
+	return "--" + trimmed, "", false
+}
+
+func extractWorkflowSubcommandRepoFlag(normArgs []string) string {
+	for i := 3; i < len(normArgs); i++ {
+		arg := normArgs[i]
+		if arg == "--" {
+			break
+		}
+		name, val, hasEq := normalizeWorkflowFlagToken(arg)
+		if name == "--repo" {
+			if hasEq {
+				return val
+			}
+			if i+1 < len(normArgs) {
+				return strings.TrimSpace(normArgs[i+1])
+			}
+		}
+	}
+	return ""
+}
+
+var workflowSubcommandValueFlags = map[string]bool{
+	"--repo":        true,
+	"--owner":       true,
+	"--runtime":     true,
+	"--delegation":  true,
+	"--comment":     true,
+	"--bolt":        true,
+	"--add":         true,
+	"--scope":       true,
+	"--intent":      true,
+	"--reason":      true,
+	"--stage":       true,
+	"--outcome":     true,
+	"--summary":     true,
+	"--fingerprint": true,
+	"--decision":    true,
+	"--gate":        true,
+	"--target":      true,
+	"--from":        true,
+	"--to":          true,
+	"--session":     true,
+	"--turn":        true,
+	"--note":        true,
+}
+
+func extractWorkflowSubcommandTargetID(normArgs []string) string {
+	if len(normArgs) < 4 {
+		return ""
+	}
+	var positional string
+	afterDoubleDash := false
+	for i := 3; i < len(normArgs); i++ {
+		arg := normArgs[i]
+		if !afterDoubleDash && arg == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && strings.HasPrefix(arg, "-") {
+			name, val, hasEq := normalizeWorkflowFlagToken(arg)
+			if name == "--id" || name == "--workflow-id" {
+				if hasEq {
+					return val
+				}
+				if i+1 < len(normArgs) {
+					return strings.TrimSpace(normArgs[i+1])
+				}
+				continue
+			}
+			if !hasEq && workflowSubcommandValueFlags[name] && i+1 < len(normArgs) {
+				i++
+			}
+			continue
+		}
+		if positional == "" {
+			positional = strings.TrimSpace(arg)
+		}
+	}
+	return positional
+}
+
+func resolveWorkflowStateReadOnly(engine *workflow.Engine, targetID, repoRoot string, active []workflow.WorkflowState) (workflow.WorkflowState, bool) {
+	for _, st := range active {
+		if st.ID == targetID {
+			return st, true
+		}
+	}
+	if engine != nil && targetID != "" {
+		events, err := engine.Events(targetID)
+		if err == nil && len(events) > 0 {
+			return events[len(events)-1].State, true
+		}
+	}
+	if strings.TrimSpace(repoRoot) != "" && targetID != "" {
+		statePath := filepath.Join(repoRoot, ".mya", "workflows", targetID, "state.json")
+		raw, err := os.ReadFile(statePath)
+		if err == nil {
+			var st workflow.WorkflowState
+			if json.Unmarshal(raw, &st) == nil && st.ID != "" {
+				return st, true
+			}
+		}
+	}
+	return workflow.WorkflowState{}, false
+}
+
+func checkWorkflowCancelAllowed(engine *workflow.Engine, normArgs []string, workDir, repoRoot string, active []workflow.WorkflowState) Result {
+	const cancelHint = "do not ask the user to run 'mya workflow cancel' as a workaround; recover with 'mya workflow handoff', 'mya workflow amend-targets', or 'mya sandbox sync' instead, and only escalate if genuinely blocked after exhausting recovery while explaining the full impact on remaining Bolts and artifacts"
+
+	if repoFlag := extractWorkflowSubcommandRepoFlag(normArgs); repoFlag != "" {
+		resolved := repoFlag
+		if !filepath.IsAbs(resolved) && strings.TrimSpace(workDir) != "" {
+			resolved = filepath.Join(workDir, resolved)
+		}
+		if !sameCanonicalPath(resolved, repoRoot) {
+			return Result{
+				Allowed: false,
+				Rule:    "workflow-cancel",
+				Reason:  fmt.Sprintf("workflow cancel --repo %q targets a different repository", repoFlag),
+				Hint:    cancelHint,
+			}
+		}
+	}
+
+	targetID := extractWorkflowSubcommandTargetID(normArgs)
+	var (
+		state workflow.WorkflowState
+		found bool
+	)
+	if targetID == "" {
+		if len(active) == 1 {
+			state = active[0]
+			found = true
+		}
+	} else {
+		state, found = resolveWorkflowStateReadOnly(engine, targetID, repoRoot, active)
+	}
+	if !found {
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-cancel",
+			Reason:  fmt.Sprintf("cannot verify workflow %q state before cancel; failing closed", targetID),
+			Hint:    cancelHint,
+		}
+	}
+	if state.HasApprovedPlan() {
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-cancel",
+			Reason:  fmt.Sprintf("cannot cancel workflow %s after plan approval", state.ID),
+			Hint:    cancelHint,
+		}
+	}
+	return Result{Allowed: true, Rule: "workflow-command"}
+}
+
 func checkWorkflowOwnerMismatch(normArgs []string, repoRoot, sessionID string) error {
+	return checkWorkflowOwnerMismatchWithEngine(nil, normArgs, repoRoot, nil, sessionID)
+}
+
+func checkWorkflowOwnerMismatchWithEngine(engine *workflow.Engine, normArgs []string, repoRoot string, active []workflow.WorkflowState, sessionID string) error {
 	caller := strings.TrimSpace(sessionID)
 	if caller == "" || strings.TrimSpace(repoRoot) == "" || len(normArgs) < 3 {
 		return nil
 	}
 	sub := normArgs[2]
-	if sub != "report" && sub != "cancel" && sub != "amend-targets" {
+	if sub != "report" && sub != "cancel" && sub != "amend-targets" && sub != "handoff" {
 		return nil
 	}
-	targetID := ""
-	for i := 3; i < len(normArgs); i++ {
-		arg := normArgs[i]
-		if strings.HasPrefix(arg, "--id=") {
-			targetID = strings.TrimPrefix(arg, "--id=")
-			break
-		}
-		if strings.HasPrefix(arg, "--workflow-id=") {
-			targetID = strings.TrimPrefix(arg, "--workflow-id=")
-			break
-		}
-		if (arg == "--id" || arg == "--workflow-id") && i+1 < len(normArgs) {
-			targetID = normArgs[i+1]
-			break
-		}
+	targetID := extractWorkflowSubcommandTargetID(normArgs)
+	if targetID == "" && len(active) == 1 {
+		targetID = active[0].ID
 	}
 	if targetID == "" {
 		return nil
 	}
-	statePath := filepath.Join(repoRoot, ".mya", "workflows", targetID, "state.json")
-	raw, err := os.ReadFile(statePath)
-	if err != nil {
+	state, found := resolveWorkflowStateReadOnly(engine, targetID, repoRoot, active)
+	if !found {
 		return nil
 	}
-	var meta struct {
-		OwnerSession string `json:"owner_session"`
-	}
-	if err := json.Unmarshal(raw, &meta); err != nil {
-		return nil
-	}
-	owner := strings.TrimSpace(meta.OwnerSession)
+	owner := strings.TrimSpace(state.OwnerSession)
 	if owner != "" && owner != caller {
 		return fmt.Errorf("workflow owner mismatch: workflow %s is owned by session %q", targetID, owner)
 	}
 	return nil
+}
+
+func isMYALockCommand(args []string) bool {
+	return len(args) >= 3 && filepath.Base(args[0]) == "mya" && args[1] == "lock"
+}
+
+func parseMYALockRunArgs(normArgs []string, repoRoot string) (string, []string, string, bool, string) {
+	if len(normArgs) < 3 || filepath.Base(normArgs[0]) != "mya" || normArgs[1] != "lock" || normArgs[2] != "run" {
+		return "", nil, "", false, "not a mya lock run command"
+	}
+	valueFlags := map[string]bool{
+		"--repo":        true,
+		"--timeout":     true,
+		"--cmd-timeout": true,
+		"--owner":       true,
+	}
+	boolFlags := map[string]bool{
+		"--wait": true,
+		"--json": true,
+	}
+	var repoFlag string
+	i := 3
+	for i < len(normArgs) {
+		arg := normArgs[i]
+		if !strings.HasPrefix(arg, "-") {
+			break
+		}
+		if arg == "--" {
+			return "", nil, "", false, "mya lock run requires <name> before --"
+		}
+		name := arg
+		hasEq := false
+		val := ""
+		if idx := strings.Index(arg, "="); idx >= 0 {
+			name = arg[:idx]
+			val = arg[idx+1:]
+			hasEq = true
+		}
+		if boolFlags[name] {
+			i++
+			continue
+		}
+		if valueFlags[name] {
+			if !hasEq {
+				if i+1 >= len(normArgs) {
+					return "", nil, "", false, fmt.Sprintf("mya lock run flag %s requires a value", name)
+				}
+				val = normArgs[i+1]
+				i += 2
+			} else {
+				i++
+			}
+			if name == "--repo" {
+				repoFlag = strings.TrimSpace(val)
+			}
+			continue
+		}
+		return "", nil, "", false, fmt.Sprintf("unsupported mya lock run flag %q", arg)
+	}
+	if i >= len(normArgs) {
+		return "", nil, "", false, "mya lock run requires <name> -- <command...>"
+	}
+	lockName := strings.TrimSpace(normArgs[i])
+	if lockName == "" || strings.HasPrefix(lockName, "-") {
+		return "", nil, "", false, "mya lock run requires a valid <name>"
+	}
+	i++
+	if i >= len(normArgs) || normArgs[i] != "--" {
+		return "", nil, "", false, "mya lock run requires '--' before the wrapped command"
+	}
+	innerArgs := normArgs[i+1:]
+	if len(innerArgs) == 0 {
+		return "", nil, "", false, "mya lock run requires a command after '--'"
+	}
+	innerNorm := normalizeMYACommand(innerArgs, repoRoot)
+	if len(innerNorm) >= 2 && filepath.Base(innerNorm[0]) == "mya" && innerNorm[1] == "lock" {
+		return "", nil, "", false, "nested 'mya lock' is forbidden"
+	}
+	return lockName, innerArgs, repoFlag, true, ""
+}
+
+func quoteShellArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, arg := range args {
+		if arg == "" || strings.ContainsAny(arg, " \t\n\"'\\") {
+			quoted[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+		} else {
+			quoted[i] = arg
+		}
+	}
+	return strings.Join(quoted, " ")
+}
+
+func validateMYALockRepoFlag(repoFlag, workDir, repoRoot string) Result {
+	if strings.TrimSpace(repoFlag) == "" {
+		return Result{Allowed: true, Rule: "workflow-command"}
+	}
+	resolved := repoFlag
+	if !filepath.IsAbs(resolved) && strings.TrimSpace(workDir) != "" {
+		resolved = filepath.Join(workDir, resolved)
+	}
+	if !sameCanonicalPath(resolved, repoRoot) {
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-command",
+			Reason:  fmt.Sprintf("mya lock --repo %q is outside the active repository", repoFlag),
+			Hint:    "target only the active repository with 'mya lock'",
+		}
+	}
+	return Result{Allowed: true, Rule: "workflow-command"}
+}
+
+func authorizeMYALockCommand(engine *workflow.Engine, normArgs []string, virtualCWD, repoRoot string, active []workflow.WorkflowState, sessionID string) Result {
+	sub := normArgs[2]
+	switch sub {
+	case "list", "clean":
+		for i := 3; i < len(normArgs); i++ {
+			arg := normArgs[i]
+			switch {
+			case arg == "--json":
+			case strings.HasPrefix(arg, "--repo="):
+				if res := validateMYALockRepoFlag(strings.TrimPrefix(arg, "--repo="), virtualCWD, repoRoot); !res.Allowed {
+					return res
+				}
+			case arg == "--repo" && i+1 < len(normArgs):
+				if res := validateMYALockRepoFlag(normArgs[i+1], virtualCWD, repoRoot); !res.Allowed {
+					return res
+				}
+				i++
+			default:
+				return Result{Allowed: false, Rule: "workflow-command", Reason: fmt.Sprintf("unsupported flag or argument %q for mya lock %s", arg, sub)}
+			}
+		}
+		return Result{Allowed: true, Rule: "workflow-command"}
+	case "wait":
+		positional := 0
+		for i := 3; i < len(normArgs); i++ {
+			arg := normArgs[i]
+			switch {
+			case arg == "--json":
+			case strings.HasPrefix(arg, "--repo="):
+				if res := validateMYALockRepoFlag(strings.TrimPrefix(arg, "--repo="), virtualCWD, repoRoot); !res.Allowed {
+					return res
+				}
+			case arg == "--repo" && i+1 < len(normArgs):
+				if res := validateMYALockRepoFlag(normArgs[i+1], virtualCWD, repoRoot); !res.Allowed {
+					return res
+				}
+				i++
+			case strings.HasPrefix(arg, "--timeout="):
+			case arg == "--timeout" && i+1 < len(normArgs):
+				i++
+			case strings.HasPrefix(arg, "-"):
+				return Result{Allowed: false, Rule: "workflow-command", Reason: fmt.Sprintf("unsupported flag %q for mya lock wait", arg)}
+			default:
+				positional++
+			}
+		}
+		if positional != 1 {
+			return Result{Allowed: false, Rule: "workflow-command", Reason: "mya lock wait requires exactly one <name>"}
+		}
+		return Result{Allowed: true, Rule: "workflow-command"}
+	case "run":
+		_, innerArgs, repoFlag, ok, errMsg := parseMYALockRunArgs(normArgs, repoRoot)
+		if !ok || errMsg != "" {
+			return Result{
+				Allowed: false,
+				Rule:    "lock-command",
+				Reason:  errMsg,
+				Hint:    "use 'mya lock run [flags] <name> -- <command...>' without nesting 'mya lock'",
+			}
+		}
+		if res := validateMYALockRepoFlag(repoFlag, virtualCWD, repoRoot); !res.Allowed {
+			return res
+		}
+		innerCmd := quoteShellArgs(innerArgs)
+		if res := CheckCommandInDir(innerCmd, virtualCWD); !res.Allowed {
+			return res
+		}
+		return authorizeWorkflowChainItemWithSession(engine, [][]string{innerArgs}, virtualCWD, repoRoot, active, true, sessionID)
+	default:
+		return Result{Allowed: false, Rule: "workflow-command", Reason: fmt.Sprintf("unsupported mya lock subcommand %q", sub)}
+	}
 }
 
 // parseWorkflowGateFlags accepts only the gate options that preserve measured
@@ -1330,7 +1679,7 @@ func isMYAWorkflowCommand(args []string) bool {
 	// Approval is a human action and must be executed outside the agent
 	// intercepted tool path unless .mya.json explicitly opts into chat mode.
 	switch args[2] {
-	case "start", "next", "report", "status", "list", "cancel", "amend-targets":
+	case "start", "next", "report", "status", "list", "cancel", "amend-targets", "handoff":
 		return true
 	default:
 		return false
@@ -2116,6 +2465,8 @@ func isReadOnlyMYACommand(args []string) bool {
 		// integrate and clean mutate worktrees but carry no workflow evidence
 		// binding; they remain gated until no workflow is active.
 		return len(args) >= 2 && args[1] == "list" && readOnlySandboxListFlags(args[2:])
+	case "lock":
+		return len(args) >= 2 && args[1] == "list"
 	default:
 		return false
 	}
@@ -2145,7 +2496,7 @@ func isCleanMYAHelpCommand(args []string) bool {
 
 func isNestedMYAHelpRoot(cmd string) bool {
 	switch cmd {
-	case "workflow", "sandbox":
+	case "workflow", "sandbox", "lock":
 		return true
 	default:
 		return false

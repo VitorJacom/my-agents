@@ -97,6 +97,7 @@ var (
 	deleteFromPattern         = regexp.MustCompile(`(?i)\bDELETE\s+FROM\b`)
 	wherePattern              = regexp.MustCompile(`(?i)\bWHERE\b`)
 	sqliteAttachPattern       = regexp.MustCompile(`(?i)\battach\b`)
+	myaLockRunPattern         = regexp.MustCompile(`(?i)(?:^|[\s;|&(])(?:[^\s;|&(]*[/\\])?(?:mya(?:\.exe)?|go\s+run\s+\./cmd/mya)\s+lock\s+run\b`)
 )
 
 // CheckCommand evaluates a shell command string against deterministic safety rules.
@@ -165,6 +166,40 @@ func CheckCommandInDir(command, workDir string) Result {
 	}
 	if !res.Allowed && res.Rule == "destructive-state" && isTempWorkDir(workDir) {
 		return Result{Allowed: true, Rule: "command-safety"}
+	}
+	if !res.Allowed {
+		return res
+	}
+	if chain, _, err := tokenizeWorkflowChainInternal(command, true, true); err != nil {
+		if myaLockRunPattern.MatchString(command) {
+			return Result{
+				Allowed: false,
+				Rule:    "lock-command",
+				Reason:  "ambiguous shell syntax in mya lock run is not allowed",
+				Hint:    "use simple 'mya lock run [flags] <name> -- <command...>' without shell redirections, subshells, or || operators",
+			}
+		}
+	} else {
+		for _, segments := range chain {
+			for _, seg := range segments {
+				norm := normalizeMYACommand(seg, workDir)
+				if len(norm) >= 3 && filepath.Base(norm[0]) == "mya" && norm[1] == "lock" && norm[2] == "run" {
+					_, innerArgs, _, ok, errMsg := parseMYALockRunArgs(norm, workDir)
+					if !ok || errMsg != "" {
+						return Result{
+							Allowed: false,
+							Rule:    "lock-command",
+							Reason:  errMsg,
+							Hint:    "use 'mya lock run [flags] <name> -- <command...>' without nesting 'mya lock'",
+						}
+					}
+					innerCmd := quoteShellArgs(innerArgs)
+					if innerRes := CheckCommandInDir(innerCmd, workDir); !innerRes.Allowed {
+						return innerRes
+					}
+				}
+			}
+		}
 	}
 	return res
 }
@@ -1354,6 +1389,12 @@ func runRuntimeGuard(
 
 	if workflowPolicy {
 		workflowInput := input
+		if strings.TrimSpace(workflowInput.SessionID) == "" {
+			workflowInput.SessionID = strings.TrimSpace(meta.SessionID)
+		}
+		if strings.TrimSpace(workflowInput.TurnID) == "" {
+			workflowInput.TurnID = strings.TrimSpace(meta.TurnID)
+		}
 		if strings.TrimSpace(commandFlag) != "" {
 			workflowInput.Command = commandFlag
 		}
