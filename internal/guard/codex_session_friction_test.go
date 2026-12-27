@@ -23,6 +23,7 @@ func TestCodexSessionHelpAndReadOnlyWorkflowCommands(t *testing.T) {
 		"mya workflow approve --help",
 		"mya workflow approve -h",
 		"mya allow-cmd --help",
+		"mya approve --help",
 		"mya contract-integration-gate --help",
 		"mya gate -h",
 		"mya sandbox --help",
@@ -44,7 +45,9 @@ func TestCodexSessionHelpAndReadOnlyWorkflowCommands(t *testing.T) {
 	denied := []string{
 		"mya workflow approve --yes --help",
 		"mya approve --yes --help",
+		"mya approve wf-1 --help",
 		"mya allow-cmd --repo . --help",
+		"mya allow-cmd python --help",
 		"mya contract-integration-gate --test-cmd x --help",
 		"mya guard --command x --help",
 		"mya -f --help",

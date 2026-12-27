@@ -2132,12 +2132,24 @@ func isCleanMYAHelpCommand(args []string) bool {
 	if last != "--help" && last != "-h" {
 		return false
 	}
+	if len(args) == 3 && !isNestedMYAHelpRoot(args[0]) {
+		return false
+	}
 	for _, tok := range args[:len(args)-1] {
 		if !isPlainHelpToken(tok) {
 			return false
 		}
 	}
 	return true
+}
+
+func isNestedMYAHelpRoot(cmd string) bool {
+	switch cmd {
+	case "workflow", "sandbox", "audit", "verify", "guard", "context", "metrics", "trace":
+		return true
+	default:
+		return false
+	}
 }
 
 func isPlainHelpToken(s string) bool {
