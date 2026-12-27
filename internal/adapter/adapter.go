@@ -117,6 +117,54 @@ func SupportedRuntimes() []string {
 	return []string{"agy", "codex"}
 }
 
+// DecodePreToolUseWithMeta buffers the hook payload once, decodes it through adp,
+// and merges extracted session/turn metadata into both the input and SessionMeta.
+func DecodePreToolUseWithMeta(adp RuntimeAdapter, r io.Reader) (PreToolUseInput, SessionMeta, error) {
+	if adp == nil {
+		return PreToolUseInput{}, SessionMeta{}, fmt.Errorf("%w: nil runtime adapter", ErrInvalidPayload)
+	}
+	data, err := readPayload(r)
+	if err != nil {
+		return PreToolUseInput{}, SessionMeta{}, err
+	}
+	input, err := adp.DecodePreToolUse(bytes.NewReader(data))
+	if err != nil {
+		return PreToolUseInput{}, SessionMeta{}, err
+	}
+	meta := ExtractSessionMeta(data)
+	sessionID := firstNonEmpty(input.SessionID, meta.SessionID)
+	turnID := firstNonEmpty(input.TurnID, meta.TurnID)
+	input.SessionID = sessionID
+	input.TurnID = turnID
+	meta.SessionID = sessionID
+	meta.TurnID = turnID
+	return input, meta, nil
+}
+
+// DecodeSessionStartWithMeta buffers the hook payload once, decodes it through adp,
+// and merges extracted session/turn metadata into both the input and SessionMeta.
+func DecodeSessionStartWithMeta(adp RuntimeAdapter, r io.Reader) (SessionStartInput, SessionMeta, error) {
+	if adp == nil {
+		return SessionStartInput{}, SessionMeta{}, fmt.Errorf("%w: nil runtime adapter", ErrInvalidPayload)
+	}
+	data, err := readPayload(r)
+	if err != nil {
+		return SessionStartInput{}, SessionMeta{}, err
+	}
+	input, err := adp.DecodeSessionStart(bytes.NewReader(data))
+	if err != nil {
+		return SessionStartInput{}, SessionMeta{}, err
+	}
+	meta := ExtractSessionMeta(data)
+	sessionID := firstNonEmpty(input.SessionID, meta.SessionID)
+	turnID := firstNonEmpty(input.TurnID, meta.TurnID)
+	input.SessionID = sessionID
+	input.TurnID = turnID
+	meta.SessionID = sessionID
+	meta.TurnID = turnID
+	return input, meta, nil
+}
+
 // ResolveWorkspaceDir returns the trimmed input.CWD if non-empty, otherwise
 // the first non-empty entry from input.WorkspacePaths, otherwise fallback.
 func ResolveWorkspaceDir(input SessionStartInput, fallback string) string {

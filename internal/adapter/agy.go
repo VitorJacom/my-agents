@@ -20,8 +20,11 @@ type agyPreToolUsePayload struct {
 	CWD            string      `json:"cwd"`
 	WorkspacePaths []string    `json:"workspacePaths"`
 	SessionID      string      `json:"session_id"`
+	SessionIDCamel string      `json:"sessionId"`
 	ConversationID string      `json:"conversation_id"`
+	ConvIDCamel    string      `json:"conversationId"`
 	TurnID         string      `json:"turn_id"`
+	TurnIDCamel    string      `json:"turnId"`
 	ToolCall       agyToolCall `json:"toolCall"`
 }
 
@@ -52,8 +55,11 @@ type agySessionStartPayload struct {
 	WorkspacePaths []string `json:"workspacePaths"`
 	Source         string   `json:"source"`
 	SessionID      string   `json:"session_id"`
+	SessionIDCamel string   `json:"sessionId"`
 	ConversationID string   `json:"conversation_id"`
+	ConvIDCamel    string   `json:"conversationId"`
 	TurnID         string   `json:"turn_id"`
+	TurnIDCamel    string   `json:"turnId"`
 }
 
 type agySessionStartResponse struct {
@@ -132,6 +138,7 @@ func (a *AGYAdapter) DecodePreToolUse(r io.Reader) (PreToolUseInput, error) {
 		TargetPath:  targetPath,
 		TargetPaths: targetPathList,
 		CWD:         cwd,
+		SessionID:   firstNonEmpty(payload.SessionID, payload.SessionIDCamel, payload.ConversationID, payload.ConvIDCamel),
 	}, nil
 }
 
@@ -170,6 +177,7 @@ func (a *AGYAdapter) DecodeSessionStart(r io.Reader) (SessionStartInput, error) 
 		CWD:            strings.TrimSpace(payload.CWD),
 		WorkspacePaths: payload.WorkspacePaths,
 		Source:         source,
+		SessionID:      firstNonEmpty(payload.SessionID, payload.SessionIDCamel, payload.ConversationID, payload.ConvIDCamel),
 	}, nil
 }
 
