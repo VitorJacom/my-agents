@@ -20,6 +20,12 @@ func TestCodexSessionHelpAndReadOnlyWorkflowCommands(t *testing.T) {
 		"mya -h",
 		"mya help",
 		"mya workflow --help",
+		"mya workflow approve --help",
+		"mya workflow approve -h",
+		"mya allow-cmd --help",
+		"mya approve --help",
+		"mya contract-integration-gate --help",
+		"mya gate -h",
 		"mya sandbox --help",
 		"mya sandbox integrate --help",
 		"mya audit -h",
@@ -38,7 +44,15 @@ func TestCodexSessionHelpAndReadOnlyWorkflowCommands(t *testing.T) {
 
 	denied := []string{
 		"mya workflow approve --yes --help",
+		"mya approve --yes --help",
+		"mya approve wf-1 --help",
+		"mya allow-cmd --repo . --help",
+		"mya allow-cmd python --help",
+		"mya contract-integration-gate --test-cmd x --help",
 		"mya guard --command x --help",
+		"mya audit on --help",
+		"mya audit off --help",
+		"mya guard foo --help",
 		"mya -f --help",
 		"mya workflow report wf-1 && git status --short",
 		"git status --short && mya workflow approve --yes",
@@ -133,6 +147,10 @@ func TestCodexSessionApprovedSandboxGitAddAndCommit(t *testing.T) {
 		{"commit -m from approved", approvedDir, `git commit -m "feat: b1"`},
 		{"commit --message= from root", root, `git -C .worktrees/b1 commit --message="feat: b1"`},
 		{"cd then add and commit", root, `cd .worktrees/b1 && git add src/a.go && git commit -m "feat: b1"`},
+		{"add on active construction bolt", activeDir, "git add src/a.go"},
+		{"rm on active construction bolt", activeDir, "git rm -- src/a.go"},
+		{"commit on active construction bolt", activeDir, `git commit -m "feat: x"`},
+		{"add -C active construction bolt", root, "git -C .worktrees/bolt add src/a.go"},
 	}
 	for _, tc := range allowed {
 		t.Run("allow/"+tc.name, func(t *testing.T) {
@@ -149,9 +167,10 @@ func TestCodexSessionApprovedSandboxGitAddAndCommit(t *testing.T) {
 	}{
 		{"add on main", root, "git add src/a.go"},
 		{"commit on main", root, `git commit -m "feat: x"`},
-		{"add on active unapproved bolt", activeDir, "git add src/a.go"},
-		{"commit on active unapproved bolt", activeDir, `git commit -m "feat: x"`},
-		{"add -C active unapproved bolt", root, "git -C .worktrees/bolt add src/a.go"},
+		{"add -C parent traversal from active bolt", activeDir, "git -C .. add src/a.go"},
+		{"add -C cross-bolt from active bolt", activeDir, "git -C " + approvedDir + " add src/a.go"},
+		{"rm force on active bolt", activeDir, "git rm -f src/a.go"},
+		{"commit --no-edit without MERGE_HEAD", activeDir, "git commit --no-edit"},
 		{"commit --amend on approved", approvedDir, `git commit --amend -m "feat: b1"`},
 		{"commit --no-verify on approved", approvedDir, `git commit --no-verify -m "feat: b1"`},
 		{"commit -n on approved", approvedDir, `git commit -n -m "feat: b1"`},
@@ -163,6 +182,65 @@ func TestCodexSessionApprovedSandboxGitAddAndCommit(t *testing.T) {
 		{"add .git path", approvedDir, "git add .git/config"},
 		{"add interactive", approvedDir, "git add -p src/a.go"},
 		{"add force", approvedDir, "git add -f src/a.go"},
+	}
+	for _, tc := range denied {
+		t.Run("deny/"+tc.name, func(t *testing.T) {
+			if res := authorizeWorkflowCommand(engine, tc.cmd, tc.cwd, root, active); res.Allowed {
+				t.Fatalf("command %q from %q should be denied", tc.cmd, tc.cwd)
+			}
+		})
+	}
+}
+
+func TestLineContinuationsAndTrailingEchoVerification(t *testing.T) {
+	root, engine, _ := workflowFixture(t, true)
+	sandbox := filepath.Join(root, ".worktrees", "bolt")
+	active, err := engine.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []struct {
+		name string
+		cwd  string
+		cmd  string
+	}{
+		{"LF continuation after &&", root, "cd .worktrees/bolt && \\\n  go test ./..."},
+		{"CRLF continuation", root, "git status \\\r\n  --short"},
+		{"LF continuation inside double quotes", root, "echo \"hello\\\nworld\""},
+		{"trailing echo after go test in sandbox", sandbox, "go test ./...; echo DONE"},
+		{"trailing echo -n after go test in sandbox", sandbox, "go test ./...; echo -n OK"},
+		{"cd + go test + trailing echo from root", root, "cd .worktrees/bolt && go test ./...; echo DONE"},
+		{"piped verification + trailing echo", sandbox, "go test ./... | tail -n 5; echo DONE"},
+		{"multiline cd + go test + trailing echo", root, "cd .worktrees/bolt && \\\n  go vet ./... && \\\n  go test ./...; echo PASS"},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			if res := authorizeWorkflowCommand(engine, tc.cmd, tc.cwd, root, active); !res.Allowed {
+				t.Fatalf("command %q from %q denied: %+v", tc.cmd, tc.cwd, res)
+			}
+		})
+	}
+
+	denied := []struct {
+		name string
+		cwd  string
+		cmd  string
+	}{
+		{"raw unescaped LF", root, "git status\nls"},
+		{"raw unescaped CR", root, "git status\rls"},
+		{"backslash newline inside single quotes", root, "echo 'a\\\nb'"},
+		{"raw newline inside double quotes", root, "echo \"a\nb\""},
+		{"trailing backslash at EOF", root, "git status \\"},
+		{"trailing echo with unquoted var", sandbox, "go test ./...; echo $VAR"},
+		{"trailing echo with double-quoted var", sandbox, `go test ./...; echo "$VAR"`},
+		{"trailing echo with backticks", sandbox, "go test ./...; echo \"`id`\""},
+		{"trailing echo with unsupported flag", sandbox, "go test ./...; echo -e hi"},
+		{"multi-semicolon verification", sandbox, "go test ./...; echo A; echo B"},
+		{"non-echo trailing after verification", sandbox, "go test ./...; ls"},
+		{"cd only before semicolon echo", root, "cd .worktrees/bolt; echo DONE"},
+		{"git add before semicolon echo", sandbox, "git add -A; echo DONE"},
+		{"go test outside sandbox with trailing echo", root, "go test ./...; echo DONE"},
 	}
 	for _, tc := range denied {
 		t.Run("deny/"+tc.name, func(t *testing.T) {
