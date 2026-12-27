@@ -9,7 +9,7 @@ import (
 
 // RuntimeDefaults stores per-runtime workflow defaults from global config.json.
 type RuntimeDefaults struct {
-	TwoDecisions      bool   `json:"two_decisions"`
+	TwoDecisions      *bool  `json:"two_decisions,omitempty"`
 	DelegationProfile string `json:"delegation_profile,omitempty"`
 }
 
@@ -31,7 +31,7 @@ func resolveGlobalConfigPath() (string, error) {
 }
 
 // detectRuntime resolves the active runtime name for global defaults lookup.
-// Precedence: explicit flag > MYA_RUNTIME > Codex env heuristic > "".
+// Precedence: explicit flag > MYA_RUNTIME > Codex env heuristic > AGY env heuristic > "".
 func detectRuntime(explicit string) string {
 	if rt := strings.ToLower(strings.TrimSpace(explicit)); rt != "" {
 		return rt
@@ -44,32 +44,48 @@ func detectRuntime(explicit string) string {
 			return "codex"
 		}
 	}
+	for _, key := range []string{
+		"ANTIGRAVITY_AGENT",
+		"ANTIGRAVITY_CLI_ALIAS",
+		"ANTIGRAVITY_SESSION_ID",
+		"AGY_SESSION_ID",
+		"AGY_RUNTIME",
+	} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return "agy"
+		}
+	}
 	return ""
 }
 
 // loadRuntimeTwoDecisionsDefault reads runtime_defaults.<runtime>.two_decisions
-// from the global config.json. Missing, empty, or corrupt config fails safe to false.
+// from the global config.json. Missing, unreadable, corrupt, or unspecified
+// entries default to true; an explicit false in config opts out.
 func loadRuntimeTwoDecisionsDefault(runtime string) bool {
 	rt := strings.ToLower(strings.TrimSpace(runtime))
 	if rt == "" {
-		return false
+		return true
 	}
 	path, err := resolveGlobalConfigPath()
 	if err != nil {
-		return false
+		return true
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return true
 	}
 	var cfg globalConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return false
+		return true
 	}
 	if cfg.RuntimeDefaults == nil {
-		return false
+		return true
 	}
-	return cfg.RuntimeDefaults[rt].TwoDecisions
+	entry, ok := cfg.RuntimeDefaults[rt]
+	if !ok || entry.TwoDecisions == nil {
+		return true
+	}
+	return *entry.TwoDecisions
 }
 
 // loadRuntimeDelegationDefault reads runtime_defaults.<runtime>.delegation_profile

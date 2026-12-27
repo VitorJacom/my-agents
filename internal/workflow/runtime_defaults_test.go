@@ -22,7 +22,17 @@ func writeGlobalConfig(t *testing.T, xdgDir string, content string) {
 
 func clearRuntimeEnv(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{"MYA_RUNTIME", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"} {
+	for _, key := range []string{
+		"MYA_RUNTIME",
+		"CODEX_THREAD_ID",
+		"CODEX_CI",
+		"CODEX_SANDBOX",
+		"ANTIGRAVITY_AGENT",
+		"ANTIGRAVITY_CLI_ALIAS",
+		"ANTIGRAVITY_SESSION_ID",
+		"AGY_SESSION_ID",
+		"AGY_RUNTIME",
+	} {
 		t.Setenv(key, "")
 	}
 }
@@ -52,6 +62,9 @@ func TestRuntimeDefaultsConfigLoading(t *testing.T) {
     },
     "agy": {
       "two_decisions": false
+    },
+    "omitted": {
+      "delegation_profile": "lean"
     }
   }
 }`)
@@ -63,13 +76,16 @@ func TestRuntimeDefaultsConfigLoading(t *testing.T) {
 		t.Fatalf("expected case-insensitive codex two_decisions default to be true")
 	}
 	if loadRuntimeTwoDecisionsDefault("agy") {
-		t.Fatalf("expected agy two_decisions default to be false")
+		t.Fatalf("expected agy two_decisions default to be false when explicitly set")
 	}
-	if loadRuntimeTwoDecisionsDefault("unknown") {
-		t.Fatalf("expected unknown runtime two_decisions default to be false")
+	if !loadRuntimeTwoDecisionsDefault("omitted") {
+		t.Fatalf("expected runtime entry with nil two_decisions to default to true")
 	}
-	if loadRuntimeTwoDecisionsDefault("") {
-		t.Fatalf("expected empty runtime two_decisions default to be false")
+	if !loadRuntimeTwoDecisionsDefault("unknown") {
+		t.Fatalf("expected unknown runtime two_decisions default to be true")
+	}
+	if !loadRuntimeTwoDecisionsDefault("") {
+		t.Fatalf("expected empty runtime two_decisions default to be true")
 	}
 }
 
@@ -79,14 +95,35 @@ func TestRuntimeDefaultsDetectRuntime(t *testing.T) {
 	if got := detectRuntime(""); got != "" {
 		t.Fatalf("expected empty runtime when env is unset, got %q", got)
 	}
+
+	for _, key := range []string{
+		"ANTIGRAVITY_AGENT",
+		"ANTIGRAVITY_CLI_ALIAS",
+		"ANTIGRAVITY_SESSION_ID",
+		"AGY_SESSION_ID",
+		"AGY_RUNTIME",
+	} {
+		t.Run("agy_"+key, func(t *testing.T) {
+			clearRuntimeEnv(t)
+			t.Setenv(key, "1")
+			if got := detectRuntime(""); got != "agy" {
+				t.Fatalf("expected agy from %s, got %q", key, got)
+			}
+		})
+	}
+
+	// Codex env takes precedence over AGY env.
+	t.Setenv("ANTIGRAVITY_AGENT", "1")
 	t.Setenv("CODEX_THREAD_ID", "thread-123")
 	if got := detectRuntime(""); got != "codex" {
-		t.Fatalf("expected codex from CODEX_THREAD_ID, got %q", got)
+		t.Fatalf("expected codex from CODEX_THREAD_ID over AGY env, got %q", got)
 	}
+	// MYA_RUNTIME overrides Codex env.
 	t.Setenv("MYA_RUNTIME", "agy")
 	if got := detectRuntime(""); got != "agy" {
 		t.Fatalf("expected MYA_RUNTIME to override CODEX_THREAD_ID, got %q", got)
 	}
+	// Explicit flag overrides MYA_RUNTIME.
 	if got := detectRuntime("Codex"); got != "codex" {
 		t.Fatalf("expected explicit flag to override MYA_RUNTIME, got %q", got)
 	}
@@ -101,19 +138,43 @@ func TestRuntimeDefaultsCLIStartCodexAndAGY(t *testing.T) {
   "runtime_defaults": {
     "codex": {
       "two_decisions": true
+    },
+    "agy": {
+      "two_decisions": false
     }
   }
 }`)
 
 	repo := t.TempDir()
 
-	// Unset env (AGY default): stays false.
+	// Unset env: quick and feature default to two_decisions=true.
+	for _, sc := range []string{"quick", "feature"} {
+		rc, out, stderr := runStartCLI(t, repo, "--scope", sc)
+		if rc != 0 {
+			t.Fatalf("scope=%s expected rc=0, got %d stderr=%s", sc, rc, stderr)
+		}
+		if !out.State.TwoDecisions {
+			t.Fatalf("scope=%s expected two_decisions=true when runtime is unset", sc)
+		}
+	}
+
+	// AGY env heuristic picks up explicit agy.two_decisions=false.
+	t.Setenv("ANTIGRAVITY_AGENT", "1")
 	rc, out, stderr := runStartCLI(t, repo, "--scope", "quick")
 	if rc != 0 {
 		t.Fatalf("expected rc=0, got %d stderr=%s", rc, stderr)
 	}
-	if out.State.TwoDecisions {
-		t.Fatalf("expected two_decisions=false when runtime is unset")
+	if out.State.Runtime != "agy" || out.State.TwoDecisions {
+		t.Fatalf("expected runtime=agy and two_decisions=false from config, got runtime=%q two_decisions=%v", out.State.Runtime, out.State.TwoDecisions)
+	}
+
+	// Explicit --two-decisions=true overrides agy.two_decisions=false.
+	rc, out, stderr = runStartCLI(t, repo, "--scope", "quick", "--two-decisions=true")
+	if rc != 0 {
+		t.Fatalf("expected rc=0, got %d stderr=%s", rc, stderr)
+	}
+	if !out.State.TwoDecisions {
+		t.Fatalf("expected explicit --two-decisions=true to override config false")
 	}
 
 	// Codex env heuristic: enables two_decisions.
@@ -166,6 +227,23 @@ func TestRuntimeDefaultsIgnoredForDeepAndIdeation(t *testing.T) {
 	if out.State.TwoDecisions {
 		t.Fatalf("expected two_decisions=false when --ideation is set")
 	}
+
+	// Explicit --two-decisions=true on deep or --ideation must still fail closed.
+	rc, _, stderr = runStartCLI(t, repo, "--scope", "deep", "--two-decisions=true")
+	if rc == 0 {
+		t.Fatalf("expected explicit --two-decisions=true with --scope deep to fail closed")
+	}
+	if stderr == "" {
+		t.Fatalf("expected error message for --scope deep --two-decisions=true")
+	}
+
+	rc, _, stderr = runStartCLI(t, repo, "--scope", "quick", "--ideation", "--two-decisions=true")
+	if rc == 0 {
+		t.Fatalf("expected explicit --two-decisions=true with --ideation to fail closed")
+	}
+	if stderr == "" {
+		t.Fatalf("expected error message for --ideation --two-decisions=true")
+	}
 }
 
 func TestRuntimeDefaultsMissingOrCorruptConfigFailsSafe(t *testing.T) {
@@ -173,13 +251,13 @@ func TestRuntimeDefaultsMissingOrCorruptConfigFailsSafe(t *testing.T) {
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
-	if loadRuntimeTwoDecisionsDefault("codex") {
-		t.Fatalf("expected missing config.json to fail safe to false")
+	if !loadRuntimeTwoDecisionsDefault("codex") {
+		t.Fatalf("expected missing config.json to default two_decisions to true")
 	}
 
 	writeGlobalConfig(t, xdg, `{not valid json`)
-	if loadRuntimeTwoDecisionsDefault("codex") {
-		t.Fatalf("expected corrupt config.json to fail safe to false")
+	if !loadRuntimeTwoDecisionsDefault("codex") {
+		t.Fatalf("expected corrupt config.json to default two_decisions to true")
 	}
 	if got := loadRuntimeDelegationDefault("codex"); got != DelegationStandard {
 		t.Fatalf("expected corrupt config.json delegation default to fail safe to standard, got %q", got)
