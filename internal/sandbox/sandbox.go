@@ -16,12 +16,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/VitorJacom/my-agents/internal/lock"
 	"github.com/VitorJacom/my-agents/internal/workflow"
 )
 
 const (
 	// DefaultTimeout is the strict upper bound for git worktree subprocesses.
 	DefaultTimeout = 30 * time.Second
+
+	// DefaultLockTimeout is the default wait timeout for acquiring .mya/.sandbox.lock.
+	DefaultLockTimeout = 30 * time.Second
 
 	// DefaultWorktreesSubdir is the directory under repo root storing isolated worktrees.
 	DefaultWorktreesSubdir = ".worktrees"
@@ -38,6 +42,9 @@ var ErrActiveWorkflow = errors.New("sandbox: worktree is referenced by an active
 
 // ErrDirtyWorktree is returned when a worktree has uncommitted local changes and Force is false.
 var ErrDirtyWorktree = errors.New("sandbox: worktree has uncommitted local changes")
+
+// ErrSandboxLocked is returned when .mya/.sandbox.lock cannot be acquired before timeout.
+var ErrSandboxLocked = errors.New("sandbox: lock busy")
 
 // CleanOptions configures safety and branch-removal behavior for CleanWithOptions.
 type CleanOptions struct {
@@ -60,6 +67,7 @@ type Manager struct {
 	RepoDir      string
 	WorktreesDir string
 	Timeout      time.Duration
+	LockTimeout  time.Duration
 }
 
 // NewManager initializes a Manager rooted at repoDir.
@@ -69,6 +77,7 @@ func NewManager(repoDir string) *Manager {
 		RepoDir:      cleanRepo,
 		WorktreesDir: filepath.Join(cleanRepo, DefaultWorktreesSubdir),
 		Timeout:      DefaultTimeout,
+		LockTimeout:  DefaultLockTimeout,
 	}
 }
 
@@ -85,6 +94,15 @@ func SanitizeName(raw string) (string, error) {
 // Create provisions an isolated git worktree under .worktrees/<name> on branch sandbox/<name>.
 // If the worktree directory already exists, it returns its current metadata idempotently.
 func (m *Manager) Create(ctx context.Context, rawName, baseRef string) (WorktreeInfo, error) {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return WorktreeInfo{}, err
+	}
+	defer release()
+	return m.createUnlocked(ctx, rawName, baseRef)
+}
+
+func (m *Manager) createUnlocked(ctx context.Context, rawName, baseRef string) (WorktreeInfo, error) {
 	name, err := SanitizeName(rawName)
 	if err != nil {
 		return WorktreeInfo{}, err
@@ -184,6 +202,12 @@ func (m *Manager) Clean(ctx context.Context, rawName string, deleteBranch bool) 
 // referenced by active workflows. Uncommitted changes are refused unless
 // opts.Force is true.
 func (m *Manager) CleanWithOptions(ctx context.Context, rawName string, opts CleanOptions) error {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	name, err := SanitizeName(rawName)
 	if err != nil {
 		return err
@@ -307,6 +331,30 @@ func (m *Manager) timeout() time.Duration {
 		return m.Timeout
 	}
 	return DefaultTimeout
+}
+
+func (m *Manager) acquireSandboxLock(ctx context.Context) (func(), error) {
+	lm, err := lock.NewManager(m.RepoDir)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox: resolve lock path: %w", err)
+	}
+	myaDir := filepath.Join(lm.CommonRoot, ".mya")
+	if err := os.MkdirAll(myaDir, 0o755); err != nil {
+		return nil, fmt.Errorf("sandbox: create .mya directory: %w", err)
+	}
+	lockPath := filepath.Join(myaDir, ".sandbox.lock")
+	timeout := m.LockTimeout
+	if timeout <= 0 {
+		timeout = DefaultLockTimeout
+	}
+	release, err := lock.AcquireFile(ctx, lockPath, timeout)
+	if err != nil {
+		if errors.Is(err, lock.ErrLockTimeout) || errors.Is(err, lock.ErrLockBusy) {
+			return nil, fmt.Errorf("%w: %w", ErrSandboxLocked, err)
+		}
+		return nil, fmt.Errorf("sandbox: acquire lock: %w", err)
+	}
+	return release, nil
 }
 
 func (m *Manager) resolveBaseRef(ctx context.Context, customBase string) (string, error) {

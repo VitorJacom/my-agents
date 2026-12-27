@@ -42,6 +42,12 @@ type SyncReport struct {
 // Sync merges the latest baseRef into sandbox/<name> without touching main.
 // On merge conflict, the merge is aborted cleanly unless opts.KeepConflict is true.
 func (m *Manager) Sync(ctx context.Context, rawName string, opts SyncOptions) (SyncReport, error) {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return SyncReport{}, err
+	}
+	defer release()
+
 	name, err := SanitizeName(rawName)
 	if err != nil {
 		return SyncReport{}, err
@@ -120,6 +126,12 @@ func (m *Manager) Sync(ctx context.Context, rawName string, opts SyncOptions) (S
 // RollbackSync restores a sandbox worktree back to a known commit (such as
 // SyncReport.SandboxCommitBefore), aborting any in-progress merge first.
 func (m *Manager) RollbackSync(ctx context.Context, rawName, targetCommit string) error {
+	release, err := m.acquireSandboxLock(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	name, err := SanitizeName(rawName)
 	if err != nil {
 		return err

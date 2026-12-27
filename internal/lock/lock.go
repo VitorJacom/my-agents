@@ -386,6 +386,7 @@ func (m *Manager) List(_ context.Context) ([]LockEntry, error) {
 		{name: "workflow", rel: filepath.Join(".mya", "workflows", ".workflow.lock")},
 		{name: "audit", rel: filepath.Join(".mya", "audit.jsonl.lock")},
 		{name: "config", rel: filepath.Join(".mya", ".config.lock")},
+		{name: "sandbox", rel: filepath.Join(".mya", ".sandbox.lock")},
 	}
 	for _, def := range internalDefs {
 		fullPath := filepath.Join(m.CommonRoot, def.rel)
