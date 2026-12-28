@@ -867,7 +867,9 @@ var blockedInlineEnvExact = map[string]struct{}{
 	"PS4": {}, "HOME": {}, "USER": {}, "LOGNAME": {}, "TMPDIR": {}, "EDITOR": {},
 	"VISUAL": {}, "PAGER": {}, "NODE_OPTIONS": {}, "NODE_PATH": {}, "GOFLAGS": {},
 	"GOROOT": {}, "GOPATH": {}, "GOBIN": {}, "GOMODCACHE": {}, "GOCACHE": {},
-	"GOTOOLCHAIN": {}, "CC": {}, "CXX": {}, "AR": {}, "LD": {}, "RUSTFLAGS": {},
+	"GOTOOLCHAIN": {}, "GOWORK": {}, "GOPROXY": {}, "GOVCS": {}, "GOAUTH": {},
+	"GNUMAKEFLAGS": {}, "PKG_CONFIG": {},
+	"CC": {}, "CXX": {}, "AR": {}, "LD": {}, "RUSTFLAGS": {},
 	"JAVA_TOOL_OPTIONS": {}, "_JAVA_OPTIONS": {}, "JDK_JAVA_OPTIONS": {},
 	"COMPOSER_HOME": {}, "HTTP_PROXY": {}, "HTTPS_PROXY": {}, "ALL_PROXY": {},
 	"NO_PROXY": {}, "SSL_CERT_FILE": {}, "SSL_CERT_DIR": {}, "CURL_CA_BUNDLE": {},
@@ -876,6 +878,7 @@ var blockedInlineEnvExact = map[string]struct{}{
 
 var blockedInlineEnvPrefixes = []string{
 	"LD_", "DYLD_", "MYA_", "GIT_", "BASH_FUNC_", "PYTHON", "CGO_",
+	"MAKE", "PKG_CONFIG_",
 	"NPM_", "YARN_", "PNPM_", "PIP_", "UV_", "CARGO_", "SSH_", "XDG_",
 	"PERL", "RUBY", "GEM_", "BUNDLE_", "GOCOVER", "GOENV", "AWS_",
 	"AZURE_", "GOOGLE_", "GCP_", "GH_", "GITHUB_",
@@ -1179,6 +1182,9 @@ func isSafeGateTestCmdChain(repoRoot, raw string) (bool, string) {
 		}
 		if !isBuildOrVerificationCommand(cmd) && !isProjectAllowedCommand(repoRoot, cmd) {
 			return false, fmt.Sprintf("--test-cmd command %q is not in the build/verification allowlist", cmd[0])
+		}
+		if isInlineEvalFileWrite(cmd) {
+			return false, "--test-cmd forbids inline script file mutation"
 		}
 	}
 	return true, ""

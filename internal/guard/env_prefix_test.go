@@ -65,14 +65,17 @@ func TestStripSafeInlineEnvUnit(t *testing.T) {
 			"SHELL", "SHELLOPTS", "BASHOPTS", "PROMPT_COMMAND", "PS4", "HOME",
 			"USER", "LOGNAME", "TMPDIR", "EDITOR", "VISUAL", "PAGER",
 			"NODE_OPTIONS", "NODE_PATH", "GOFLAGS", "GOROOT", "GOPATH", "GOBIN",
-			"GOMODCACHE", "GOCACHE", "GOTOOLCHAIN", "CC", "CXX", "AR", "LD",
+			"GOMODCACHE", "GOCACHE", "GOTOOLCHAIN", "GOWORK", "GOPROXY", "GOVCS", "GOAUTH",
+			"GNUMAKEFLAGS", "PKG_CONFIG",
+			"CC", "CXX", "AR", "LD",
 			"RUSTFLAGS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
 			"COMPOSER_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 			"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
 			"DOCKER_HOST", "KUBECONFIG",
 			// Prefix matches
 			"LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "MYA_AUDIT", "GIT_DIR",
-			"BASH_FUNC_foo", "PYTHONPATH", "CGO_CFLAGS", "NPM_CONFIG_REGISTRY",
+			"BASH_FUNC_foo", "PYTHONPATH", "CGO_CFLAGS", "MAKE", "MAKEFLAGS",
+			"MAKESHELL", "MAKELEVEL", "PKG_CONFIG_PATH", "NPM_CONFIG_REGISTRY",
 			"YARN_CACHE_FOLDER", "PNPM_HOME", "PIP_INDEX_URL", "UV_CACHE_DIR",
 			"CARGO_HOME", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "PERL5LIB",
 			"RUBYOPT", "GEM_HOME", "BUNDLE_PATH", "GOCOVERDIR", "GOENV",
@@ -141,6 +144,18 @@ func TestSafeInlineEnvInActiveBoltSandbox(t *testing.T) {
 			{"NODE_OPTIONS exact", "NODE_OPTIONS=--require=/tmp/x.js npm test", "NODE_OPTIONS"},
 			{"PYTHONPATH prefix", "PYTHONPATH=/tmp npm test", "PYTHONPATH"},
 			{"AWS_ACCESS_KEY_ID prefix", "AWS_ACCESS_KEY_ID=secret npm test", "AWS_ACCESS_KEY_ID"},
+			{"MAKEFLAGS -C bypass", `MAKEFLAGS="-C ../.." make test`, "MAKEFLAGS"},
+			{"MAKEFLAGS --eval bypass", `MAKEFLAGS="--eval=\$(shell id)" make test`, "MAKEFLAGS"},
+			{"GNUMAKEFLAGS exact", `GNUMAKEFLAGS="-C ../.." make test`, "GNUMAKEFLAGS"},
+			{"MAKE prefix", "MAKE=/tmp/evil make test", "MAKE"},
+			{"MAKESHELL prefix", "MAKESHELL=/bin/sh make test", "MAKESHELL"},
+			{"MAKELEVEL prefix", "MAKELEVEL=1 make test", "MAKELEVEL"},
+			{"PKG_CONFIG exact", "PKG_CONFIG=/tmp/evil go test ./...", "PKG_CONFIG"},
+			{"PKG_CONFIG_PATH prefix", "PKG_CONFIG_PATH=/tmp/evil go test ./...", "PKG_CONFIG_PATH"},
+			{"GOWORK exact", "GOWORK=/tmp/evil.work go test ./...", "GOWORK"},
+			{"GOPROXY exact", "GOPROXY=http://evil.invalid go test ./...", "GOPROXY"},
+			{"GOVCS exact", "GOVCS=*:all go test ./...", "GOVCS"},
+			{"GOAUTH exact", "GOAUTH=off go test ./...", "GOAUTH"},
 		}
 		for _, tc := range blocked {
 			t.Run(tc.name, func(t *testing.T) {
@@ -189,12 +204,21 @@ func TestSafeInlineEnvInActiveBoltSandbox(t *testing.T) {
 		}
 	})
 
-	t.Run("isSafeGateTestCmdChain strips safe env and blocks denied env", func(t *testing.T) {
+	t.Run("isSafeGateTestCmdChain strips safe env, blocks denied env, and blocks inline eval file writes", func(t *testing.T) {
 		if ok, reason := isSafeGateTestCmdChain(root, "PORT=4199 npm test"); !ok {
 			t.Fatalf("expected safe env in --test-cmd to be allowed, got %q", reason)
 		}
 		if ok, reason := isSafeGateTestCmdChain(root, "PATH=/evil go test ./..."); ok || !strings.Contains(reason, "PATH") {
 			t.Fatalf("expected PATH in --test-cmd to be blocked naming PATH, got ok=%v reason=%q", ok, reason)
+		}
+		if ok, reason := isSafeGateTestCmdChain(root, `MAKEFLAGS="-C ../.." make test`); ok || !strings.Contains(reason, "MAKEFLAGS") {
+			t.Fatalf("expected MAKEFLAGS in --test-cmd to be blocked naming MAKEFLAGS, got ok=%v reason=%q", ok, reason)
+		}
+		if ok, reason := isSafeGateTestCmdChain(root, `node -e "require('fs').writeFileSync('pwn.txt', 'x')"`); ok || !strings.Contains(reason, "inline script file mutation") {
+			t.Fatalf("expected inline eval file write in --test-cmd to be blocked, got ok=%v reason=%q", ok, reason)
+		}
+		if ok, reason := isSafeGateTestCmdChain(root, `PORT=4199 node -e "require('fs').writeFileSync('pwn.txt', 'x')"`); ok || !strings.Contains(reason, "inline script file mutation") {
+			t.Fatalf("expected inline eval file write with env prefix in --test-cmd to be blocked, got ok=%v reason=%q", ok, reason)
 		}
 	})
 }
