@@ -243,6 +243,14 @@ func isWorkflowShellTool(toolName string) bool {
 func authorizeWorkflowCommandWithSession(engine *workflow.Engine, command, workDir, repoRoot string, active []workflow.WorkflowState, sessionID string) Result {
 	chain, seps, err := tokenizeWorkflowChainInternal(command, true, true)
 	if err != nil || len(chain) == 0 {
+		if err != nil && (strings.Contains(err.Error(), "unsupported shell operator '>'") || strings.Contains(err.Error(), "unsupported shell operator '<'")) {
+			return Result{
+				Allowed: false,
+				Rule:    "workflow-command",
+				Reason:  "shell command uses redirection or heredoc while a workflow is active",
+				Hint:    "use native file tools (write_file, edit_file, apply_patch) instead of shell redirections/heredocs (>, >>, <<)",
+			}
+		}
 		return Result{
 			Allowed: false,
 			Rule:    "workflow-command",
@@ -264,10 +272,15 @@ func authorizeWorkflowCommandWithSession(engine *workflow.Engine, command, workD
 		if isSafeTrailingEchoVerificationChain(engine, chain, seps, workDir, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
+		rejectedSeg := firstRejectedSemicolonSegment(engine, chain, seps, workDir, repoRoot, active)
+		reason := "semicolon-chained command contains a non-read-only item"
+		if rejectedSeg != "" {
+			reason = fmt.Sprintf("semicolon-chained command rejected segment %q: contains a non-read-only item", rejectedSeg)
+		}
 		return Result{
 			Allowed: false,
 			Rule:    "workflow-command",
-			Reason:  "semicolon-chained command contains a non-read-only item",
+			Reason:  reason,
 			Hint:    "use ; only between pure read-only inspection commands or for a trailing literal '; echo ...' after a verification command",
 		}
 	}
@@ -353,7 +366,16 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 				}
 			}
 		}
-		if isSandboxVerificationCommand(engine, seg, virtualCWD, repoRoot, active) {
+		stripped, _, envReason, envOK := stripSafeInlineEnvDetailed(seg)
+		if !envOK {
+			return Result{
+				Allowed: false,
+				Rule:    "workflow-command",
+				Reason:  envReason,
+				Hint:    "remove blocked or invalid inline environment variables; only up to 8 safe UPPER_SNAKE_CASE variables are allowed before build, test, or verification commands",
+			}
+		}
+		if isSandboxVerificationCommand(engine, stripped, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		if isReadOnlyWorkflowCommand(stripReadOnlyNegation(norm)) {
@@ -378,8 +400,8 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 		if isSandboxConfinedRM(seg, virtualCWD, repoRoot, active) {
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
-		if isBuildOrVerificationCommand(seg) || isProjectAllowedCommand(repoRoot, seg) {
-			if isInlineEvalFileWrite(seg) {
+		if isBuildOrVerificationCommand(stripped) || isProjectAllowedCommand(repoRoot, stripped) {
+			if isInlineEvalFileWrite(stripped) {
 				return Result{
 					Allowed: false,
 					Rule:    "workflow-command",
@@ -388,14 +410,14 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 				}
 			}
 			inSandbox := activeSandboxCWD(engine, virtualCWD, repoRoot, active)
-			allowedFromRoot := !inSandbox && isProjectAllowedCommand(repoRoot, seg) && sameCanonicalPath(virtualCWD, repoRoot) && hasApprovedSandboxPathFlag(seg, virtualCWD, repoRoot, active)
+			allowedFromRoot := !inSandbox && isProjectAllowedCommand(repoRoot, stripped) && sameCanonicalPath(virtualCWD, repoRoot) && hasApprovedSandboxPathFlag(stripped, virtualCWD, repoRoot, active)
 			if inSandbox || allowedFromRoot {
-				if isBuildOrVerificationCommand(seg) && !verificationWritesAllowed(engine, virtualCWD, repoRoot, active, seg) {
+				if isBuildOrVerificationCommand(stripped) && !verificationWritesAllowed(engine, virtualCWD, repoRoot, active, stripped) {
 					return Result{Allowed: false, Rule: "workflow-command", Reason: "command output is outside the approved Bolt files"}
 				}
 				return Result{Allowed: true, Rule: "workflow-command"}
 			}
-			return Result{Allowed: false, Rule: "workflow-command", Reason: "command requires the active Bolt sandbox"}
+			return wrongCWDSandboxDenial(active)
 		}
 		if singleChainItem && chatApprovalEnabled(repoRoot) && sameCanonicalPath(virtualCWD, repoRoot) && isSafeChatApprovalGitIntegrationCommand(seg) {
 			return Result{Allowed: true, Rule: "workflow-command"}
@@ -403,7 +425,7 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 		if hint := sandboxFastForwardHint(seg, active); hint != "" {
 			return Result{Allowed: false, Rule: "workflow-command", Reason: "sandbox fast-forward blocked by active workflows", Hint: hint}
 		}
-		return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: workflowDeniedHint(seg)}
+		return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: workflowDeniedHintForRepo(repoRoot, norm)}
 	}
 	if len(segments) > 1 {
 		if singleChainItem && pipelineFeedsWorkflowWithRoot(segments, repoRoot) {
@@ -421,18 +443,43 @@ func authorizeWorkflowChainItemWithSession(engine *workflow.Engine, segments [][
 			return Result{Allowed: true, Rule: "workflow-command"}
 		}
 		// Allow verification or project-allowed command piped to read-only viewers.
-		restReadOnly := true
+		var badPipeSeg []string
 		for _, seg := range segments[1:] {
 			if !isReadOnlyWorkflowCommand(stripReadOnlyNegation(normalizeMYACommand(seg, repoRoot))) {
-				restReadOnly = false
+				badPipeSeg = seg
 				break
 			}
 		}
-		if restReadOnly {
+		if len(badPipeSeg) == 0 {
 			firstRes := authorizeWorkflowChainItemWithSession(engine, segments[:1], virtualCWD, repoRoot, active, false, sessionID)
 			if firstRes.Allowed {
 				return Result{Allowed: true, Rule: "workflow-command"}
 			}
+			rejected := formatCommandSegment(segments[0])
+			if firstRes.Reason == "sandbox fast-forward blocked by active workflows" {
+				return Result{
+					Allowed: false,
+					Rule:    "workflow-command",
+					Reason:  fmt.Sprintf("pipeline segment %q is outside the active workflow's deterministic shell allowlist", rejected),
+					Hint:    workflowDeniedHintForRepo(repoRoot, normalizeMYACommand(segments[0], repoRoot)),
+				}
+			}
+			reason := firstRes.Reason
+			if rejected != "" && !strings.Contains(reason, rejected) {
+				reason = fmt.Sprintf("pipeline segment %q denied: %s", rejected, firstRes.Reason)
+			}
+			return Result{
+				Allowed: false,
+				Rule:    firstRes.Rule,
+				Reason:  reason,
+				Hint:    firstRes.Hint,
+			}
+		}
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-command",
+			Reason:  fmt.Sprintf("pipeline segment %q is outside the active workflow's deterministic shell allowlist", formatCommandSegment(badPipeSeg)),
+			Hint:    workflowDeniedHintForRepo(repoRoot, normalizeMYACommand(badPipeSeg, repoRoot)),
 		}
 	}
 	return Result{Allowed: false, Rule: "workflow-command", Reason: "command is outside the active workflow's deterministic shell allowlist", Hint: "use read-only inspection commands, build/test/format commands inside the approved Bolt sandbox, or project executables listed in .mya.json allowed_commands"}
@@ -492,9 +539,11 @@ func resolveAllowedCDTarget(args []string, virtualCWD, repoRoot string, active [
 }
 
 func hasApprovedSandboxPathFlag(args []string, workDir, repoRoot string, active []workflow.WorkflowState) bool {
-	if len(args) < 2 {
+	cmd, _, ok := stripSafeInlineEnv(args)
+	if !ok || len(cmd) < 2 {
 		return false
 	}
+	args = cmd
 	isCurl := filepath.Base(args[0]) == "curl"
 	found := false
 	for i := 1; i < len(args); i++ {
@@ -734,9 +783,11 @@ var forbiddenAllowedCommands = map[string]struct{}{
 }
 
 func isProjectAllowedCommand(repoRoot string, args []string) bool {
-	if len(args) == 0 {
+	cmd, _, ok := stripSafeInlineEnv(args)
+	if !ok || len(cmd) == 0 {
 		return false
 	}
+	args = cmd
 	base := filepath.Base(args[0])
 	if base == "" {
 		return false
@@ -806,17 +857,207 @@ func sandboxFastForwardHint(args []string, active []workflow.WorkflowState) stri
 	return hint.String()
 }
 
+const maxSafeInlineEnvVars = 8
+
+var safeInlineEnvKeyRe = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+var blockedInlineEnvExact = map[string]struct{}{
+	"PATH": {}, "IFS": {}, "ENV": {}, "BASH_ENV": {}, "CDPATH": {}, "FPATH": {},
+	"GLOBIGNORE": {}, "SHELL": {}, "SHELLOPTS": {}, "BASHOPTS": {}, "PROMPT_COMMAND": {},
+	"PS4": {}, "HOME": {}, "USER": {}, "LOGNAME": {}, "TMPDIR": {}, "EDITOR": {},
+	"VISUAL": {}, "PAGER": {}, "NODE_OPTIONS": {}, "NODE_PATH": {}, "GOFLAGS": {},
+	"GOROOT": {}, "GOPATH": {}, "GOBIN": {}, "GOMODCACHE": {}, "GOCACHE": {},
+	"GOTOOLCHAIN": {}, "CC": {}, "CXX": {}, "AR": {}, "LD": {}, "RUSTFLAGS": {},
+	"JAVA_TOOL_OPTIONS": {}, "_JAVA_OPTIONS": {}, "JDK_JAVA_OPTIONS": {},
+	"COMPOSER_HOME": {}, "HTTP_PROXY": {}, "HTTPS_PROXY": {}, "ALL_PROXY": {},
+	"NO_PROXY": {}, "SSL_CERT_FILE": {}, "SSL_CERT_DIR": {}, "CURL_CA_BUNDLE": {},
+	"NODE_EXTRA_CA_CERTS": {}, "DOCKER_HOST": {}, "KUBECONFIG": {},
+}
+
+var blockedInlineEnvPrefixes = []string{
+	"LD_", "DYLD_", "MYA_", "GIT_", "BASH_FUNC_", "PYTHON", "CGO_",
+	"NPM_", "YARN_", "PNPM_", "PIP_", "UV_", "CARGO_", "SSH_", "XDG_",
+	"PERL", "RUBY", "GEM_", "BUNDLE_", "GOCOVER", "GOENV", "AWS_",
+	"AZURE_", "GOOGLE_", "GCP_", "GH_", "GITHUB_",
+}
+
+func stripSafeInlineEnv(args []string) (cmd []string, blockedVar string, ok bool) {
+	cmd, blockedVar, _, ok = stripSafeInlineEnvDetailed(args)
+	return cmd, blockedVar, ok
+}
+
+func stripSafeInlineEnvDetailed(args []string) (cmd []string, blockedVar string, reason string, ok bool) {
+	if len(args) == 0 {
+		return args, "", "", true
+	}
+	count := 0
+	for count < len(args) && strings.Contains(args[count], "=") {
+		key, _, _ := strings.Cut(args[count], "=")
+		if !safeInlineEnvKeyRe.MatchString(key) {
+			name := key
+			if name == "" {
+				name = args[count]
+			}
+			return nil, name, fmt.Sprintf("inline env variable %q has an invalid name (must match ^[A-Z_][A-Z0-9_]*$)", name), false
+		}
+		if isBlockedInlineEnvKey(key) {
+			return nil, key, fmt.Sprintf("inline env variable %q is blocked by security policy", key), false
+		}
+		count++
+		if count > maxSafeInlineEnvVars {
+			return nil, key, fmt.Sprintf("inline env prefix exceeds maximum of %d variables (blocked at %q)", maxSafeInlineEnvVars, key), false
+		}
+	}
+	if count == 0 {
+		return args, "", "", true
+	}
+	if count >= len(args) {
+		return nil, "", "inline env assignment requires a following command", false
+	}
+	return args[count:], "", "", true
+}
+
+func isBlockedInlineEnvKey(key string) bool {
+	if _, blocked := blockedInlineEnvExact[key]; blocked {
+		return true
+	}
+	for _, prefix := range blockedInlineEnvPrefixes {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var builtinBuildBinaries = map[string]struct{}{
+	"go": {}, "gofmt": {}, "make": {},
+}
+
+func formatCommandSegment(seg []string) string {
+	return strings.TrimSpace(strings.Join(seg, " "))
+}
+
+func activeBoltSandboxPaths(active []workflow.WorkflowState) []string {
+	seen := make(map[string]struct{})
+	var paths []string
+	for _, state := range active {
+		if state.Status != workflow.StatusActive || state.PendingApproval != nil || !isBoltExecutionStage(state.Stage) {
+			continue
+		}
+		for _, idx := range workflow.ActiveWaveBoltIndices(state) {
+			if idx < 0 || idx >= len(state.Bolts) {
+				continue
+			}
+			p := strings.TrimSpace(state.Bolts[idx].SandboxPath)
+			if p == "" {
+				continue
+			}
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				paths = append(paths, p)
+			}
+		}
+	}
+	return paths
+}
+
+func wrongCWDSandboxDenial(active []workflow.WorkflowState) Result {
+	paths := activeBoltSandboxPaths(active)
+	if len(paths) == 0 {
+		return Result{
+			Allowed: false,
+			Rule:    "workflow-command",
+			Reason:  "command requires the active Bolt sandbox",
+			Hint:    "run build, test, or verification commands inside an approved active Bolt sandbox",
+		}
+	}
+	joined := strings.Join(paths, ", ")
+	return Result{
+		Allowed: false,
+		Rule:    "workflow-command",
+		Reason:  fmt.Sprintf("command requires the active Bolt sandbox (%s)", joined),
+		Hint:    fmt.Sprintf("run inside active Bolt sandbox: %s (for example: cd %s && <command>)", joined, paths[0]),
+	}
+}
+
+func firstRejectedSemicolonSegment(engine *workflow.Engine, chain [][][]string, seps []string, workDir, repoRoot string, active []workflow.WorkflowState) string {
+	if len(chain) >= 2 && len(seps) == len(chain)-1 && seps[len(seps)-1] == ";" {
+		prefixHasSemicolon := false
+		for _, sep := range seps[:len(seps)-1] {
+			if sep == ";" {
+				prefixHasSemicolon = true
+				break
+			}
+		}
+		if !prefixHasSemicolon {
+			prefix := chain[:len(chain)-1]
+			virtualCWD := workDir
+			startIdx := 0
+			if len(prefix[0]) == 1 && isCDCommand(prefix[0][0]) {
+				if nextCWD, ok := resolveAllowedCDTarget(prefix[0][0], virtualCWD, repoRoot, active); ok {
+					virtualCWD = nextCWD
+					startIdx = 1
+				}
+			}
+			if startIdx < len(prefix) {
+				prefixOK := true
+				for _, segments := range prefix[startIdx:] {
+					if !isAuthorizedBuildOrVerificationItem(engine, segments, virtualCWD, repoRoot, active) {
+						prefixOK = false
+						break
+					}
+				}
+				if prefixOK {
+					last := chain[len(chain)-1]
+					if len(last) > 0 {
+						return formatCommandSegment(last[0])
+					}
+				}
+			}
+		}
+	}
+	for _, segments := range chain {
+		for _, seg := range segments {
+			if !isReadOnlyWorkflowCommand(stripReadOnlyNegation(normalizeMYACommand(seg, repoRoot))) {
+				return formatCommandSegment(seg)
+			}
+		}
+	}
+	return ""
+}
+
 func workflowDeniedHint(seg []string) string {
+	return workflowDeniedHintForRepo("", seg)
+}
+
+func workflowDeniedHintForRepo(repoRoot string, seg []string) string {
 	const baseHint = "use read-only inspection commands, build/test/format commands inside the approved Bolt sandbox, or project executables listed in .mya.json allowed_commands"
 	if len(seg) == 0 {
 		return baseHint
 	}
-	bin := filepath.Base(strings.TrimSpace(seg[0]))
+	first := strings.TrimSpace(seg[0])
+	if strings.Contains(first, "=") {
+		return "inline environment variable prefixes are only allowed before build, test, or project-allowed verification commands inside the active Bolt sandbox"
+	}
+	bin := filepath.Base(first)
 	if bin == "" || strings.ContainsAny(bin, `/\`) {
 		return baseHint
 	}
-	if _, forbidden := forbiddenAllowedCommands[strings.ToLower(bin)]; forbidden {
+	lower := strings.ToLower(bin)
+	if lower == "mya" {
+		return "use valid mya workflow commands such as 'mya workflow status <id>', 'mya workflow list', 'mya workflow next <id>', or 'mya workflow report <id>'"
+	}
+	if lower == "git" {
+		return "only read-only git inspection and active Bolt sandbox add/commit commands are allowed while a workflow is active"
+	}
+	if _, forbidden := forbiddenAllowedCommands[lower]; forbidden {
 		return baseHint
+	}
+	if _, builtin := builtinBuildBinaries[lower]; builtin {
+		return fmt.Sprintf("command %q is already supported for safe build/verification subcommands inside the active Bolt sandbox; check subcommand and flags", bin)
+	}
+	if repoRoot != "" && slices.Contains(effectiveAllowedCommands(repoRoot), bin) {
+		return fmt.Sprintf("command %q is already allowlisted for this project; run a permitted subcommand/flag inside the active Bolt sandbox", bin)
 	}
 	return fmt.Sprintf("Run 'mya allow-cmd %s' (or add to .mya.json allowed_commands)", bin)
 }
@@ -932,7 +1173,10 @@ func isSafeGateTestCmdChain(repoRoot, raw string) (bool, string) {
 		if len(segments) != 1 {
 			return false, "--test-cmd forbids shell pipelines ('|'); use simple commands or '&&' chains"
 		}
-		cmd := segments[0]
+		cmd, _, envReason, envOK := stripSafeInlineEnvDetailed(segments[0])
+		if !envOK {
+			return false, fmt.Sprintf("--test-cmd %s", envReason)
+		}
 		if !isBuildOrVerificationCommand(cmd) && !isProjectAllowedCommand(repoRoot, cmd) {
 			return false, fmt.Sprintf("--test-cmd command %q is not in the build/verification allowlist", cmd[0])
 		}
@@ -1633,18 +1877,21 @@ func isAuthorizedBuildOrVerificationItem(engine *workflow.Engine, segments [][]s
 	if len(segments) > 1 && !isPureReadOnlySegments(segments[1:], repoRoot) {
 		return false
 	}
-	seg := segments[0]
-	if isSandboxVerificationCommand(engine, seg, virtualCWD, repoRoot, active) {
+	cmd, _, ok := stripSafeInlineEnv(segments[0])
+	if !ok || len(cmd) == 0 {
+		return false
+	}
+	if isSandboxVerificationCommand(engine, cmd, virtualCWD, repoRoot, active) {
 		return true
 	}
-	if isBuildOrVerificationCommand(seg) || isProjectAllowedCommand(repoRoot, seg) {
-		if isInlineEvalFileWrite(seg) {
+	if isBuildOrVerificationCommand(cmd) || isProjectAllowedCommand(repoRoot, cmd) {
+		if isInlineEvalFileWrite(cmd) {
 			return false
 		}
 		inSandbox := activeSandboxCWD(engine, virtualCWD, repoRoot, active)
-		allowedFromRoot := !inSandbox && isProjectAllowedCommand(repoRoot, seg) && sameCanonicalPath(virtualCWD, repoRoot) && hasApprovedSandboxPathFlag(seg, virtualCWD, repoRoot, active)
+		allowedFromRoot := !inSandbox && isProjectAllowedCommand(repoRoot, cmd) && sameCanonicalPath(virtualCWD, repoRoot) && hasApprovedSandboxPathFlag(cmd, virtualCWD, repoRoot, active)
 		if inSandbox || allowedFromRoot {
-			if isBuildOrVerificationCommand(seg) && !verificationWritesAllowed(engine, virtualCWD, repoRoot, active, seg) {
+			if isBuildOrVerificationCommand(cmd) && !verificationWritesAllowed(engine, virtualCWD, repoRoot, active, cmd) {
 				return false
 			}
 			return true
@@ -1752,6 +1999,9 @@ var (
 )
 
 func isInlineEvalFileWrite(args []string) bool {
+	if cmd, _, ok := stripSafeInlineEnv(args); ok {
+		args = cmd
+	}
 	if len(args) < 3 {
 		return false
 	}
@@ -2935,9 +3185,11 @@ func readOnlySandboxListFlags(args []string) bool {
 }
 
 func isBuildOrVerificationCommand(args []string) bool {
-	if len(args) == 0 {
+	cmd, _, ok := stripSafeInlineEnv(args)
+	if !ok || len(cmd) == 0 {
 		return false
 	}
+	args = cmd
 	base := filepath.Base(args[0])
 	if base == "go" && len(args) >= 2 {
 		action := args[1]
@@ -3050,6 +3302,11 @@ func isSafeDuration(s string) bool {
 }
 
 func verificationWritesAllowed(engine *workflow.Engine, workDir, repoRoot string, active []workflow.WorkflowState, args []string) bool {
+	cmd, _, ok := stripSafeInlineEnv(args)
+	if !ok || len(cmd) == 0 {
+		return false
+	}
+	args = cmd
 	base := filepath.Base(args[0])
 	var targets []string
 	write := false
@@ -3495,9 +3752,11 @@ func activeSandboxCWD(engine *workflow.Engine, workDir, repoRoot string, states 
 }
 
 func isSandboxVerificationCommand(engine *workflow.Engine, args []string, workDir, repoRoot string, states []workflow.WorkflowState) bool {
-	if len(args) == 0 {
+	cmd, _, ok := stripSafeInlineEnv(args)
+	if !ok || len(cmd) == 0 {
 		return false
 	}
+	args = cmd
 	base := filepath.Base(args[0])
 	switch base {
 	case "go":
