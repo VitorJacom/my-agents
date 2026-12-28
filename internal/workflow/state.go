@@ -282,18 +282,21 @@ type StageFailure struct {
 }
 
 type Directive struct {
-	Kind        DirectiveKind          `json:"kind"`
-	Phase       Phase                  `json:"phase,omitempty"`
-	Stage       Stage                  `json:"stage,omitempty"`
-	Role        string                 `json:"role,omitempty"`
-	Task        string                 `json:"task,omitempty"`
-	Tasks       []TaskContract         `json:"tasks,omitempty"`
-	EventID     string                 `json:"event_id,omitempty"`
-	Fingerprint string                 `json:"fingerprint,omitempty"`
-	Inputs      []string               `json:"inputs,omitempty"`
-	Outputs     []string               `json:"outputs,omitempty"`
-	Findings    []string               `json:"findings,omitempty"`
-	Amendments  []BoltAmendmentSummary `json:"amendments,omitempty"`
+	Kind         DirectiveKind          `json:"kind"`
+	Phase        Phase                  `json:"phase,omitempty"`
+	Stage        Stage                  `json:"stage,omitempty"`
+	Role         string                 `json:"role,omitempty"`
+	Task         string                 `json:"task,omitempty"`
+	Tasks        []TaskContract         `json:"tasks,omitempty"`
+	EventID      string                 `json:"event_id,omitempty"`
+	Fingerprint  string                 `json:"fingerprint,omitempty"`
+	Inputs       []string               `json:"inputs,omitempty"`
+	Outputs      []string               `json:"outputs,omitempty"`
+	Findings     []string               `json:"findings,omitempty"`
+	Amendments   []BoltAmendmentSummary `json:"amendments,omitempty"`
+	SandboxPath  string                 `json:"sandbox_path,omitempty"`
+	CommandHint  string                 `json:"command_hint,omitempty"`
+	ReportSchema string                 `json:"report_schema,omitempty"`
 }
 
 type Event struct {

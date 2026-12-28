@@ -17,6 +17,25 @@ import (
 
 const maxWorkflowInputBytes = 1 << 20
 
+type CLIError struct {
+	Code     string `json:"code"`
+	Action   string `json:"action"`
+	Message  string `json:"message"`
+	Recovery string `json:"recovery,omitempty"`
+}
+
+type cliErrorEnvelope struct {
+	Error CLIError `json:"error"`
+}
+
+type jsonErrorWriter struct {
+	w io.Writer
+}
+
+func (j *jsonErrorWriter) Write(p []byte) (int, error) {
+	return j.w.Write(p)
+}
+
 type cliOutput struct {
 	State        *WorkflowState       `json:"-"`
 	CompactState *compactStateSummary `json:"-"`
@@ -189,16 +208,20 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			runtimeSet = true
 		}
 	})
+	errOut := stderr
+	if *asJSON {
+		errOut = &jsonErrorWriter{w: stderr}
+	}
 	if twoDecisionsSet && action != "start" {
-		return workflowCLIError(stderr, action, errors.New("--two-decisions requires workflow start"))
+		return workflowCLIError(errOut, action, errors.New("--two-decisions requires workflow start"))
 	}
 	if delegationSet && action != "start" && action != "handoff" {
-		return workflowCLIError(stderr, action, errors.New("--delegation requires workflow start or handoff"))
+		return workflowCLIError(errOut, action, errors.New("--delegation requires workflow start or handoff"))
 	}
 
 	engine, err := Open(*repoDir)
 	if err != nil {
-		return workflowCLIError(stderr, action, err)
+		return workflowCLIError(errOut, action, err)
 	}
 
 	switch action {
@@ -206,7 +229,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		started := time.Now()
 		if len(positionals) != 0 {
 			recordWorkflowAudit(*repoDir, action, "", "", false, "start does not accept a workflow id", started)
-			return workflowCLIError(stderr, action, errors.New("start does not accept a workflow id"))
+			return workflowCLIError(errOut, action, errors.New("start does not accept a workflow id"))
 		}
 		resolvedRuntime := detectRuntime(*runtimeFlag)
 		resolvedTwoDecisions := *twoDecisions
@@ -221,7 +244,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			if resolvedDelegation == "" {
 				err := fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
 				recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 		} else {
 			resolvedDelegation = loadRuntimeDelegationDefault(resolvedRuntime)
@@ -237,20 +260,24 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, "", "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 	case "approve":
 		started := time.Now()
 		var errBuf bytes.Buffer
+		approveErrOut := io.MultiWriter(stderr, &errBuf)
+		if *asJSON {
+			approveErrOut = &jsonErrorWriter{w: approveErrOut}
+		}
 		rc := runApproveAction(engine, positionals, approveOptions{
 			Yes:     *approveYes || *approveYesShort,
 			Revise:  *approveRevise,
 			Reject:  *approveReject,
 			Comment: *approveComment,
 			AsJSON:  *asJSON,
-		}, stdin, stdout, io.MultiWriter(stderr, &errBuf))
+		}, stdin, stdout, approveErrOut)
 		wfID := ""
 		stage := ""
 		if len(positionals) == 1 {
@@ -267,18 +294,18 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		return rc
 	case "next", "report", "status":
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
-			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+			return workflowCLIError(errOut, action, errors.New("expected exactly one workflow id"))
 		}
 		id := positionals[0]
 		switch action {
 		case "next":
 			directive, err := engine.Next(id)
 			if err != nil {
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			state, err := engine.State(id)
 			if err != nil {
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 		case "report":
@@ -286,24 +313,24 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			var result StageResult
 			if err := decodeWorkflowInput(stdin, &result); err != nil {
 				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			directive, err := engine.ReportAs(id, result, callerSession, time.Now().UTC())
 			if err != nil {
 				recordWorkflowAudit(*repoDir, action, id, string(result.Stage), false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			state, err := engine.State(id)
 			if err != nil {
 				recordWorkflowAudit(*repoDir, action, id, string(result.Stage), false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 		case "status":
 			state, err := engine.State(id)
 			if err != nil {
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
 		}
@@ -311,13 +338,13 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		started := time.Now()
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
-			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+			return workflowCLIError(errOut, action, errors.New("expected exactly one workflow id"))
 		}
 		id := strings.TrimSpace(positionals[0])
 		state, err := engine.CancelAs(id, *approveComment, callerSession, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state})
@@ -325,14 +352,14 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		started := time.Now()
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
-			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+			return workflowCLIError(errOut, action, errors.New("expected exactly one workflow id"))
 		}
 		id := strings.TrimSpace(positionals[0])
 		handoffCaller := detectSessionID()
 		if *claimFlag && (*releaseFlag || ownerSet) {
 			err := fmt.Errorf("%w: --claim cannot be combined with --release or --owner", ErrInvalidRequest)
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		req := HandoffRequest{
 			ReleaseOwner: *releaseFlag,
@@ -342,7 +369,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			if handoffCaller == "" {
 				err := fmt.Errorf("%w: --claim requires a detected session ID (MYA_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_SESSION_ID, or AGY_SESSION_ID)", ErrInvalidRequest)
 				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 			req.OwnerSession = handoffCaller
 		} else if ownerSet {
@@ -360,7 +387,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 			if req.DelegationProfile == "" {
 				err := fmt.Errorf("%w: delegation_profile must be standard or lean", ErrInvalidRequest)
 				recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-				return workflowCLIError(stderr, action, err)
+				return workflowCLIError(errOut, action, err)
 			}
 		}
 		var (
@@ -374,7 +401,7 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
@@ -382,28 +409,28 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		started := time.Now()
 		if len(positionals) != 1 || strings.TrimSpace(positionals[0]) == "" {
 			recordWorkflowAudit(*repoDir, action, "", "", false, "expected exactly one workflow id", started)
-			return workflowCLIError(stderr, action, errors.New("expected exactly one workflow id"))
+			return workflowCLIError(errOut, action, errors.New("expected exactly one workflow id"))
 		}
 		id := strings.TrimSpace(positionals[0])
 		directive, err := engine.AmendBoltTargetsAs(id, *boltFlag, addTargets, *approveComment, callerSession, time.Now().UTC())
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		state, err := engine.State(id)
 		if err != nil {
 			recordWorkflowAudit(*repoDir, action, id, "", false, err.Error(), started)
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		recordWorkflowAudit(*repoDir, action, state.ID, string(state.Stage), true, "", started)
 		return emitWorkflowOutput(stdout, stderr, *asJSON, action, cliOutput{State: &state, CompactState: compactSummary(state), Directive: &directive})
 	case "list":
 		if len(positionals) != 0 {
-			return workflowCLIError(stderr, action, errors.New("list does not accept a workflow id"))
+			return workflowCLIError(errOut, action, errors.New("list does not accept a workflow id"))
 		}
 		states, err := engine.List()
 		if err != nil {
-			return workflowCLIError(stderr, action, err)
+			return workflowCLIError(errOut, action, err)
 		}
 		if *asJSON {
 			return encodeWorkflowJSON(stdout, stderr, states)
@@ -421,6 +448,9 @@ func RunCLI(ctx context.Context, args []string, stdin io.Reader, stdout, stderr 
 		}
 		return 0
 	default:
+		if *asJSON {
+			return workflowCLIError(errOut, action, fmt.Errorf("unknown action %q (expected: start, next, report, approve, cancel, handoff, amend-targets, status, list)", action))
+		}
 		fmt.Fprintf(stderr, "FAIL [workflow]: unknown action %q (expected: start, next, report, approve, cancel, handoff, amend-targets, status, list)\n", action)
 		return 1
 	}
@@ -503,7 +533,7 @@ func unknownFieldSuggestion(err error) string {
 
 func decodeWorkflowInput(r io.Reader, target any) error {
 	if r == nil {
-		return fmt.Errorf("JSON input is required on stdin (valid outcomes: complete, needs-revision, failed; example: %s)", reportJSONExample)
+		return fmt.Errorf("%w: JSON input is required on stdin (valid outcomes: complete, needs-revision, failed; example: %s)", io.EOF, reportJSONExample)
 	}
 	decoder := json.NewDecoder(io.LimitReader(r, maxWorkflowInputBytes))
 	decoder.DisallowUnknownFields()
@@ -545,6 +575,12 @@ func emitWorkflowOutput(stdout, stderr io.Writer, asJSON bool, action string, va
 			fmt.Fprintf(stdout, " — %s", value.Directive.Task)
 		}
 		fmt.Fprintln(stdout)
+		if value.Directive.SandboxPath != "" {
+			fmt.Fprintf(stdout, "Sandbox: %s\n", value.Directive.SandboxPath)
+		}
+		if value.Directive.CommandHint != "" {
+			fmt.Fprintf(stdout, "Hint: %s\n", value.Directive.CommandHint)
+		}
 		if value.Directive.EventID != "" {
 			fmt.Fprintf(stdout, "Approval event: %s (%s)\n", value.Directive.EventID, value.Directive.Fingerprint)
 		}
@@ -584,8 +620,95 @@ func encodeWorkflowJSON(w, errWriter io.Writer, value any) int {
 }
 
 func workflowCLIError(stderr io.Writer, action string, err error) int {
+	if jw, ok := stderr.(*jsonErrorWriter); ok {
+		return emitWorkflowCLIErrorJSON(jw.w, action, err)
+	}
 	fmt.Fprintf(stderr, "FAIL [workflow/%s]: %v\n", action, err)
 	return 1
+}
+
+func emitWorkflowCLIErrorJSON(stderr io.Writer, action string, err error) int {
+	payload := cliErrorEnvelope{Error: classifyWorkflowCLIError(action, err)}
+	encoder := json.NewEncoder(stderr)
+	encoder.SetEscapeHTML(false)
+	if encErr := encoder.Encode(payload); encErr != nil {
+		fmt.Fprintf(stderr, "FAIL [workflow/%s]: %v\n", action, err)
+	}
+	return 1
+}
+
+func extractQuotedAfter(msg, prefix string) string {
+	idx := strings.Index(msg, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := msg[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	return rest[:end]
+}
+
+func classifyWorkflowCLIError(action string, err error) CLIError {
+	msg := ""
+	if err != nil {
+		msg = err.Error()
+	}
+	out := CLIError{
+		Code:    "workflow_error",
+		Action:  action,
+		Message: msg,
+	}
+	switch {
+	case errors.Is(err, ErrDuplicateContext):
+		out.Code = "duplicate_context"
+		if dupID := extractQuotedAfter(msg, `context_id "`); dupID != "" {
+			out.Recovery = fmt.Sprintf("Use a fresh unique context_id (not %q) for this attempt and retry mya workflow report --json <wf-id>.", dupID)
+		} else {
+			out.Recovery = "Use a fresh unique context_id for each attempt and retry mya workflow report --json <wf-id>."
+		}
+	case errors.Is(err, ErrMissingArtifacts):
+		out.Code = "missing_artifacts"
+		out.Recovery = `Write the required artifact files under .mya/workflows/<wf-id>/artifacts/ and include them in the "artifacts" array of your report JSON.`
+	case errors.Is(err, ErrMissingEvidence):
+		out.Code = "missing_evidence"
+		out.Recovery = `Include passing verification evidence in your report (e.g. {"gate":"unit-tests","verdict":"PASS","checks":[{"command":"<test-command>","exit_code":0}]}) or run mya contract-integration-gate first.`
+	case errors.Is(err, ErrStaleEvidence):
+		out.Code = "stale_evidence"
+		out.Recovery = "Sandbox or artifact contents changed after fingerprinting; re-report implement/verify or re-run mya contract-integration-gate against the current sandbox state."
+	case errors.Is(err, ErrInvalidTransition):
+		out.Code = "invalid_transition"
+		out.Recovery = "Run mya workflow next --json <wf-id> to inspect the active stage and valid next action."
+	case errors.Is(err, ErrApprovalMismatch):
+		out.Code = "approval_mismatch"
+		out.Recovery = "Run mya workflow next --json <wf-id> to inspect the current pending approval, or run mya workflow approve --yes <wf-id>."
+	case errors.Is(err, ErrOwnerMismatch):
+		out.Code = "owner_mismatch"
+		out.Recovery = "Run mya workflow handoff --claim <wf-id> (or --release from the owning session) before mutating this workflow."
+	case strings.Contains(msg, `json: unknown field "`):
+		out.Code = "unknown_json_field"
+		if hint := unknownFieldSuggestion(err); hint != "" {
+			out.Recovery = fmt.Sprintf("%s Run mya workflow next --json <wf-id> and match directive.report_schema.", hint)
+		} else {
+			out.Recovery = "Remove the unknown JSON field, run mya workflow next --json <wf-id>, and match directive.report_schema."
+		}
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		out.Code = "empty_input"
+		out.Recovery = fmt.Sprintf("Provide a single JSON object on stdin matching directive.report_schema (example: %s).", reportJSONExample)
+	case errors.Is(err, ErrWorkflowNotFound):
+		out.Code = "workflow_not_found"
+		out.Recovery = "Run mya workflow list --json to inspect existing workflow IDs."
+	case errors.Is(err, ErrInvalidRequest):
+		out.Code = "invalid_request"
+		out.Recovery = "Fix the invalid request fields and run mya workflow next --json <wf-id> to inspect the expected schema."
+	case errors.Is(err, ErrWorkflowLocked), errors.Is(err, ErrConcurrentUpdate):
+		out.Code = "workflow_busy"
+		out.Recovery = "Retry the command after the concurrent workflow update completes."
+	default:
+		out.Recovery = "Run mya workflow next --json <wf-id> or mya workflow status --json <wf-id> to inspect workflow state."
+	}
+	return out
 }
 
 func recordWorkflowAudit(repoDir, action, workflowID, stage string, ok bool, reason string, started time.Time) {

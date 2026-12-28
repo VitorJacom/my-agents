@@ -738,9 +738,46 @@ func (e *Engine) VerifyImplementationFingerprint(id string) (string, WorkflowSta
 	return actual, state, nil
 }
 
+const (
+	maxGateFindingsCount   = 10
+	maxGateFindingChars    = 240
+	defaultGateFailFinding = "contract integration gate failed; inspect the deterministic gate report"
+)
+
+func sanitizeGateFindings(findings []string) []string {
+	sanitized := make([]string, 0, len(findings))
+	for _, raw := range findings {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		runes := []rune(trimmed)
+		if len(runes) > maxGateFindingChars {
+			trimmed = strings.TrimSpace(string(runes[:maxGateFindingChars]))
+			if trimmed == "" {
+				continue
+			}
+		}
+		sanitized = append(sanitized, trimmed)
+		if len(sanitized) >= maxGateFindingsCount {
+			break
+		}
+	}
+	if len(sanitized) == 0 {
+		return []string{defaultGateFailFinding}
+	}
+	return sanitized
+}
+
 // RecordGateEvidence persists a deterministic integration result only when its
 // implementation fingerprint and commit still match the active Bolt sandbox.
 func (e *Engine) RecordGateEvidence(id, fingerprintValue, commit, verdict string, checks []EvidenceCheck, coverage, minimumCoverage *float64, now time.Time) (WorkflowState, error) {
+	return e.RecordGateEvidenceWithFindings(id, fingerprintValue, commit, verdict, checks, coverage, minimumCoverage, nil, now)
+}
+
+// RecordGateEvidenceWithFindings persists a deterministic integration result
+// and, on FAIL, records sanitized diagnostic findings into WorkflowState.Findings.
+func (e *Engine) RecordGateEvidenceWithFindings(id, fingerprintValue, commit, verdict string, checks []EvidenceCheck, coverage, minimumCoverage *float64, findings []string, now time.Time) (WorkflowState, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	state, err := e.store.Load(id)
@@ -803,7 +840,7 @@ func (e *Engine) RecordGateEvidence(id, fingerprintValue, commit, verdict string
 	})
 	if verdict == "FAIL" {
 		state.Stage = StageImplement
-		state.Findings = []string{"contract integration gate failed; inspect the deterministic gate report"}
+		state.Findings = sanitizeGateFindings(findings)
 		setWorkerState(&state, bolt.ID, "implementer", "", bolt.SandboxPath, WorkerFailed, false, now.UTC())
 	}
 	state.UpdatedAt = now.UTC()
@@ -1260,12 +1297,33 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 	switch state.Stage {
 	case StageInitialize, StageIdeate, StageSpecify, StageOperationSummary:
 		dir := Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}
-		if state.Stage == StageOperationSummary {
+		switch state.Stage {
+		case StageInitialize:
+			dir.ReportSchema = `{"stage":"initialize","outcome":"complete"}`
+		case StageIdeate:
+			dir.ReportSchema = fmt.Sprintf(`{"stage":"ideate","outcome":"complete","artifacts":[{"key":"intent","path":".mya/workflows/%s/artifacts/intent.md"}]}`, state.ID)
+		case StageSpecify:
+			dir.CommandHint = fmt.Sprintf("Write artifacts under .mya/workflows/%s/artifacts/ with keys: requirements, edge_cases, architecture, test_plan, bolt_plan", state.ID)
+			dir.ReportSchema = fmt.Sprintf(`{"stage":"specify","outcome":"complete","artifacts":[{"key":"requirements","path":".mya/workflows/%s/artifacts/requirements.md"}],"bolts":[{"id":"B1","goal":"...","acceptance_criteria":["..."],"edge_cases":["..."],"target_files":["..."],"test_evidence":["..."],"definition_of_done":["..."]}]}`, state.ID)
+		case StageOperationSummary:
 			dir.Amendments = allAmendmentSummaries(state)
+			dir.ReportSchema = fmt.Sprintf(`{"stage":"operation_summary","outcome":"complete","artifacts":[{"key":"operation_summary","path":".mya/workflows/%s/artifacts/operation_summary.md"}]}`, state.ID)
 		}
 		return dir, nil
 	case StagePrepareSandbox:
 		dir := Directive{Kind: DirectiveRunStage, Phase: state.Phase, Stage: state.Stage, Task: stageTask(state.Stage), Tasks: buildWaveSandboxTasks(state), Inputs: directiveInputs(state), Outputs: directiveOutputs(state)}
+		sandboxTarget := "<name>"
+		if len(dir.Tasks) > 0 && strings.TrimSpace(dir.Tasks[0].BoltID) != "" {
+			sandboxTarget = dir.Tasks[0].BoltID
+		} else if bolt := currentBolt(state); bolt != nil && strings.TrimSpace(bolt.ID) != "" {
+			sandboxTarget = bolt.ID
+		}
+		dir.CommandHint = fmt.Sprintf("mya sandbox create --json %s", sandboxTarget)
+		if isMultiBoltWave(state) {
+			dir.ReportSchema = `{"stage":"prepare_sandbox","outcome":"complete","sandbox_paths":{"<bolt_id>":".worktrees/<bolt_id>"}}`
+		} else {
+			dir.ReportSchema = fmt.Sprintf(`{"stage":"prepare_sandbox","outcome":"complete","bolt_id":"%s","sandbox_path":".worktrees/%s"}`, sandboxTarget, sandboxTarget)
+		}
 		if overlaps, err := e.OverlappingWorkflowTargets(state.ID); err == nil && len(overlaps) > 0 {
 			for _, ov := range overlaps {
 				dir.Findings = append(dir.Findings, fmt.Sprintf("target overlap with workflow %s bolt %s (local bolt %s): %s", ov.OtherWorkflow, ov.OtherBoltID, ov.BoltID, strings.Join(ov.Paths, ", ")))
@@ -1284,6 +1342,11 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 		}
 		dir := dispatchDirective(state, "implementer", "Implement the approved Bolt in the isolated sandbox")
 		dir.Tasks = buildWaveImplementTasks(state)
+		boltID := activeTaskBoltID(state, dir.Tasks)
+		if sandboxPath := activeTaskSandboxPath(state, dir.Tasks); sandboxPath != "" {
+			dir.SandboxPath = sandboxPath
+		}
+		dir.ReportSchema = fmt.Sprintf(`{"stage":"implement","outcome":"complete|needs-revision|failed","bolt_id":"%s","context_id":"<unique-per-attempt>","findings":[]}`, boltID)
 		if overlaps, err := e.OverlappingWorkflowTargets(state.ID); err == nil && len(overlaps) > 0 {
 			for _, ov := range overlaps {
 				dir.Findings = append(dir.Findings, fmt.Sprintf("target overlap with workflow %s bolt %s (local bolt %s): %s", ov.OtherWorkflow, ov.OtherBoltID, ov.BoltID, strings.Join(ov.Paths, ", ")))
@@ -1293,12 +1356,29 @@ func (e *Engine) directiveFor(state WorkflowState) (Directive, error) {
 	case StageVerify:
 		dir := dispatchDirective(state, "quality-engineer", "Check acceptance criteria and report observed checks as unverified evidence in an independent context")
 		dir.Tasks = buildWaveVerifyTasks(state)
+		boltID := activeTaskBoltID(state, dir.Tasks)
+		if sandboxPath := activeTaskSandboxPath(state, dir.Tasks); sandboxPath != "" {
+			dir.SandboxPath = sandboxPath
+		}
+		dir.ReportSchema = fmt.Sprintf(`{"stage":"verify","outcome":"complete|needs-revision|failed","bolt_id":"%s","context_id":"<unique-per-attempt>","evidence":[{"gate":"unit-tests","verdict":"PASS","checks":[{"command":"<test-command>","exit_code":0}]}],"findings":[]}`, boltID)
 		return dir, nil
 	case StageReview:
 		dir := dispatchDirective(state, "reviewer", "Review the Bolt diff and evidence in an independent context")
+		boltID := "<bolt_id>"
 		if bolt := currentBolt(state); bolt != nil {
 			dir.Amendments = amendmentSummariesForBolt(*bolt)
+			dir.SandboxPath = bolt.SandboxPath
+			if strings.TrimSpace(bolt.ID) != "" {
+				boltID = bolt.ID
+			}
+			repoRoot := filepath.Dir(filepath.Dir(e.store.root))
+			sandboxArg := bolt.SandboxPath
+			if sandboxArg != "" && !filepath.IsAbs(sandboxArg) {
+				sandboxArg = filepath.Join(repoRoot, filepath.FromSlash(sandboxArg))
+			}
+			dir.CommandHint = fmt.Sprintf("mya contract-integration-gate --workflow-id %s --workflow-repo %s --repo %s --json", state.ID, repoRoot, sandboxArg)
 		}
+		dir.ReportSchema = fmt.Sprintf(`{"stage":"review","outcome":"complete|needs-revision|failed","bolt_id":"%s","context_id":"<unique-per-attempt>","findings":[]}`, boltID)
 		return dir, nil
 	case StageApproveBolt:
 		return Directive{}, fmt.Errorf("%w: Bolt approval has no pending approval event", ErrCorruptState)
@@ -1335,10 +1415,32 @@ func allAmendmentSummaries(state WorkflowState) []BoltAmendmentSummary {
 func dispatchDirective(state WorkflowState, role, task string) Directive {
 	bolt := currentBolt(state)
 	inputs := []string{}
+	sandboxPath := ""
 	if bolt != nil && bolt.SandboxPath != "" {
 		inputs = append(inputs, bolt.SandboxPath)
+		sandboxPath = bolt.SandboxPath
 	}
-	return Directive{Kind: DirectiveDispatch, Phase: state.Phase, Stage: state.Stage, Role: role, Task: task, Inputs: inputs, Outputs: []string{"context_id", "findings", "evidence"}, Findings: append([]string(nil), state.Findings...)}
+	return Directive{Kind: DirectiveDispatch, Phase: state.Phase, Stage: state.Stage, Role: role, Task: task, Inputs: inputs, Outputs: []string{"context_id", "findings", "evidence"}, Findings: append([]string(nil), state.Findings...), SandboxPath: sandboxPath}
+}
+
+func activeTaskBoltID(state WorkflowState, tasks []TaskContract) string {
+	if len(tasks) > 0 && strings.TrimSpace(tasks[0].BoltID) != "" {
+		return tasks[0].BoltID
+	}
+	if bolt := currentBolt(state); bolt != nil && strings.TrimSpace(bolt.ID) != "" {
+		return bolt.ID
+	}
+	return "<bolt_id>"
+}
+
+func activeTaskSandboxPath(state WorkflowState, tasks []TaskContract) string {
+	if len(tasks) > 0 && strings.TrimSpace(tasks[0].SandboxPath) != "" {
+		return tasks[0].SandboxPath
+	}
+	if bolt := currentBolt(state); bolt != nil {
+		return bolt.SandboxPath
+	}
+	return ""
 }
 
 func stageTask(stage Stage) string {
@@ -1401,7 +1503,7 @@ func recordContextForBolt(state *WorkflowState, boltID string, stage Stage, cont
 	role := roleForStage(stage)
 	for _, prior := range state.ExecutionContexts {
 		if prior.ContextID == contextID {
-			return ErrDuplicateContext
+			return fmt.Errorf("%w: context_id %q was already used (bolt %s, role %s)", ErrDuplicateContext, contextID, prior.BoltID, prior.Role)
 		}
 	}
 	state.ExecutionContexts = append(state.ExecutionContexts, ExecutionContext{BoltID: boltID, Role: role, ContextID: contextID})
