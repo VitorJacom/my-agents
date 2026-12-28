@@ -111,6 +111,26 @@ func TestRunCLIWorkflowGatePersistsTestFailureAndSpilledLogFindings(t *testing.T
 	if _, err := os.Stat(result.RawLogPath); err != nil {
 		t.Fatalf("expected raw log file %q to exist: %v", result.RawLogPath, err)
 	}
+	absRepo, err := filepath.Abs(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absSandbox, err := filepath.Abs(sandbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	absRawLog, err := filepath.Abs(result.RawLogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relToRepo, err := filepath.Rel(absRepo, absRawLog)
+	if err != nil || relToRepo == ".." || strings.HasPrefix(relToRepo, ".."+string(filepath.Separator)) {
+		t.Fatalf("expected raw log %q under repo %q (rel=%q, err=%v)", absRawLog, absRepo, relToRepo, err)
+	}
+	relToSandbox, err := filepath.Rel(absSandbox, absRawLog)
+	if err == nil && relToSandbox != ".." && !strings.HasPrefix(relToSandbox, ".."+string(filepath.Separator)) {
+		t.Fatalf("expected raw log %q outside sandbox %q (rel=%q)", absRawLog, absSandbox, relToSandbox)
+	}
 
 	stored, err := engine.State(state.ID)
 	if err != nil {

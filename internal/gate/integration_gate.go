@@ -679,8 +679,11 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 	// 4. Spill verbose logs on failing runs before persisting workflow findings
 	if result.Status != StatusApproved && outputLog != "" && (useGoTest || hasTestCmd) {
 		spillDir := repoDir
-		if binding.id != "" && strings.TrimSpace(workflowRepo) != "" {
-			spillDir = workflowRepo
+		if binding.id != "" {
+			spillDir = strings.TrimSpace(workflowRepo)
+			if spillDir == "" {
+				spillDir = "."
+			}
 		}
 		summary, rawPath := SpillOutput(spillDir, "gate", outputLog)
 		outputLog = summary
@@ -800,6 +803,10 @@ func formatHygieneFindings(violations []HygieneViolation) []string {
 func persistWorkflowGateEvidence(workflowRepo string, binding workflowBinding, verdict string, checks []workflow.EvidenceCheck, coverage, minimumCoverage *float64, findings []string) error {
 	engine, err := workflow.Open(workflowRepo)
 	if err != nil {
+		return err
+	}
+	if len(findings) == 0 {
+		_, err = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, verdict, checks, coverage, minimumCoverage, time.Now())
 		return err
 	}
 	_, err = engine.RecordGateEvidenceWithFindings(binding.id, binding.fingerprint, binding.commit, verdict, checks, coverage, minimumCoverage, findings, time.Now())
