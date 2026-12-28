@@ -543,11 +543,8 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 			auditRule = "hygiene-gate"
 			auditReason = "static hygiene gate failed"
 			if binding.id != "" {
-				engine, openErr := workflow.Open(workflowRepo)
-				if openErr == nil {
-					_, openErr = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, "FAIL", []workflow.EvidenceCheck{{Command: "static hygiene gate", ExitCode: 1}}, nil, nil, time.Now())
-				}
-				if openErr != nil {
+				findings := formatHygieneFindings(hygieneReport.Violations)
+				if openErr := persistWorkflowGateEvidence(workflowRepo, binding, "FAIL", []workflow.EvidenceCheck{{Command: "static hygiene gate", ExitCode: 1}}, nil, nil, findings); openErr != nil {
 					auditReason = openErr.Error()
 					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist hygiene failure: %v\n", openErr)
 					return 1
@@ -588,7 +585,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 				if hygienePassed {
 					checks = append(checks, workflow.EvidenceCheck{Command: "static hygiene gate", ExitCode: 0})
 				}
-				if err := persistWorkflowGateEvidence(workflowRepo, binding, "FAIL", checks, nil, nil); err != nil {
+				if err := persistWorkflowGateEvidence(workflowRepo, binding, "FAIL", checks, nil, nil, []string{confinementMsg}); err != nil {
 					auditReason = err.Error()
 					fmt.Fprintf(stderr, "FAIL [JOIN_POINT: ERROR] could not persist confinement failure: %v\n", err)
 					return 1
@@ -678,10 +675,30 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 	result.BoltID = binding.boltID
 	result.Commit = binding.commit
 	result.Fingerprint = binding.fingerprint
+
+	// 4. Spill verbose logs on failing runs before persisting workflow findings
+	if result.Status != StatusApproved && outputLog != "" && (useGoTest || hasTestCmd) {
+		spillDir := repoDir
+		if binding.id != "" && strings.TrimSpace(workflowRepo) != "" {
+			spillDir = workflowRepo
+		}
+		summary, rawPath := SpillOutput(spillDir, "gate", outputLog)
+		outputLog = summary
+		result.RawLogPath = rawPath
+	}
+
 	if binding.id != "" {
 		verdict := "FAIL"
+		var findings []string
 		if result.Status == StatusApproved {
 			verdict = "PASS"
+		} else {
+			if msg := strings.TrimSpace(result.Message); msg != "" {
+				findings = append(findings, msg)
+			}
+			if rawPath := strings.TrimSpace(result.RawLogPath); rawPath != "" {
+				findings = append(findings, "raw_log: "+rawPath)
+			}
 		}
 		command := testCmd
 		if useGoTest {
@@ -707,7 +724,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 			coverageCopy, minCopy := coverage.val, minCoverage
 			coverageValue, minimumCoverage = &coverageCopy, &minCopy
 		}
-		err := persistWorkflowGateEvidence(workflowRepo, binding, verdict, checks, coverageValue, minimumCoverage)
+		err := persistWorkflowGateEvidence(workflowRepo, binding, verdict, checks, coverageValue, minimumCoverage, findings)
 		if err != nil {
 			msg := fmt.Sprintf("could not persist workflow gate evidence: %v", err)
 			if jsonOutput {
@@ -719,12 +736,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer) (exitC
 		}
 	}
 
-	// 4. Format output (spill verbose logs only on failing runs)
-	if result.Status != StatusApproved && outputLog != "" && (useGoTest || hasTestCmd) {
-		summary, rawPath := SpillOutput(repoDir, "gate", outputLog)
-		outputLog = summary
-		result.RawLogPath = rawPath
-	}
+	// 5. Format output
 	if jsonOutput {
 		if outputLog != "" {
 			result.Log = outputLog
@@ -774,12 +786,23 @@ func writeGateError(stdout, stderr io.Writer, jsonOutput bool, message string) i
 	return 1
 }
 
-func persistWorkflowGateEvidence(workflowRepo string, binding workflowBinding, verdict string, checks []workflow.EvidenceCheck, coverage, minimumCoverage *float64) error {
+func formatHygieneFindings(violations []HygieneViolation) []string {
+	if len(violations) == 0 {
+		return nil
+	}
+	findings := make([]string, 0, len(violations))
+	for _, v := range violations {
+		findings = append(findings, fmt.Sprintf("[%s] %s -> %s", v.Code, v.Target, v.Action))
+	}
+	return findings
+}
+
+func persistWorkflowGateEvidence(workflowRepo string, binding workflowBinding, verdict string, checks []workflow.EvidenceCheck, coverage, minimumCoverage *float64, findings []string) error {
 	engine, err := workflow.Open(workflowRepo)
 	if err != nil {
 		return err
 	}
-	_, err = engine.RecordGateEvidence(binding.id, binding.fingerprint, binding.commit, verdict, checks, coverage, minimumCoverage, time.Now())
+	_, err = engine.RecordGateEvidenceWithFindings(binding.id, binding.fingerprint, binding.commit, verdict, checks, coverage, minimumCoverage, findings, time.Now())
 	return err
 }
 

@@ -95,25 +95,103 @@ func checkScopeBoundaries(entries []diffEntry, targetFiles []string) []HygieneVi
 }
 
 func matchesAnyTarget(filePath string, patterns []string) bool {
+	cleanFile, ok := normalizeSafeTargetPath(filePath)
+	if !ok {
+		return false
+	}
 	for _, pat := range patterns {
-		if pat == filePath {
-			return true
+		rawPat := strings.ReplaceAll(strings.TrimSpace(pat), "\\", "/")
+		if rawPat == "" {
+			continue
 		}
-		if strings.Contains(pat, "**") {
-			parts := strings.SplitN(pat, "**", 2)
-			prefix := parts[0]
-			suffix := strings.TrimPrefix(parts[1], "/")
-			if (prefix == "" || strings.HasPrefix(filePath, prefix)) &&
-				(suffix == "" || strings.HasSuffix(filePath, strings.TrimPrefix(suffix, "*"))) {
+		if base, isDirPrefix := stripDirPrefixPattern(rawPat); isDirPrefix {
+			dir, valid := normalizeSafeTargetPath(base)
+			if !valid {
+				continue
+			}
+			if strings.HasPrefix(cleanFile, dir+"/") {
 				return true
 			}
 			continue
 		}
-		if ok, err := path.Match(pat, filePath); err == nil && ok {
+		cleanPat, valid := normalizeSafeTargetPath(rawPat)
+		if !valid {
+			continue
+		}
+		if cleanPat == cleanFile {
+			return true
+		}
+		if strings.Contains(cleanPat, "**") {
+			parts := strings.SplitN(cleanPat, "**", 2)
+			prefix := parts[0]
+			suffix := strings.TrimPrefix(parts[1], "/")
+			if (prefix == "" || strings.HasPrefix(cleanFile, prefix)) &&
+				(suffix == "" || strings.HasSuffix(cleanFile, strings.TrimPrefix(suffix, "*"))) {
+				return true
+			}
+			continue
+		}
+		if ok, err := path.Match(cleanPat, cleanFile); err == nil && ok {
 			return true
 		}
 	}
 	return false
+}
+
+func stripDirPrefixPattern(rawPat string) (string, bool) {
+	switch {
+	case strings.HasSuffix(rawPat, "/**/*"):
+		return strings.TrimSuffix(rawPat, "/**/*"), true
+	case strings.HasSuffix(rawPat, "/**"):
+		return strings.TrimSuffix(rawPat, "/**"), true
+	case strings.HasSuffix(rawPat, "/"):
+		return strings.TrimSuffix(rawPat, "/"), true
+	default:
+		return "", false
+	}
+}
+
+func normalizeSafeTargetPath(raw string) (string, bool) {
+	p := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	if p == "" {
+		return "", false
+	}
+	if strings.HasPrefix(p, "/") || hasWindowsDrivePrefix(p) {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	for strings.HasPrefix(p, "./") {
+		p = strings.TrimPrefix(p, "./")
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "../") || hasWindowsDrivePrefix(cleaned) {
+		return "", false
+	}
+	if isReservedTargetPath(cleaned) {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func hasWindowsDrivePrefix(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
+}
+
+func isReservedTargetPath(cleanPath string) bool {
+	first := cleanPath
+	if idx := strings.IndexByte(cleanPath, '/'); idx >= 0 {
+		first = cleanPath[:idx]
+	}
+	switch first {
+	case ".git", ".mya", ".worktrees", ".mya.json":
+		return true
+	default:
+		return false
+	}
 }
 
 func buildReferenceRegex(item string, isFile bool) *regexp.Regexp {
