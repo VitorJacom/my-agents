@@ -22,6 +22,8 @@ Cover the happy path, key boundaries, and failure modes. Reuse tests that establ
 
 Run the checks required by the contract. Distinguish a test that passed from behavior that was not exercised. Preserve command, exit status, and concise output as evidence. Send implementation defects back as specific findings; do not repair production code in the verification context.
 
+Tie each check directly to an approved acceptance criterion so a passing command proves exercised behavior rather than a green check alone. Distinguish environment or sandbox blockers (such as permission, port-bind, or timeout limits) from functional defects, reporting the blocker clearly instead of retrying blindly. Keep verification proportional to the contract: validate technical criteria objectively and leave subjective or qualitative criteria to human approval rather than inventing uncontracted deterministic gates.
+
 ## Return
 
 Provide:
