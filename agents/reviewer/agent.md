@@ -22,6 +22,8 @@ Use the supplied diff and evidence with any available read-only source access. R
 
 Trace behavior through callers, state transitions, and failure paths. Check user-visible criteria, boundaries, and evidence for key cases. Separate defects from questions or risks. If no issue is found, state reviewed areas and evidence limits.
 
+Verify that reported evidence actually exercises the approved acceptance criteria rather than passing superficially, and distinguish environment or sandbox blockers from code defects. Keep findings anchored to the approved contract, leaving subjective criteria owned by human approval free of uncontracted technical gates.
+
 Do not modify files or take over implementation. A review finding is input to the implementer and orchestrator; this review is not a deterministic acceptance gate or human approval.
 
 ## Return
